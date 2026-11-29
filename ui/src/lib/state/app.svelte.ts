@@ -25,6 +25,7 @@ import {
   type Outline,
   type PickedElement,
   type RecentWorkspace,
+  type ChangeLines,
   type Scope,
   type Settings,
   type TreeEntry,
@@ -37,6 +38,14 @@ import { FILE_KINDS, isView, PIPELINE_PREFIX, showsFilm } from '$lib/artifacts';
 import { toggled } from '$lib/bookmarks';
 import { isPicture, previewKindOf, type PreviewKind } from '$lib/preview';
 import { gitMarks, NO_MARKS } from '$lib/gitStatus';
+import {
+  isChangeTab,
+  shownChangeOfFile,
+  shownChangeOfTab,
+  type ChangeTab,
+  type ShownChange,
+} from '$lib/changes';
+import { changes } from './changes.svelte';
 import { diffs } from './diffs.svelte';
 import {
   newJob,
@@ -104,19 +113,41 @@ export const SOURCE_SPLIT_MIN = 15;
 export const SOURCE_SPLIT_MAX = 85;
 // The list `bookmarksOf` returns for a file that has no bookmark.
 const NO_BOOKMARKS: Bookmark[] = [];
-// The size of the code in the source view, in pixels: the size the app
-// starts with, and the least and the greatest size Settings offers.
+// The text sizes Settings offers, smallest first. `code` is the size of the
+// code in the source view and the diff view, in pixels, and is what the
+// setting `codeFontSize` stores. The sidebar and the panel on the right draw
+// their text `code / CODE_FONT_DEFAULT` times as large as at the default
+// size (see `textScale`).
+export const TEXT_SIZES = [
+  { name: 'Smallest', code: 11 },
+  { name: 'Smaller', code: 12 },
+  { name: 'Medium', code: 13 },
+  { name: 'Larger', code: 15 },
+  { name: 'Largest', code: 17 },
+] as const;
+// The size of the code at the text size the app starts with, "Medium".
 export const CODE_FONT_DEFAULT = 13;
-export const CODE_FONT_MIN = 10;
-export const CODE_FONT_MAX = 24;
 // The size to draw code at for the value of the setting `codeFontSize`. A
-// missing value gives the default size. A value outside the range from
-// CODE_FONT_MIN to CODE_FONT_MAX gives the nearest end of the range.
-export const codeFontSize = (setting: number | undefined) =>
-  Math.min(
-    CODE_FONT_MAX,
-    Math.max(CODE_FONT_MIN, Math.round(setting ?? CODE_FONT_DEFAULT)),
-  );
+// missing value gives CODE_FONT_DEFAULT. Any other value gives the `code` of
+// the entry of TEXT_SIZES nearest to it, so that a size saved by a version
+// of the app that offered other sizes still works.
+export const codeFontSize = (setting: number | undefined) => {
+  if (setting === undefined) return CODE_FONT_DEFAULT;
+  let best: number = TEXT_SIZES[0].code;
+  for (const size of TEXT_SIZES)
+    if (Math.abs(size.code - setting) < Math.abs(best - setting))
+      best = size.code;
+  return best;
+};
+// How many times larger than at the default size the sidebar and the panel
+// on the right draw their text, for the value of the setting `codeFontSize`.
+export const textScale = (setting: number | undefined) =>
+  codeFontSize(setting) / CODE_FONT_DEFAULT;
+// The height in whole pixels of a row of a list in the sidebar that is
+// `height` pixels tall at the default text size. FileTree, ChangesPanel and
+// CommitList place their rows by this height, so it is whole pixels.
+export const rowHeight = (height: number, setting: number | undefined) =>
+  Math.round(height * textScale(setting));
 // The least height of the library while its list is showing, and the height
 // that is always left for the file tree above it.
 export const LIBRARY_MIN = 96;
@@ -402,7 +433,7 @@ class AppState {
   async askSuggestion(announce = false) {
     const path = this.selected;
     if (!path || this.selectedIsFolder || this.selectedPipelineId) return;
-    if (this.suggestingFor) return;
+    if (this.selectedChange || this.suggestingFor) return;
     this.suggestingFor = path;
     try {
       const made = await api.suggestViews(path);
@@ -427,6 +458,67 @@ class AppState {
       ? this.selected.slice(PIPELINE_PREFIX.length)
       : null,
   );
+  // What the change tab on screen shows, or null while another kind of
+  // file tab is on screen. A change tab is selected in place of a file, and
+  // then `selected` holds its name, which starts with `CHANGE_PREFIX` (see
+  // $lib/changes). The editor area shows the diff view for it.
+  selectedChange = $derived(
+    this.selected && isChangeTab(this.selected)
+      ? (changes.tabs[this.selected] ?? null)
+      : null,
+  );
+  // The change the diff view shows, as a discussion names it, or null while
+  // the diff view is not on screen or has nothing to show. The diff view is
+  // on screen for a change tab, and for a file whose Changes button is on.
+  shownChange = $derived.by((): ShownChange | null => {
+    const tab = this.selectedChange;
+    if (tab) return shownChangeOfTab(tab);
+    const path = this.selected;
+    if (!path || !this.diffing || diffs.path !== path) return null;
+    const change = diffs.change;
+    const sides = diffs.sides;
+    if (!change || !sides) return null;
+    return shownChangeOfFile(path, change, sides, !!diffs.baseChange);
+  });
+  // True while the diff view is on screen. The panel on the right then
+  // holds the discussions about the change (ChangeTalk.svelte).
+  changeShown = $derived.by(() => this.diffing || !!this.selectedChange);
+  // Which discussions that panel shows. With false they are about the one
+  // file on screen, and with true about the whole change the file belongs
+  // to (`shownChange.whole`).
+  changeTalkWhole = $state(false);
+  // The lines of the change that the user selected to ask about, or null.
+  // They are sent with the next question.
+  changeLines = $state<ChangeLines | null>(null);
+  // How many times that panel was asked to put the keyboard focus in its
+  // question box. The box takes the focus whenever this number changes.
+  changeFocus = $state(0);
+
+  // Opens the panel with the discussions about the change on screen, with
+  // the keyboard focus in its question box. With `whole` it shows the
+  // discussions about the whole change. `lines` are the lines the user
+  // selected to ask about.
+  discussChange(whole = false, lines: ChangeLines | null = null) {
+    this.changeTalkWhole = whole && !!this.shownChange?.whole;
+    this.changeLines = lines;
+    this.inspectorOpen = true;
+    this.changeFocus++;
+  }
+
+  // True while the panel beside the source view shows the discussions about
+  // the whole selected file, and not about a part of it.
+  fileTalk = $state(false);
+
+  // Opens the discussions about the whole selected file in the panel beside
+  // the source view, with the keyboard focus in the question box.
+  openFileTalk() {
+    this.scope = null;
+    this.scopeArtifactId = null;
+    this.fileTalk = true;
+    this.inspectorOpen = true;
+    this.scopeFocus++;
+  }
+
   // The part of the selected file that is open in the panel beside the
   // source view, or null. The panel shows the discussion about that part and
   // the visuals that were made of it. `openScope` sets it.
@@ -579,10 +671,13 @@ class AppState {
       this.shownVersion != null &&
       this.detail.manifest.artifactId === this.currentArtifact.id,
   );
-  // The source view of a file is on screen. The panel on the right then holds
-  // `SymbolPanel` in place of the inspector. `SymbolPanel` lists where the
-  // selected name (`symbol`) is defined and used, and says how to select a
-  // name while none is selected.
+  // The source view of a file, or the diff view, is on screen. The panel
+  // on the right is then not the inspector.
+  //   - Beside the text of a file it is SourcePanel.svelte, which lists
+  //     where the selected name (`symbol`) is defined and used, and holds
+  //     the discussions about the file and its parts.
+  //   - Beside the diff view (`changeShown`) it is ChangeTalk.svelte, which
+  //     holds the discussions about the change.
   sourceShown = $derived(
     !this.spotlight &&
       this.tab === 'source' &&
@@ -729,12 +824,18 @@ class AppState {
   //
   // The tabs are a convenience, so a failure to keep them is not reported to
   // the user.
+  //
+  // A change tab is not saved, because what it shows is not kept between
+  // runs of the app.
   private saveSession() {
     if (!this.workspace) return;
+    const selected = this.selected;
     api
       .workspaceSessionSet({
-        openFiles: $state.snapshot(this.openFiles),
-        selected: this.selected,
+        openFiles: $state
+          .snapshot(this.openFiles)
+          .filter((file) => !isChangeTab(file.path)),
+        selected: selected && isChangeTab(selected) ? null : selected,
         bookmarks: $state.snapshot(this.bookmarks),
       })
       .catch(() => {});
@@ -753,7 +854,7 @@ class AppState {
   rendered = $derived.by((): PreviewKind | null => {
     const path = this.selected;
     if (this.tab !== 'source' || !path || this.selectedPipelineId) return null;
-    if (path.endsWith('/') || this.spotlight) return null;
+    if (path.endsWith('/') || this.spotlight || isChangeTab(path)) return null;
     if (isPicture(path)) return 'image';
     return this.previews[path] ? previewKindOf(path) : null;
   });
@@ -769,7 +870,7 @@ class AppState {
   // Switches the selected file between its text and its rendered form.
   togglePreview() {
     const path = this.selected;
-    if (!path) return;
+    if (!path || isChangeTab(path)) return;
     if (this.previews[path]) delete this.previews[path];
     else {
       this.previews[path] = true;
@@ -790,6 +891,7 @@ class AppState {
     const path = this.selected;
     if (this.tab !== 'source' || !path || this.selectedPipelineId) return false;
     if (path.endsWith('/') || this.spotlight || isPicture(path)) return false;
+    if (isChangeTab(path)) return false;
     return this.gitRepo && !!this.diffs[path];
   });
 
@@ -804,6 +906,7 @@ class AppState {
   // is the hash of the commit to start on. Without it, the view starts on
   // the change that was last on screen for the file, or on the newest one.
   async openDiff(path: string, commit?: string) {
+    this.keepTextPlace(path);
     this.diffs[path] = true;
     delete this.previews[path];
     if (commit) diffs.want(path, commit);
@@ -811,15 +914,72 @@ class AppState {
     if (this.tab !== 'source') await this.setTab('source');
   }
 
+  // Lists the files of the commit with the full hash `commit` in the
+  // sidebar, in place of the file tree, and opens the sidebar.
+  showCommit(commit: string) {
+    this.sidebarOpen = true;
+    void changes.show(commit);
+  }
+
+  // Lists the files with changes that are not committed in the sidebar, in
+  // place of the file tree, and opens the sidebar.
+  showUncommitted() {
+    this.sidebarOpen = true;
+    void changes.show(null);
+  }
+
+  // Shows the change tab `entry`: what a change did to one file. The tab
+  // takes the place of a file in the selection, because its file need not
+  // be in the workspace.
+  async openChange(entry: ChangeTab) {
+    await this.move(async () => {
+      this.closeScope();
+      this.clearSymbol();
+      changes.tabs[entry.key] = entry;
+      this.selected = entry.key;
+      this.tab = 'source';
+      this.sourceLine = null;
+      this.sourceSpan = null;
+      this.pickedVersion = null;
+      this.detail = null;
+      this.fileInfo = null;
+      this.folderInfo = null;
+    });
+  }
+
   // Switches the selected file between its text and its changes.
+  //
+  // The text is shown where the user left it: the source view starts at the
+  // line that was first in view when the changes took its place.
   toggleDiff() {
     const path = this.selected;
-    if (!path) return;
-    if (this.diffs[path]) delete this.diffs[path];
-    else {
+    if (!path || isChangeTab(path)) return;
+    if (this.diffs[path]) {
+      delete this.diffs[path];
+      this.resumeSourceAt = this.textPlaces.get(path) ?? null;
+      this.textPlaces.delete(path);
+    } else {
+      this.keepTextPlace(path);
       this.diffs[path] = true;
       delete this.previews[path];
     }
+  }
+
+  // For each file that shows its changes in place of its text: the line
+  // that was first in view in the text when the changes took its place.
+  private textPlaces = new Map<string, number>();
+
+  // Remembers how far the text of the file at `path` is scrolled, when the
+  // source view shows that text now. `toggleDiff` scrolls the text there
+  // again when the file stops showing its changes.
+  private keepTextPlace(path: string) {
+    const showsText =
+      path === this.selected &&
+      this.tab === 'source' &&
+      !this.diffs[path] &&
+      !this.rendered &&
+      !this.spotlight;
+    if (showsText) this.textPlaces.set(path, this.sourceTop);
   }
 
   // The bookmarks of the open workspace: for each file that has any, by its
@@ -939,7 +1099,9 @@ class AppState {
     const file = this.openFiles.find((one) => one.path === path);
     if (!file || path === this.selected) return;
     await this.move(async () => {
-      if (path.startsWith(PIPELINE_PREFIX))
+      if (isChangeTab(path)) {
+        if (changes.tabs[path]) await this.openChange(changes.tabs[path]);
+      } else if (path.startsWith(PIPELINE_PREFIX))
         await this.selectPipeline(path.slice(PIPELINE_PREFIX.length));
       else if (path.endsWith('/')) {
         await this.selectFolder(path);
@@ -1008,6 +1170,7 @@ class AppState {
   openScope(scope: Scope, artifactId: string | null = null, focus = false) {
     const same = this.scope?.id === scope.id && this.scope.path === scope.path;
     this.scope = scope;
+    this.fileTalk = false;
     this.inspectorOpen = true;
     const made = this.scopeArtifacts(scope);
     const wanted = made.find((a) => a.id === artifactId);
@@ -1020,6 +1183,7 @@ class AppState {
   closeScope() {
     this.scope = null;
     this.scopeArtifactId = null;
+    this.fileTalk = false;
   }
 
   // The visuals that were made of the part `scope` of its file.
@@ -1257,8 +1421,10 @@ class AppState {
 
   // Whether the file at `path` is still in the workspace. For the id of a
   // pipeline after `PIPELINE_PREFIX`, whether that pipeline is still among
-  // the artifacts.
+  // the artifacts. For the name of a change tab, whether the app still
+  // knows what the tab shows.
   private async fileOrPipelineExists(path: string) {
+    if (isChangeTab(path)) return !!changes.tabs[path];
     if (path.startsWith(PIPELINE_PREFIX))
       return this.artifacts.some(
         (a) => a.id === path.slice(PIPELINE_PREFIX.length),
@@ -1284,7 +1450,13 @@ class AppState {
       this.places = this.places.filter((_, i) => i !== index);
       if (back) this.placeIndex--;
       this.notify(
-        `${place.selected.startsWith(PIPELINE_PREFIX) ? 'That pipeline' : place.selected} is no longer there.`,
+        `${
+          place.selected.startsWith(PIPELINE_PREFIX)
+            ? 'That pipeline'
+            : isChangeTab(place.selected)
+              ? 'That change'
+              : place.selected
+        } is no longer there.`,
       );
       return back ? this.goBack() : this.goForward();
     }
@@ -1297,7 +1469,9 @@ class AppState {
     try {
       if (place.tab === 'film') this.resumeFilmAt = place.filmTime;
       if (place.tab === 'source') this.resumeSourceAt = place.top;
-      if (place.selected.startsWith(PIPELINE_PREFIX))
+      if (isChangeTab(place.selected))
+        await this.openChange(changes.tabs[place.selected]);
+      else if (place.selected.startsWith(PIPELINE_PREFIX))
         await this.selectPipeline(place.selected.slice(PIPELINE_PREFIX.length));
       else if (place.selected.endsWith('/')) {
         await this.selectFolder(place.selected);
@@ -1428,7 +1602,7 @@ class AppState {
     kind: InstructionsAsk['kind'] = 'visualise',
     view?: ViewName,
   ) {
-    if (!this.selected) return;
+    if (!this.selected || isChangeTab(this.selected)) return;
     const subject = this.selected;
     const initial = regenerate
       ? (this.detail?.manifest.instructions ?? '')
@@ -1450,7 +1624,7 @@ class AppState {
   // Opens the Animate dialog for the selected file. `regenerate` starts from
   // the instructions and companions of the film on screen.
   askAnimate(regenerate = false) {
-    if (!this.selected) return;
+    if (!this.selected || isChangeTab(this.selected)) return;
     const subject = this.selected;
     const from =
       regenerate && this.detail?.manifest.kind === 'film'
@@ -1855,6 +2029,10 @@ class AppState {
   );
   // True while git is being asked for the changes.
   private gitAsking = false;
+  // How many times git has answered `refreshGit` for the open workspace.
+  // The list of commits in the sidebar is read again whenever this number
+  // changes, because a commit may have been made meanwhile.
+  gitChecks = $state(0);
   // True when `refreshGit` was called while git was being asked. Git is
   // then asked once more when the answer arrives, because the files may
   // have changed after git read them.
@@ -1878,6 +2056,7 @@ class AppState {
       if (this.workspace?.root === root) {
         this.gitEntries = entries ?? [];
         this.gitRepo = entries != null;
+        this.gitChecks++;
       }
     } catch {
       // Without an answer the tree keeps the marks it has.
@@ -1922,6 +2101,7 @@ class AppState {
       this.gitRepo = false;
       this.diffs = {};
       diffs.reset();
+      changes.reset();
       this.menu = null;
       this.tab = 'visual';
       this.workspace = info;
@@ -1963,6 +2143,7 @@ class AppState {
     this.gitRepo = false;
     this.diffs = {};
     diffs.reset();
+    changes.reset();
     this.menu = null;
     this.places = [];
     this.placeIndex = -1;
@@ -2218,6 +2399,7 @@ class AppState {
         this.expanded[dir] = true;
       }
       if (this.scope && this.scope.path !== relPath) this.closeScope();
+      if (this.selected !== relPath) this.fileTalk = false;
       this.selected = relPath;
       this.sourceLine = line ?? null;
       this.sourceSpan = span ?? null;
@@ -2313,6 +2495,11 @@ class AppState {
         if (!siblings || siblings.some((e) => e.relPath === path)) continue;
         await this.closeOpenFile(path);
       }
+      // A change tab that compares with the file on disk reads the file
+      // again when it changed.
+      const onDisk = this.selectedChange?.file.new;
+      if (onDisk?.commit === null && changes.paths.includes(onDisk.path))
+        this.sourceRefresh++;
       if (this.selected && changes.paths.includes(this.selected)) {
         this.fileInfo = await api.fileInfo(this.selected);
         this.sourceRefresh++;

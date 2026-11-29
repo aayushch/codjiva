@@ -19,9 +19,14 @@
   // The section of the panel beside the source view that is about selected
   // code. SourcePanel.svelte holds it.
   //
-  // While no part of the file is open (`app.scope` is null), it lists the
-  // parts of the file that have a discussion or a visual. A click on one
-  // opens it.
+  // While nothing is open (`app.scope` is null and `app.fileTalk` is
+  // false), it lists what the file has: the whole file, when there is a
+  // discussion about it, and the parts of the file that have a discussion
+  // or a visual. A click on one opens it.
+  //
+  // While the whole file is open (`app.fileTalk`), it shows the discussion
+  // about the whole file (AskPanel.svelte). The "Discuss this file" button
+  // of the toolbar opens it.
   //
   // While a part is open, it shows from top to bottom:
   //   - the lines the part is on, and a sentence when its code has changed
@@ -53,6 +58,9 @@
           asMade(scope))
       : null,
   );
+  // The discussions about the whole file.
+  const fileTarget = $derived<Target>({ path, file: true });
+  const fileThreads = $derived(discuss.threadsFor(fileTarget));
   const made = $derived(scope ? app.scopeArtifacts(scope) : []);
   const shown = $derived(
     made.find((one) => one.id === app.scopeArtifactId) ?? null,
@@ -254,8 +262,22 @@
       focus={app.scopeFocus}
     />
   </div>
+{:else if app.fileTalk}
+  <div class="scope-open">
+    <AskPanel target={fileTarget} focus={app.scopeFocus} />
+  </div>
 {:else}
   <div class="scope-list">
+    {#if fileThreads.length}
+      <button class="nav-row scope-row" onclick={() => app.openFileTalk()}>
+        <span class="nav-where">Whole file</span>
+        <span class="muted"
+          >{fileThreads.length} discussion{fileThreads.length === 1
+            ? ''
+            : 's'}</span
+        >
+      </button>
+    {/if}
     {#each scopes as one (one.scope.id)}
       <button
         class="nav-row scope-row"
@@ -282,10 +304,12 @@
         >
       </button>
     {:else}
-      <p class="muted">
-        Select code in the file to discuss it, or to make a visual of just that
-        code.
-      </p>
+      {#if !fileThreads.length}
+        <p class="muted">
+          Select code in the file to discuss it, or to make a visual of just
+          that code.
+        </p>
+      {/if}
     {/each}
   </div>
 {/if}

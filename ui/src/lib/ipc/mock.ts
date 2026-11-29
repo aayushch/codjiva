@@ -22,8 +22,12 @@ import type {
   Changes,
   FileContent,
   GitChange,
+  GitChangedFile,
+  GitEntry,
   GitHunk,
+  GitLogEntry,
   GitSide,
+  GitStatus,
   FileInfo,
   FileKind,
   JobEvent,
@@ -674,6 +678,47 @@ function mockHistoryOf(path: string): MockHistory {
   };
 }
 
+// A commit of the mock workspace that the end-to-end test describes file by
+// file, by putting it in `window.__mockGitCommits` under its full hash.
+// Each file has the text it had before the commit, `oldText`, and the text
+// it had after it, `newText`. A file the commit added has no `oldText`, and
+// a file it deleted has no `newText`.
+type MockCommit = {
+  author: string;
+  time: number;
+  summary: string;
+  body: string;
+  files: {
+    path: string;
+    from?: string;
+    status: GitStatus;
+    oldText?: string;
+    newText?: string;
+  }[];
+};
+const mockCommitOf = (hash: string): MockCommit | undefined =>
+  (window as any).__mockGitCommits?.[hash];
+
+// The entry of a list of changed files for the file at `path` of the mock
+// workspace.
+function mockChangedFile(
+  path: string,
+  status: GitStatus,
+  old: GitSide | null,
+  next: GitSide | null,
+  from: string | null = null,
+): GitChangedFile {
+  return {
+    path,
+    from,
+    status,
+    old,
+    new: next,
+    file: path in FILES ? path : null,
+    highlighter: langOf(path.split('/').pop()!)[1],
+  };
+}
+
 // The runs of lines that differ between two texts, in the form git gives
 // them. The lines the texts share at their start and at their end are set
 // aside first. The lines between are compared with a table of the longest
@@ -889,23 +934,151 @@ export const mockApi: Api = {
     // The text of a version: the file itself for the version on disk, and
     // the text the history has for a commit. `HEAD` is the newest commit,
     // and a hash with `^` is the commit before that one.
+    // A commit in `window.__mockGitCommits` has the two texts of each of
+    // its files, so they are taken from there.
     const textOf = (side: GitSide) => {
       if (side.commit == null) return FILES[side.path] ?? '';
       const commits = mockHistoryOf(side.path).commits;
       if (side.commit === 'HEAD') return commits[0]?.text ?? '';
       const before = side.commit.endsWith('^');
       const hash = side.commit.replace(/\^$/, '');
+      const described = mockCommitOf(hash)?.files.find(
+        (file) => (before ? (file.from ?? file.path) : file.path) === side.path,
+      );
+      if (described)
+        return (before ? described.oldText : described.newText) ?? '';
       const at = commits.findIndex((commit) => commit.commit === hash);
       return commits[at + (before ? 1 : 0)]?.text ?? '';
     };
     const oldText = old ? textOf(old) : '';
-    const newText = textOf(next);
+    const newText = next ? textOf(next) : '';
     return {
       oldText,
       newText,
       hunks: mockHunks(oldText, newText),
       binary: false,
       tooLarge: false,
+    };
+  },
+  // The files of a commit of the mock workspace.
+  //   - A commit the end-to-end test described in `window.__mockGitCommits`
+  //     has the files given there.
+  //   - Any other commit has every file whose history (see `mockHistoryOf`)
+  //     holds it. The oldest commit of a file added the file, and every
+  //     other commit modified it.
+  async gitCommitChanges(commit) {
+    const side = (hash: string, path: string) => ({ commit: hash, path });
+    const described = mockCommitOf(commit);
+    if (described)
+      return {
+        commit,
+        author: described.author,
+        time: described.time,
+        summary: described.summary,
+        body: described.body,
+        files: described.files.map((file) =>
+          mockChangedFile(
+            file.path,
+            file.status,
+            file.oldText == null
+              ? null
+              : side(commit + '^', file.from ?? file.path),
+            file.newText == null ? null : side(commit, file.path),
+            file.from ?? null,
+          ),
+        ),
+      };
+    let found: MockHistory['commits'][number] | null = null;
+    const files: GitChangedFile[] = [];
+    for (const path of Object.keys(FILES).sort()) {
+      const commits = mockHistoryOf(path).commits;
+      const at = commits.findIndex((one) => one.commit === commit);
+      if (at < 0) continue;
+      found ??= commits[at];
+      const first = at === commits.length - 1;
+      files.push(
+        mockChangedFile(
+          path,
+          first ? 'added' : 'modified',
+          first ? null : side(commit + '^', path),
+          side(commit, path),
+        ),
+      );
+    }
+    if (!found) throw fail('no_such_commit', 'Git could not read that commit.');
+    return {
+      commit,
+      author: found.author,
+      time: found.time,
+      // The summary of such a commit names one file, so the summary of the
+      // blame of the mock workspace is used, which names none.
+      summary:
+        files.length > 1
+          ? 'Refuse an order when the batch is full'
+          : found.summary,
+      body: '',
+      files,
+    };
+  },
+  // The files git reports as changed (see `gitStatus`), each compared with
+  // its newest commit. An entry of `window.__mockGitStatus` can name the
+  // earlier path of a renamed file as `from`.
+  async gitUncommittedChanges() {
+    const entries: (GitEntry & { from?: string })[] =
+      (window as any).__mockGitStatus ?? [];
+    return {
+      commit: null,
+      author: '',
+      time: 0,
+      summary: '',
+      body: '',
+      files: entries
+        .filter((entry) => !entry.path.endsWith('/'))
+        .map((entry) =>
+          mockChangedFile(
+            entry.path,
+            entry.status,
+            entry.status === 'added' || entry.status === 'untracked'
+              ? null
+              : { commit: 'HEAD', path: entry.from ?? entry.path },
+            entry.status === 'deleted'
+              ? null
+              : { commit: null, path: entry.path },
+            entry.from ?? null,
+          ),
+        )
+        .sort((a, b) => (a.path < b.path ? -1 : 1)),
+    };
+  },
+  // The commits of the mock workspace, newest first.
+  //   - When the end-to-end test has put a list in `window.__mockGitLog`,
+  //     that list is used.
+  //   - Otherwise every commit of every file's history (see
+  //     `mockHistoryOf`) is listed once. The commit that every file without
+  //     a history of its own has is given the summary of the mock blame.
+  async gitLog(skip, limit) {
+    const given: GitLogEntry[] | undefined = (window as any).__mockGitLog;
+    let commits = given;
+    if (!commits) {
+      const found = new Map<string, GitLogEntry>();
+      for (const path of Object.keys(FILES))
+        for (const one of mockHistoryOf(path).commits)
+          if (!found.has(one.commit))
+            found.set(one.commit, {
+              commit: one.commit,
+              author: one.author,
+              time: one.time,
+              summary: one.commit.startsWith('9dbe511')
+                ? 'Refuse an order when the batch is full'
+                : one.summary,
+              merge: false,
+            });
+      commits = [...found.values()].sort((a, b) => b.time - a.time);
+    }
+    return {
+      branch: (window as any).__mockGitBranch ?? 'main',
+      commits: commits.slice(skip, skip + limit),
+      more: commits.length > skip + limit,
     };
   },
   async gitBlame(relPath, line) {
@@ -1067,6 +1240,7 @@ export const mockApi: Api = {
       ok: true,
       note: 'A stand-in for an agent, for trying the interface in a browser.',
       supportsResume: true,
+      readsGit: true,
       verified: true,
       plainArgs: ['--plain'],
       plainNote: 'your own instruction files and plugins',
@@ -1080,6 +1254,7 @@ export const mockApi: Api = {
       ok: p.ok,
       note: p.note,
       supportsResume: true,
+      readsGit: false,
       verified: true,
     }));
     return [mock, ...providers];
@@ -1638,15 +1813,35 @@ export const mockApi: Api = {
       cancelled = true;
     });
     const existing = threads.find((one) => one.id === request.threadId);
-    const path = existing?.path ?? request.scope?.path ?? request.path;
+    // The change the question is about, when it is about one. The mock
+    // agent can read git unless the end-to-end test sets
+    // `window.__mockNoGit`.
+    const change = existing?.change ?? request.change;
+    if (change && (window as any).__mockNoGit)
+      throw fail(
+        'agent_without_git',
+        'Mock Agent cannot read git history yet, so it cannot answer a ' +
+          'question about a change. Choose another agent in Settings.',
+      );
+    const path = change
+      ? ''
+      : (existing?.path ?? request.scope?.path ?? request.path);
+    // Every discussion about one commit continues the same conversation.
+    const sameCommit =
+      !!change?.commit &&
+      threads.some((one) => one.change?.commit === change.commit);
     onEvent({
       type: 'started',
       agent: 'Mock Agent',
-      continues: !!existing || !!request.about.artifactId,
+      continues: !!existing || !!request.about.artifactId || sameCommit,
     });
     await sleep(150);
     onEvent({ type: 'text', text: 'I will read the code first.' });
-    onEvent({ type: 'tool', name: 'Read', summary: path });
+    onEvent(
+      change
+        ? { type: 'tool', name: 'Bash', summary: 'git show --stat' }
+        : { type: 'tool', name: 'Read', summary: path },
+    );
     await sleep((window as any).__mockAskDelay ?? 250);
     if (cancelled) throw fail('cancelled', 'The question was cancelled.');
     if (/\bfail\b/i.test(request.text))
@@ -1658,10 +1853,26 @@ export const mockApi: Api = {
       : (path.split('/').pop() ?? path);
     const place =
       FILES[path] != null ? `${path}:20` : 'internal/orders/handler.go:20';
-    const text =
-      `${what} queues the order and flushes when the batch is full, see \`${place}\`.\n\n` +
-      '- It refuses an order that is not valid.\n' +
-      `- It asks \`limiter\` first, which is not at \`${path}:9000\`.`;
+    // The answer about a change names the change, the file when it is
+    // about one, and the selected lines when there are any.
+    const selected = request.about.lines;
+    const changeText = change
+      ? (change.commit
+          ? `The commit ${change.commit.slice(0, 7)}`
+          : change.old && change.new?.commit
+            ? 'The difference between the two versions'
+            : 'What is not committed') +
+        (change.path ? ` changes ${change.path.split('/').pop()}` : '') +
+        (change.path ? '.' : ' changes several files.') +
+        (selected
+          ? ` You selected ${selected.text.split('\n').length} lines.`
+          : '')
+      : '';
+    const text = change
+      ? changeText
+      : `${what} queues the order and flushes when the batch is full, see \`${place}\`.\n\n` +
+        '- It refuses an order that is not valid.\n' +
+        `- It asks \`limiter\` first, which is not at \`${path}:9000\`.`;
     onEvent({ type: 'text', text });
     const nodes = shown
       ? (mockDetail(shown, shown.currentVersion).definition?.nodes ?? [])
@@ -1672,7 +1883,11 @@ export const mockApi: Api = {
       title: request.text.trim().split('\n')[0].slice(0, 80),
       path,
       scope: request.scope,
-      artifactId: request.scope ? undefined : request.about.artifactId,
+      artifactId:
+        request.scope || change || request.file
+          ? undefined
+          : request.about.artifactId,
+      change: request.scope ? undefined : change,
       createdAt: new Date().toISOString(),
       updatedAt: '',
       messages: [],
@@ -1726,7 +1941,9 @@ export const mockApi: Api = {
         createdAt: now,
         author: 'Mock Agent',
         model: 'mock-model',
-        refs: [{ text: place, path: place.split(':')[0], line: 20 }],
+        refs: change
+          ? []
+          : [{ text: place, path: place.split(':')[0], line: 20 }],
         notes,
       },
     ];

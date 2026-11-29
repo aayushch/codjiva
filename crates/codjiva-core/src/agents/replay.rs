@@ -77,6 +77,7 @@ impl Backend for ReplayBackend {
                    agent."
                 .into(),
             supports_resume: true,
+            reads_git: true,
             verified: true,
             default_model: None,
             quick_model: None,

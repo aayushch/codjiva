@@ -16,7 +16,7 @@ export const GIT_LETTER: Record<GitStatus, string> = {
 
 // Which status a folder shows when the files inside it have different ones:
 // the one that comes first in this list.
-const ORDER: GitStatus[] = [
+export const ORDER: GitStatus[] = [
   'conflicted',
   'modified',
   'deleted',

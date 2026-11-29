@@ -147,6 +147,40 @@ describe('labelsOf', () => {
   });
 });
 
+describe('a change tab', () => {
+  const hash = 'c3'.padEnd(40, '0');
+
+  it('is named by its file and the start of the hash of its commit', () => {
+    expect(
+      labelsOf([
+        `change:${hash}:internal/orders/handler.go`,
+        'change::web/app.ts',
+      ]),
+    ).toEqual([
+      { name: 'handler.go', where: 'c300000' },
+      { name: 'app.ts', where: 'uncommitted' },
+    ]);
+  });
+
+  it('does not make the tab of the file itself show its folder', () => {
+    expect(
+      labelsOf(['internal/orders/handler.go', `change:${hash}:handler.go`]),
+    ).toEqual([
+      { name: 'handler.go', where: '' },
+      { name: 'handler.go', where: 'c300000' },
+    ]);
+  });
+
+  it('is not among the tabs that are remembered', () => {
+    expect(
+      tabsOfSession([
+        { path: `change:${hash}:a.go`, view: 'source', line: null },
+        { path: 'a.go', view: 'source', line: null },
+      ]).map((file) => file.path),
+    ).toEqual(['a.go']);
+  });
+});
+
 describe('absolutePath', () => {
   it('joins the workspace folder and the path inside it', () => {
     expect(absolutePath('/Users/me/shop', 'src/handler.go')).toBe(

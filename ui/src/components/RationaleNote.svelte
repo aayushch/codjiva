@@ -47,7 +47,7 @@
     flex-wrap: wrap;
     align-items: baseline;
     gap: 4px 8px;
-    font-size: 11px;
+    font-size: calc(11px * var(--ui-scale));
     color: var(--muted);
   }
   /* A reason that the agent concluded by itself is set apart from one the

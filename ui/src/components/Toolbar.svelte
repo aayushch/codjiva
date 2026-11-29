@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { shortHash } from '$lib/changes';
   import { FILE_KINDS, isView, showsFilm } from '$lib/artifacts';
   import { bookmarkLabel } from '$lib/bookmarks';
   import { isPicture, previewKindOf } from '$lib/preview';
@@ -328,6 +329,38 @@
     {@render controls(
       'The code of this part changed after this version was made',
     )}
+  {:else if app.selectedChange}
+    {@const shown = app.selectedChange}
+    {@const names = shown.file.path.split('/')}
+    <span class="crumb"
+      >{#each names.slice(0, -1) as part}{part}{' / '}{/each}<b
+        class:gone={shown.file.status === 'deleted'}
+        >{names[names.length - 1]}</b
+      ></span
+    >
+    <span class="crumb-tag"
+      >{shown.commit ? `at ${shortHash(shown.commit)}` : 'uncommitted'}</span
+    >
+    <span class="spacer"></span>
+    <span class="tabs">
+      <button
+        class="tab discuss-tab tip-end"
+        data-tip="Discuss the changes of this file"
+        aria-label="Discuss the changes of this file"
+        onclick={() => app.discussChange()}
+        ><Icon name="chat" size={16} /></button
+      >
+      {#if shown.file.file}
+        {@const file = shown.file.file}
+        <button
+          class="tab source-tab tip-end"
+          data-tip="Open the file"
+          aria-label="Open the file"
+          onclick={() => app.selectFile(file)}
+          ><Icon name="code" size={16} /></button
+        >
+      {/if}
+    </span>
   {:else if app.selected}
     {@const path = app.selected}
     <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -411,6 +444,20 @@
             aria-label="Changes"
             onclick={() => app.toggleDiff()}
             ><Icon name="diff" size={16} /></button
+          >
+        {/if}
+        {#if app.tab === 'source' && !app.rendered}
+          <button
+            class="tab discuss-tab tip-end"
+            data-tip={app.diffing
+              ? 'Discuss the changes of this file'
+              : 'Discuss this file'}
+            aria-label={app.diffing
+              ? 'Discuss the changes of this file'
+              : 'Discuss this file'}
+            onclick={() =>
+              app.diffing ? app.discussChange() : app.openFileTalk()}
+            ><Icon name="chat" size={16} /></button
           >
         {/if}
         {#if app.tab === 'source' && !app.rendered}

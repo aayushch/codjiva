@@ -2,13 +2,24 @@
   import { tick, untrack } from 'svelte';
   import { cubicOut } from 'svelte/easing';
   import { PIPELINE_PREFIX } from '$lib/artifacts';
+  import { isChangeTab, shortHash } from '$lib/changes';
   import { api } from '$lib/ipc';
   import { app, type MenuItem } from '$lib/state/app.svelte';
+  import { changes } from '$lib/state/changes.svelte';
   import { labelsOf } from '$lib/tabs';
   import Icon from './Icon.svelte';
 
   // The row of file tabs above the toolbar. `app.openFiles` holds one tab for
-  // every file, folder and pipeline the user has selected and not closed.
+  // every file, folder, pipeline and change of a file the user has selected
+  // and not closed.
+  //
+  // A change tab shows what a commit, or the changes that are not committed,
+  // did to one file (see $lib/changes). It can be told from the tab of the
+  // file itself by three things. Its icon is the plus and minus of the
+  // Changes button. After its name it has the start of the hash of the
+  // commit, or "uncommitted". The name of a file the change deleted is
+  // struck through. When the tab is too narrow for both, the words after
+  // the name are cut short before the name is.
   //
   // A click on a tab shows what it stands for, in the view it was last looked
   // at in. The tab of what is on screen is drawn with the editor's background
@@ -153,11 +164,29 @@
 
   // What a tab's path is, for its icon.
   const iconOf = (path: string) =>
-    path.startsWith(PIPELINE_PREFIX)
-      ? 'viz'
-      : path.endsWith('/')
-        ? 'dir'
-        : 'file';
+    isChangeTab(path)
+      ? 'diff'
+      : path.startsWith(PIPELINE_PREFIX)
+        ? 'viz'
+        : path.endsWith('/')
+          ? 'dir'
+          : 'file';
+
+  // The tooltip of the tab with the given path. `name` is the name the tab
+  // shows.
+  function titleOf(path: string, name: string) {
+    if (path.startsWith(PIPELINE_PREFIX)) return `Pipeline · ${name}`;
+    const shown = changes.tabs[path];
+    if (!shown) return path;
+    const words = [
+      shown.file.path,
+      shown.commit
+        ? `changed by the commit ${shortHash(shown.commit)}`
+        : 'changes that are not committed',
+    ];
+    if (shown.file.status === 'deleted') words.push('deleted');
+    return words.join(' · ');
+  }
 
   function menuFor(path: string): MenuItem[] {
     const items: MenuItem[] = [
@@ -169,6 +198,17 @@
       },
     ];
     if (path.startsWith(PIPELINE_PREFIX)) return items;
+    // A change tab is not a file of the workspace. When a file with its
+    // name is on disk, the menu can show that file.
+    if (isChangeTab(path)) {
+      const file = changes.tabs[path]?.file.file;
+      if (file)
+        items.push('separator', {
+          label: 'Open the file',
+          action: () => app.selectFile(file),
+        });
+      return items;
+    }
     items.push('separator');
     if (!path.endsWith('/'))
       items.push({
@@ -214,15 +254,14 @@
     <div
       class="file-tab"
       class:on
+      class:change={isChangeTab(file.path)}
       class:kept
       style:width={kept ? `${kept.width}px` : null}
       animate:slide
       role="tab"
       tabindex="0"
       aria-selected={on}
-      title={file.path.startsWith(PIPELINE_PREFIX)
-        ? `Pipeline · ${label.name}`
-        : file.path}
+      title={titleOf(file.path, label.name)}
       onclick={() => app.showOpenFile(file.path)}
       onauxclick={(event) => {
         if (event.button !== 1) return;
@@ -248,7 +287,11 @@
         }}><Icon name="close" size={10} /></button
       >
       <Icon name={iconOf(file.path)} size={13} />
-      <span class="name">{label.name}</span>
+      <span
+        class="name"
+        class:gone={changes.tabs[file.path]?.file.status === 'deleted'}
+        >{label.name}</span
+      >
       {#if label.where}<span class="where">{label.where}</span>{/if}
       {#if busy.has(file.path)}<span
           class="busy"

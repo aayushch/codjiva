@@ -374,6 +374,7 @@ mod tests {
                 ok: true,
                 note: String::new(),
                 supports_resume: false,
+                reads_git: false,
                 verified: true,
                 default_model: None,
                 quick_model: Some("small".into()),

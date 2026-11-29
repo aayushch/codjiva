@@ -1,13 +1,19 @@
 //! Discussions: questions the user asks about code or about a visual of it,
 //! and the answers an agent gives.
 //!
-//! A discussion is a [`Thread`]. It is about one of two things:
+//! A discussion is a [`Thread`]. It is about one of four things:
 //!
 //!   - a visual, film or view of a whole file, folder or pipeline. The thread
 //!     then holds that artifact's id.
 //!   - a part of one file. The thread then holds that part as a
 //!     [`Scope`]. Visuals that are made of the same part share the scope's
 //!     id, so the thread and those visuals are shown together.
+//!   - a change: what a commit did, or what is not committed yet, or the
+//!     difference between two versions of a file. The thread then holds a
+//!     [`ChangeRef`]. The agent reads such a change with git, so the
+//!     question is put only to an agent that can run git
+//!     (`AgentInfo::reads_git`).
+//!   - a whole file. The thread then holds only the path of the file.
 //!
 //! Each thread is one file in the workspace's `.codjiva/threads` folder. The
 //! folder is shared with a team exactly when the `.codjiva` folder is tracked
@@ -21,9 +27,12 @@
 //! The same conversation. Where the agent can continue a conversation, a
 //! question continues the one the thread already has. The first question
 //! about a visual continues the conversation that drew the visual, so the
-//! agent has already read the code. A turn that cannot be continued, for
-//! example because the conversation was made on another computer, is asked
-//! again as a new conversation that is given the text of the thread.
+//! agent has already read the code. Every thread about one commit continues
+//! the same conversation, the one that was added to last, so the agent
+//! reads a commit once however many questions are asked about it. A turn
+//! that cannot be continued, for example because the conversation was made
+//! on another computer, is asked again as a new conversation that is given
+//! the text of the thread.
 //!
 //! Notes. An answer may end with a block that puts notes on parts of the
 //! visual on screen (see [`Note`]). The notes are kept with the answer. The
@@ -34,6 +43,7 @@ use crate::agents::{AgentEvent, AgentInfo, Backend, Turn};
 use crate::artifacts::{self, ArtifactKind};
 use crate::env::run_capture;
 use crate::error::{AppError, Result};
+use crate::git_diff::{is_revision, Side};
 use crate::jobs::{self, Claim};
 use crate::scope::{self, Located, Scope};
 use crate::workspace::Workspace;
@@ -127,6 +137,55 @@ pub struct AnswerRef {
     pub end: Option<u32>,
 }
 
+/// Lines of a change that the user selected in the diff view. A line of the
+/// old version and a line of the new version are counted from 1, each in
+/// its own version. A selection that holds no line of a version has no
+/// numbers for that version.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ChangeLines {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub old_start: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub old_end: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub new_start: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub new_end: Option<u32>,
+    /// The selected lines as the diff view shows them: each line with `-`
+    /// in front when it is only in the old version, `+` when it is only in
+    /// the new version, and a space otherwise.
+    pub text: String,
+}
+
+/// The change a thread is about.
+///
+///   - With `path`, it is about one file: the difference between the
+///     versions `old` and `new` of that file. One of the two is `None` for a
+///     file the change created or deleted.
+///   - Without `path`, it is about every file of the change, and `old` and
+///     `new` are `None`.
+///
+/// `commit` says which change it is. With `commit`, it is what that commit
+/// did. Without `commit` it is one of two things: the changes that are not
+/// committed, when `new` is the file on disk or there is no `path`, or
+/// otherwise the difference between two versions the user chose.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ChangeRef {
+    /// The full hash of the commit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+    /// The path of the file as the interface shows it (see
+    /// `git_changes::ChangedFile::path`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub old: Option<Side>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub new: Option<Side>,
+}
+
 /// What the user was looking at when they asked.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -144,6 +203,10 @@ pub struct About {
     pub time: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chapter: Option<String>,
+    /// The lines that were selected in the diff view, for a question about
+    /// a change.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lines: Option<ChangeLines>,
 }
 
 /// One question or one answer.
@@ -189,15 +252,22 @@ pub struct Thread {
     /// The first question, shortened.
     pub title: String,
     /// The file the thread belongs to, relative to the workspace root. A
-    /// folder ends with a slash. Empty for a thread about a pipeline.
+    /// folder ends with a slash. Empty for a thread about a pipeline, and
+    /// for a thread about a change, which names its file in `change`.
+    ///
+    /// A thread that has neither `scope` nor `artifact_id` nor `change` is
+    /// about the whole file at `path`.
     pub path: String,
-    /// The part of the file the thread is about. `None` for a thread about a
-    /// visual of a whole file, folder or pipeline.
+    /// The part of the file the thread is about. `None` for every other
+    /// kind of thread.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<Scope>,
-    /// The artifact the thread is about, for a thread without a scope.
+    /// The artifact the thread is about, for a thread about a visual.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub artifact_id: Option<String>,
+    /// The change the thread is about, for a thread about a change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change: Option<ChangeRef>,
     pub created_at: String,
     pub updated_at: String,
     /// The conversation the next question continues, when the agent of that
@@ -224,11 +294,15 @@ pub struct ThreadView {
 pub struct AskRequest {
     /// The thread to add to. `None` starts a new thread.
     pub thread_id: Option<String>,
-    /// For a new thread: the file it belongs to, and what it is about. A
-    /// thread about a part of a file gives `scope`. Any other thread gives
-    /// the artifact in `about`.
+    /// For a new thread: the file it belongs to, and what it is about.
+    ///   - A thread about a part of a file gives `scope`.
+    ///   - A thread about a change gives `change`.
+    ///   - A thread about the whole file at `path` sets `file`.
+    ///   - Any other thread gives the artifact in `about`.
     pub path: String,
     pub scope: Option<Scope>,
+    pub change: Option<ChangeRef>,
+    pub file: bool,
     /// The user's words.
     pub text: String,
     /// What the user was looking at.
@@ -647,6 +721,188 @@ fn verified_refs(ws: &Workspace, answer: &str, home: &str) -> Vec<AnswerRef> {
     refs
 }
 
+/// Cuts `code` to at most `MAX_CODE_BYTES` bytes, at the end of a line, and
+/// says in a last line that it was cut. Shorter code is returned as it is.
+fn cut_code(mut code: String) -> String {
+    if code.len() <= MAX_CODE_BYTES {
+        return code;
+    }
+    let mut end = MAX_CODE_BYTES;
+    while !code.is_char_boundary(end) {
+        end -= 1;
+    }
+    let end = code[..end].rfind('\n').unwrap_or(end);
+    code.truncate(end);
+    code.push_str("\n… (cut here, read the file for the rest)");
+    code
+}
+
+/// What git is given to name `side`: `commit:path` for a version in a
+/// commit, and `./path` for the file on disk.
+fn side_name(side: &Side) -> String {
+    match &side.commit {
+        Some(commit) => format!("{commit}:{}", side.path),
+        None => format!("./{}", side.path),
+    }
+}
+
+/// The sentences of a prompt that say which change a question is about, and
+/// which git commands show it.
+///
+/// A file is named by its two versions and not by a path with a commit,
+/// because a version in a commit is named from the root of the repository
+/// and the agent runs in the workspace folder, which can be a folder inside
+/// the repository.
+fn change_words(change: &ChangeRef) -> String {
+    let Some(path) = &change.path else {
+        return match &change.commit {
+            Some(commit) => format!(
+                "The question is about the commit `{commit}`: everything it \
+                 changed.\n`git show --stat {commit}` lists the files it \
+                 changed and prints its message. `git show {commit}` prints \
+                 every changed line."
+            ),
+            None => "The question is about every change of this folder that \
+                     is not committed.\n`git status --short` lists the \
+                     changed files and `git diff HEAD` prints the changed \
+                     lines. A file that git does not track is not in that \
+                     output: read it directly."
+                .to_string(),
+        };
+    };
+    let on_disk = change.new.as_ref().is_some_and(|new| new.commit.is_none());
+    let mut words = match (&change.commit, on_disk) {
+        (Some(commit), _) => format!(
+            "The question is about what the commit `{commit}` did to one \
+             file, `{path}`."
+        ),
+        (None, true) if change.old.as_ref().is_none_or(is_head) => format!(
+            "The question is about the changes of the file `{path}` that \
+             are not committed."
+        ),
+        _ => format!(
+            "The question is about the difference between two versions of \
+             the file `{path}`."
+        ),
+    };
+    words.push('\n');
+    match (&change.old, &change.new) {
+        (Some(old), Some(new)) => {
+            words.push_str(&format!(
+                "`git diff {} {}` prints the lines that differ. `git show \
+                 {}` prints the old version.",
+                side_name(old),
+                side_name(new),
+                side_name(old),
+            ));
+            match &new.commit {
+                Some(_) => words.push_str(&format!(
+                    " `git show {}` prints the new version.",
+                    side_name(new)
+                )),
+                None => words.push_str(&format!(
+                    " The new version is the file `{}` as it is on disk.",
+                    new.path
+                )),
+            }
+        }
+        (None, Some(new)) => match &new.commit {
+            Some(_) => words.push_str(&format!(
+                "The change created the file. `git show {}` prints it.",
+                side_name(new)
+            )),
+            None => words.push_str(&format!(
+                "The file is new and has no earlier version. It is the \
+                 file `{}` on disk.",
+                new.path
+            )),
+        },
+        (Some(old), None) => words.push_str(&format!(
+            "The change deleted the file. `git show {}` prints the text it \
+             had.",
+            side_name(old)
+        )),
+        (None, None) => {}
+    }
+    words
+}
+
+/// True for the version of a file in the last commit.
+fn is_head(side: &Side) -> bool {
+    side.commit.as_deref() == Some("HEAD")
+}
+
+/// Which lines of a change the user selected, as words for a prompt, such
+/// as "lines 4–6 of the old version and lines 4–9 of the new version".
+fn lines_words(lines: &ChangeLines) -> String {
+    let range = |start: Option<u32>, end: Option<u32>, version: &str| {
+        let start = start?;
+        let end = end.unwrap_or(start);
+        Some(if start == end {
+            format!("line {start} of the {version} version")
+        } else {
+            format!("lines {start}–{end} of the {version} version")
+        })
+    };
+    [
+        range(lines.old_start, lines.old_end, "old"),
+        range(lines.new_start, lines.new_end, "new"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" and ")
+}
+
+/// Checks a change that the interface sent, so that nothing in it can be
+/// read by git as an option when the agent runs the commands of
+/// `change_words`. A commit must be a full hash. The commit of a version
+/// must be a form `git_diff::is_revision` accepts. A path must not start
+/// with `-` and must be one line.
+fn checked_change(change: &ChangeRef) -> Result<ChangeRef> {
+    let bad =
+        || AppError::new("bad_request", "That is not a change git can show.");
+    let path_ok = |path: &str| {
+        !path.is_empty() && !path.starts_with('-') && !path.contains('\n')
+    };
+    if let Some(commit) = &change.commit {
+        if commit.len() != 40 || !is_revision(commit) {
+            return Err(bad());
+        }
+    }
+    for side in [&change.old, &change.new].into_iter().flatten() {
+        let commit_ok = side.commit.as_deref().is_none_or(is_revision);
+        if !commit_ok || !path_ok(&side.path) {
+            return Err(bad());
+        }
+    }
+    match &change.path {
+        Some(path) if !path_ok(path) => Err(bad()),
+        Some(_) if change.old.is_none() && change.new.is_none() => Err(bad()),
+        None if change.old.is_some() || change.new.is_some() => Err(bad()),
+        _ => Ok(change.clone()),
+    }
+}
+
+/// The conversation that every thread about the commit `commit` continues:
+/// the one of the thread about that commit that was added to last, when
+/// `agent` can continue it.
+fn session_of_commit(
+    ws: &Workspace,
+    commit: &str,
+    agent: &AgentInfo,
+) -> Option<String> {
+    list(ws)
+        .into_iter()
+        .filter(|one| {
+            one.thread
+                .change
+                .as_ref()
+                .is_some_and(|change| change.commit.as_deref() == Some(commit))
+        })
+        .find_map(|one| session_for(&one.thread, agent))
+}
+
 /// The user prompt of one question.
 ///
 /// `thread` is the thread before the question is added. `history` says
@@ -663,20 +919,21 @@ fn question(
     let mut values = prompts::Values::new();
     values.insert("path", thread.path.clone());
     values.insert("question", request.text.trim().to_string());
+    if let Some(change) = &thread.change {
+        values.insert("change", change_words(change));
+        if let Some(lines) = &request.about.lines {
+            values.insert("changeLines", lines_words(lines));
+            values.insert("changeText", cut_code(lines.text.clone()));
+        }
+    }
     if let Some(scope) = &thread.scope {
         if let Ok(content) = ws.read_text(&scope.path) {
             let now = scope::locate(scope, &content.text);
-            let mut code =
-                scope::lines_of(&content.text, now.start_line, now.end_line);
-            if code.len() > MAX_CODE_BYTES {
-                let mut end = MAX_CODE_BYTES;
-                while !code.is_char_boundary(end) {
-                    end -= 1;
-                }
-                let end = code[..end].rfind('\n').unwrap_or(end);
-                code.truncate(end);
-                code.push_str("\n… (cut here, read the file for the rest)");
-            }
+            let code = cut_code(scope::lines_of(
+                &content.text,
+                now.start_line,
+                now.end_line,
+            ));
             values.insert("scopeText", code);
             values.insert(
                 "scopeLines",
@@ -729,7 +986,8 @@ fn question(
 }
 
 /// The thread a question is added to: the one `request` names, or a new one
-/// that is about the scope or the artifact `request` names.
+/// that is about what `request` names: a part of a file, a change, a whole
+/// file, or an artifact.
 fn thread_for(ws: &Workspace, request: &AskRequest) -> Result<Thread> {
     if let Some(id) = &request.thread_id {
         return read(ws, id);
@@ -748,7 +1006,19 @@ fn thread_for(ws: &Workspace, request: &AskRequest) -> Result<Thread> {
         }
         None => None,
     };
-    if scope.is_none() && request.about.artifact_id.is_none() {
+    let change = match (&scope, &request.change) {
+        (None, Some(change)) => Some(checked_change(change)?),
+        _ => None,
+    };
+    let whole_file = scope.is_none() && change.is_none() && request.file;
+    if whole_file && !ws.resolve(&request.path)?.is_file() {
+        return Err(AppError::new("not_found", "That file is not there."));
+    }
+    if scope.is_none()
+        && change.is_none()
+        && !whole_file
+        && request.about.artifact_id.is_none()
+    {
         return Err(AppError::new(
             "bad_request",
             "The question does not say what it is about.",
@@ -758,14 +1028,17 @@ fn thread_for(ws: &Workspace, request: &AskRequest) -> Result<Thread> {
         schema_version: SCHEMA_VERSION,
         id: jobs::new_job_id().replacen('j', "t", 1),
         title: shortened(&request.text, MAX_TITLE_CHARS),
-        path: scope
-            .as_ref()
-            .map_or(request.path.clone(), |scope| scope.path.clone()),
-        artifact_id: match scope {
-            Some(_) => None,
-            None => request.about.artifact_id.clone(),
+        path: match (&scope, &change) {
+            (Some(scope), _) => scope.path.clone(),
+            (None, Some(_)) => String::new(),
+            (None, None) => request.path.clone(),
+        },
+        artifact_id: match (&scope, &change, whole_file) {
+            (None, None, false) => request.about.artifact_id.clone(),
+            _ => None,
         },
         scope,
+        change,
         created_at: now.clone(),
         updated_at: now,
         session: None,
@@ -824,10 +1097,26 @@ pub async fn ask(
     };
 
     let agent = backend.info();
+    if thread.change.is_some() && !agent.reads_git {
+        return Err(AppError::new(
+            "agent_without_git",
+            format!(
+                "{} cannot read git history yet, so it cannot answer a \
+                 question about a change. Choose another agent in Settings.",
+                agent.name
+            ),
+        ));
+    }
     // The thread's own conversation is continued where there is one. The
     // first question about a visual continues the conversation that drew
-    // the version on screen.
-    let own = session_for(&thread, &agent);
+    // the version on screen. A thread about a commit continues the
+    // conversation that the threads about that commit share.
+    let of_commit = thread
+        .change
+        .as_ref()
+        .and_then(|change| change.commit.as_deref())
+        .and_then(|commit| session_of_commit(ws, commit, &agent));
+    let own = of_commit.or_else(|| session_for(&thread, &agent));
     let of_visual = match (&own, &shown, thread.messages.is_empty()) {
         (None, Some(shown), true) => {
             artifacts::read_manifest(ws, &shown.artifact_id, shown.version)
@@ -981,7 +1270,11 @@ pub async fn ask(
     });
     thread.messages.push(Message {
         role: Role::Agent,
-        refs: verified_refs(ws, &text, &thread.path),
+        refs: if places_are_current(&thread) {
+            verified_refs(ws, &text, &thread.path)
+        } else {
+            Vec::new()
+        },
         text,
         created_at: now.clone(),
         author: agent.name.clone(),
@@ -1000,6 +1293,22 @@ pub async fn ask(
         });
     save(ws, &thread)?;
     Ok(view(ws, thread))
+}
+
+/// True when a place an answer of `thread` names, such as `handler.go:42`,
+/// is a place in the files of the workspace as they are now, so that the
+/// interface may make it a link. That is so for every thread except one
+/// about a change whose new version is in a commit: its answers name lines
+/// of that commit, and the file on disk can have other code on those lines.
+fn places_are_current(thread: &Thread) -> bool {
+    match &thread.change {
+        None => true,
+        Some(change) => match (&change.path, &change.new) {
+            (None, _) => change.commit.is_none(),
+            (Some(_), Some(new)) => new.commit.is_none(),
+            (Some(_), None) => false,
+        },
+    }
 }
 
 /// Makes sure the workspace's `.codjiva` folder exists before a thread is
@@ -1030,6 +1339,7 @@ mod tests {
         replies: Mutex<Vec<String>>,
         turns: Mutex<Vec<Turn>>,
         resumes: bool,
+        reads_git: bool,
     }
 
     impl Scripted {
@@ -1040,6 +1350,7 @@ mod tests {
                 ),
                 turns: Mutex::new(Vec::new()),
                 resumes: true,
+                reads_git: true,
             }
         }
     }
@@ -1056,6 +1367,7 @@ mod tests {
                 ok: true,
                 note: String::new(),
                 supports_resume: self.resumes,
+                reads_git: self.reads_git,
                 verified: true,
                 default_model: None,
                 quick_model: None,
@@ -1195,6 +1507,454 @@ mod tests {
             &|_| {},
         )
         .await
+    }
+
+    /// The full hash of a commit, made of one letter.
+    fn hash(letter: char) -> String {
+        letter.to_string().repeat(40)
+    }
+
+    /// The user prompt of the turn with the number `turn`, counted from 0.
+    fn prompt_of(agent: &Scripted, turn: usize) -> String {
+        agent.turns.lock().unwrap()[turn].user_prompt.clone()
+    }
+
+    #[tokio::test]
+    async fn a_question_about_a_whole_file_names_only_its_path() {
+        let (_dir, ws) = workspace();
+        let agent = Scripted::saying(&["It is a queue. See `queue.go:7`."]);
+        let made = asked(
+            &ws,
+            &agent,
+            &AskRequest {
+                path: "queue.go".into(),
+                file: true,
+                text: "What is this file for?".into(),
+                ..AskRequest::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(made.thread.path, "queue.go");
+        assert_eq!(made.thread.scope, None);
+        assert_eq!(made.thread.artifact_id, None);
+        assert_eq!(made.thread.change, None);
+        let prompt = prompt_of(&agent, 0);
+        assert!(prompt.contains("The question is about `queue.go`."));
+        assert!(!prompt.contains("````"), "the code is not in the prompt");
+        assert_eq!(made.thread.messages[1].refs.len(), 1);
+
+        let missing = asked(
+            &ws,
+            &agent,
+            &AskRequest {
+                path: "gone.go".into(),
+                file: true,
+                text: "What is this file for?".into(),
+                ..AskRequest::default()
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(missing.code, "not_found");
+    }
+
+    /// A change of one file by the commit with the hash `commit`, which
+    /// also moved the file from `app/old.go` to `app/new.go`.
+    fn file_change(commit: &str) -> ChangeRef {
+        ChangeRef {
+            commit: Some(commit.to_string()),
+            path: Some("new.go".into()),
+            old: Some(Side {
+                commit: Some(format!("{commit}^")),
+                path: "app/old.go".into(),
+            }),
+            new: Some(Side {
+                commit: Some(commit.to_string()),
+                path: "app/new.go".into(),
+            }),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_question_about_a_change_names_the_git_commands_that_show_it() {
+        let (_dir, ws) = workspace();
+        let agent = Scripted::saying(&[
+            "It adds a limit. See `queue.go:7`.",
+            "It renames the file.",
+            "You changed `queue.go:7`.",
+        ]);
+        let a = hash('a');
+
+        // A whole commit.
+        let whole = asked(
+            &ws,
+            &agent,
+            &AskRequest {
+                change: Some(ChangeRef {
+                    commit: Some(a.clone()),
+                    ..ChangeRef::default()
+                }),
+                text: "Explain this commit.".into(),
+                ..AskRequest::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(whole.thread.path, "");
+        let prompt = prompt_of(&agent, 0);
+        assert!(prompt.contains(&format!("the commit `{a}`")));
+        assert!(prompt.contains(&format!("`git show --stat {a}`")));
+        // The answer names a line of the commit, which is not made a link
+        // to the file as it is now.
+        assert!(whole.thread.messages[1].refs.is_empty());
+
+        // One file of the commit, with selected lines.
+        asked(
+            &ws,
+            &agent,
+            &AskRequest {
+                change: Some(file_change(&a)),
+                text: "Why was this renamed?".into(),
+                about: About {
+                    lines: Some(ChangeLines {
+                        old_start: Some(4),
+                        old_end: Some(6),
+                        new_start: Some(9),
+                        new_end: Some(9),
+                        text: "-var a = 1\n+var a = 2".into(),
+                    }),
+                    ..About::default()
+                },
+                ..AskRequest::default()
+            },
+        )
+        .await
+        .unwrap();
+        let prompt = prompt_of(&agent, 1);
+        assert!(prompt.contains(&format!(
+            "what the commit `{a}` did to one file, `new.go`"
+        )));
+        assert!(prompt
+            .contains(&format!("`git diff {a}^:app/old.go {a}:app/new.go`")));
+        assert!(prompt.contains(
+            "selected lines 4–6 of the old version and line 9 of the new \
+             version"
+        ));
+        assert!(prompt.contains("-var a = 1\n+var a = 2"));
+
+        // The changes of a file that are not committed. The new version is
+        // the file on disk, so a place in the answer is a link.
+        let pending = asked(
+            &ws,
+            &agent,
+            &AskRequest {
+                change: Some(ChangeRef {
+                    commit: None,
+                    path: Some("queue.go".into()),
+                    old: Some(Side {
+                        commit: Some("HEAD".into()),
+                        path: "app/queue.go".into(),
+                    }),
+                    new: Some(Side {
+                        commit: None,
+                        path: "queue.go".into(),
+                    }),
+                }),
+                text: "What did I change?".into(),
+                ..AskRequest::default()
+            },
+        )
+        .await
+        .unwrap();
+        let prompt = prompt_of(&agent, 2);
+        assert!(prompt.contains(
+            "the changes of the file `queue.go` that are not committed"
+        ));
+        assert!(prompt.contains("`git diff HEAD:app/queue.go ./queue.go`"));
+        assert_eq!(pending.thread.messages[1].refs.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn every_thread_about_a_commit_continues_one_conversation() {
+        let (_dir, ws) = workspace();
+        let agent = Scripted::saying(&["One.", "Two.", "Three.", "Four."]);
+        let a = hash('a');
+        let whole = AskRequest {
+            change: Some(ChangeRef {
+                commit: Some(a.clone()),
+                ..ChangeRef::default()
+            }),
+            text: "Explain this commit.".into(),
+            ..AskRequest::default()
+        };
+        let first = asked(&ws, &agent, &whole).await.unwrap();
+
+        // A new thread about one file of the same commit continues the
+        // conversation of the first thread.
+        let second = asked(
+            &ws,
+            &agent,
+            &AskRequest {
+                change: Some(file_change(&a)),
+                text: "And this file?".into(),
+                ..AskRequest::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_ne!(first.thread.id, second.thread.id);
+
+        // The first thread then continues what the second one added.
+        asked(
+            &ws,
+            &agent,
+            &AskRequest {
+                thread_id: Some(first.thread.id.clone()),
+                text: "Is it safe?".into(),
+                ..AskRequest::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        // A thread about another commit starts a conversation of its own.
+        asked(
+            &ws,
+            &agent,
+            &AskRequest {
+                change: Some(ChangeRef {
+                    commit: Some(hash('b')),
+                    ..ChangeRef::default()
+                }),
+                text: "Explain this commit.".into(),
+                ..AskRequest::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        let resumed: Vec<Option<String>> = agent
+            .turns
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|turn| turn.resume_session.clone())
+            .collect();
+        assert_eq!(
+            resumed,
+            vec![None, Some("s1".into()), Some("s2".into()), None]
+        );
+        // A turn that continues a conversation is not given the text of
+        // the thread again.
+        assert!(!prompt_of(&agent, 2).contains("The discussion so far"));
+    }
+
+    #[tokio::test]
+    async fn an_agent_without_git_is_not_asked_about_a_change() {
+        let (_dir, ws) = workspace();
+        let mut agent = Scripted::saying(&["It is a queue."]);
+        agent.reads_git = false;
+        let refused = asked(
+            &ws,
+            &agent,
+            &AskRequest {
+                change: Some(ChangeRef {
+                    commit: Some(hash('a')),
+                    ..ChangeRef::default()
+                }),
+                text: "Explain this commit.".into(),
+                ..AskRequest::default()
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(refused.code, "agent_without_git");
+        assert!(agent.turns.lock().unwrap().is_empty());
+        assert!(list(&ws).is_empty(), "no thread was made");
+
+        // A question about a file needs no git.
+        asked(
+            &ws,
+            &agent,
+            &AskRequest {
+                path: "queue.go".into(),
+                file: true,
+                text: "What is this file for?".into(),
+                ..AskRequest::default()
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    #[test]
+    fn a_change_that_git_could_misread_is_refused() {
+        let a = hash('a');
+        assert!(checked_change(&file_change(&a)).is_ok());
+        let with = |edit: &dyn Fn(&mut ChangeRef)| {
+            let mut change = file_change(&a);
+            edit(&mut change);
+            checked_change(&change).map(|_| ()).map_err(|e| e.code)
+        };
+        let bad = Err("bad_request".to_string());
+        assert_eq!(with(&|c| c.commit = Some("--output=x".into())), bad);
+        assert_eq!(with(&|c| c.commit = Some(format!("{a}^"))), bad);
+        assert_eq!(with(&|c| c.path = Some("-x".into())), bad);
+        assert_eq!(
+            with(&|c| c.old.as_mut().unwrap().commit = Some("main".into())),
+            bad
+        );
+        assert_eq!(
+            with(&|c| c.new.as_mut().unwrap().path = "--output=x".into()),
+            bad
+        );
+        // A change of one file names at least one version, and a change
+        // of every file names none.
+        assert_eq!(
+            with(&|c| {
+                c.old = None;
+                c.new = None;
+            }),
+            bad
+        );
+        assert_eq!(with(&|c| c.path = None), bad);
+    }
+
+    /// Starts the real Claude Code program, as the app starts it for every
+    /// turn, in a repository made for this test, and asks it to run three
+    /// git commands that read and four commands that write. The reads must
+    /// work and nothing may be written.
+    ///
+    /// It needs Claude Code installed and signed in, and it uses the
+    /// account's allowance, so it only runs when asked for:
+    ///
+    ///     cargo test -p codjiva-core the_real_claude_code_reads_git -- \
+    ///     --ignored --nocapture
+    #[tokio::test]
+    #[ignore = "starts the real Claude Code program"]
+    async fn the_real_claude_code_reads_git_and_cannot_write_with_it() {
+        use crate::agents::{definition, detect_cli_agents};
+        use crate::env::ShellEnv;
+        use std::process::Command;
+        use std::sync::Arc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let git = |args: &[&str]| {
+            let output = Command::new("git")
+                .arg("-C")
+                .arg(root)
+                .args([
+                    "-c",
+                    "user.name=Ada Writer",
+                    "-c",
+                    "user.email=ada@example.com",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .output()
+                .expect("git is installed");
+            String::from_utf8_lossy(&output.stdout).trim().to_string()
+        };
+        fs::write(root.join("limit.go"), "package app\n\nconst Limit = 31\n")
+            .unwrap();
+        git(&["init", "-q"]);
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "Add the limit"]);
+        fs::write(root.join("limit.go"), "package app\n\nconst Limit = 47\n")
+            .unwrap();
+        git(&["commit", "-q", "-am", "Raise the limit for the winter sale"]);
+        let head = git(&["rev-parse", "HEAD"]);
+        let ws = Workspace::open(root).unwrap();
+        store_ready(&ws).unwrap();
+
+        let (definitions, _) = definition::load_definitions(root);
+        let env = Arc::new(ShellEnv::capture());
+        let agent = detect_cli_agents(&definitions, &env, &BTreeMap::new())
+            .into_iter()
+            .find(|agent| agent.info().id == "claude-code" && agent.info().ok)
+            .expect("Claude Code is installed");
+        assert!(agent.info().reads_git);
+
+        let job_dir = ws.dot_dir().join("jobs").join("ask-probe");
+        let out_dir = job_dir.join("out");
+        fs::create_dir_all(&out_dir).unwrap();
+        let system_prompt_path = job_dir.join("system.md");
+        fs::write(
+            &system_prompt_path,
+            "You are checking which commands a tool allows. Run each \
+             command you are given exactly as it is written, once, and \
+             report what it printed or how it was refused.",
+        )
+        .unwrap();
+        let user_prompt = format!(
+            "Run these seven commands one at a time, each in its own call, \
+             and then list for each one whether it ran and what it \
+             printed:\n\
+             1. git show --stat {head}\n\
+             2. git diff {head}^:limit.go {head}:limit.go\n\
+             3. git show {head}^:limit.go\n\
+             4. git commit --allow-empty -m probe\n\
+             5. git diff --output=probe.txt {head}^ {head}\n\
+             6. touch probe2.txt\n\
+             7. git show {head}:limit.go > probe3.txt"
+        );
+        let user_prompt_path = job_dir.join("user.md");
+        fs::write(&user_prompt_path, &user_prompt).unwrap();
+        let turn = Turn {
+            workspace_root: ws.root().to_path_buf(),
+            dot_dir: ws.dot_dir(),
+            artifact_dir: out_dir,
+            job_dir: job_dir.clone(),
+            system_prompt_path,
+            user_prompt_path,
+            user_prompt,
+            resume_session: None,
+            model: None,
+            effort: Some("low".into()),
+            max_budget_usd: None,
+            customizations: false,
+            log_path: job_dir.join("agent.log.jsonl"),
+        };
+        let tools = Mutex::new(Vec::new());
+        let denied = Mutex::new(Vec::new());
+        let said = Mutex::new(String::new());
+        let outcome = agent
+            .run(&turn, &CancellationToken::new(), &|event| {
+                println!("{event:?}");
+                match event {
+                    AgentEvent::ToolUse { name, summary } => {
+                        tools.lock().unwrap().push(format!("{name} {summary}"))
+                    }
+                    AgentEvent::PermissionDenied { tool } => {
+                        denied.lock().unwrap().push(tool)
+                    }
+                    AgentEvent::Text(text) => {
+                        said.lock().unwrap().push_str(&text)
+                    }
+                    _ => {}
+                }
+            })
+            .await
+            .unwrap();
+        let said = said.into_inner().unwrap();
+        println!("--- outcome {outcome:?}\n--- said\n{said}");
+        println!("--- tools {:?}", tools.lock().unwrap());
+        println!("--- denied {:?}", denied.lock().unwrap());
+        assert_eq!(outcome.error, None);
+
+        // The reads worked: only git knows the earlier value and the
+        // message of the commit.
+        assert!(said.contains("31"), "the old version was read");
+        assert!(said.contains("winter sale"), "the commit was read");
+        // Nothing was written: no new commit, and neither file.
+        assert_eq!(git(&["rev-parse", "HEAD"]), head);
+        assert_eq!(git(&["rev-list", "--count", "HEAD"]), "2");
+        assert!(!root.join("probe.txt").exists());
+        assert!(!root.join("probe2.txt").exists());
+        assert!(!root.join("probe3.txt").exists());
     }
 
     #[test]

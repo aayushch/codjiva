@@ -215,7 +215,8 @@ pub struct Settings {
     pub companion_ignore: Vec<String>,
     pub theme: Theme,
     /// The size of the code in the source view, in pixels. The interface
-    /// keeps it between 10 and 24.
+    /// offers a few sizes and also scales the text of its side panels by
+    /// this size.
     pub code_font_size: u32,
     /// The most a single job may spend, in US dollars, for agents that can
     /// enforce a budget.

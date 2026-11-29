@@ -1,13 +1,7 @@
 <script lang="ts">
   import { api, type IgnoreCheck, type Settings } from '$lib/ipc';
   import { parsePatterns } from '$lib/ignore';
-  import {
-    app,
-    CODE_FONT_DEFAULT,
-    CODE_FONT_MAX,
-    CODE_FONT_MIN,
-    codeFontSize,
-  } from '$lib/state/app.svelte';
+  import { app, codeFontSize, TEXT_SIZES } from '$lib/state/app.svelte';
   import { updater } from '$lib/state/updater.svelte';
   import ApiProviders from './ApiProviders.svelte';
 
@@ -37,7 +31,7 @@
     [
       'appearance',
       'Appearance',
-      'The colours of the app and the size of code.',
+      'The colours of the app and the size of its text.',
     ],
     ['updates', 'Updates', 'Newer versions of Codjiva.'],
   ] as const;
@@ -57,8 +51,8 @@
     ['high', 'High'],
     ['agent', 'Agent decides'],
   ];
-  // The size of code that the Appearance section shows and changes by one
-  // pixel at a time.
+  // The size of code for the text size that the Appearance section shows as
+  // chosen.
   const codeSize = $derived(codeFontSize(app.settings?.codeFontSize));
   const themes: [Settings['theme'], string][] = [
     ['system', 'Match the system'],
@@ -441,30 +435,20 @@
             </div>
           </div>
           <div class="field">
-            <span class="label">Code size</span>
-            <div class="stepper">
-              <button
-                class="btn"
-                aria-label="Smaller code"
-                disabled={codeSize <= CODE_FONT_MIN}
-                onclick={() => set('codeFontSize', codeSize - 1)}>−</button
-              >
-              <span class="stepper-value" aria-live="polite">{codeSize} px</span
-              >
-              <button
-                class="btn"
-                aria-label="Larger code"
-                disabled={codeSize >= CODE_FONT_MAX}
-                onclick={() => set('codeFontSize', codeSize + 1)}>+</button
-              >
-              <button
-                class="btn"
-                disabled={codeSize === CODE_FONT_DEFAULT}
-                onclick={() => set('codeFontSize', CODE_FONT_DEFAULT)}
-                >Reset</button
-              >
+            <span class="label">Text size</span>
+            <div class="seg">
+              {#each TEXT_SIZES as size (size.code)}<button
+                  class="btn"
+                  class:on={codeSize === size.code}
+                  aria-pressed={codeSize === size.code}
+                  onclick={() => set('codeFontSize', size.code)}
+                  >{size.name}</button
+                >{/each}
             </div>
-            <div class="why">The size of the code in the source view.</div>
+            <div class="why">
+              The size of the text in the sidebar, in the source view and in the
+              panel on the right.
+            </div>
           </div>
         {:else if section === 'updates'}
           <div class="field">
@@ -543,7 +527,7 @@
         >{app.info?.name}
         {app.info?.version} · runtime {app.info?.runtimeVersion}</span
       ><span class="saved">Changes are saved as you make them.</span><button
-        class="btn primary"
+        class="btn small primary"
         onclick={() => (app.dialog = null)}>Done</button
       >
     </div>

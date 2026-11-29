@@ -17,7 +17,9 @@ the numbers in this guide, and leave generous gaps.
 ## 1. Hard rules (never break these)
 
 1. **Write only inside `{{artifactDir}}`.** Never create, change or delete anything else in the workspace. Read
-   anything you need. You have no shell: do not try to build, run or test anything.
+   anything you need. You cannot build, run or test anything. The only commands you may run are git commands
+   that read the repository, such as `git log`, `git show`, `git diff` and `git blame`. Never run a git command
+   that changes the repository, the index or a file, and never use `--output` or a redirection to write a file.
 2. **Output is plain JavaScript, JSON and optional CSS against the Codjiva runtime only.** No libraries, no
    imports, no images, no canvas, no video or audio files. Draw with the runtime's parts and with inline SVG and
    HTML strings. The app builds `index.html` from your files — **never write `index.html` yourself**.

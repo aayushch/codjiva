@@ -7,6 +7,7 @@ import {
   compareDetail,
   compareTitle,
   countsOf,
+  linesOfRows,
   rowsOf,
   sidesOf,
   type DiffRow,
@@ -229,5 +230,66 @@ describe('two versions that are compared', () => {
       '2 commits and the uncommitted changes',
     );
     expect(compareDetail(changes, 0, 1)).toBe('the uncommitted changes');
+  });
+});
+
+describe('linesOfRows', () => {
+  // Line 2 of the old version is replaced by two lines, and line 4 is
+  // removed.
+  const oldLines = ['a', 'b', 'c', 'd', 'e'];
+  const newLines = ['a', 'B1', 'B2', 'c', 'e'];
+  const hunks: GitHunk[] = [
+    { oldStart: 2, oldLines: 1, newStart: 2, newLines: 2 },
+    { oldStart: 4, oldLines: 1, newStart: 4, newLines: 0 },
+  ];
+  const rows = (split: boolean) =>
+    rowsOf(blocksOf(hunks, 5, 5), { split, whole: true, opened: new Set() });
+
+  it('gives the lines of both versions and marks each line', () => {
+    const one = rows(false);
+    expect(linesOfRows(one, 0, one.length - 1, oldLines, newLines)).toEqual({
+      oldStart: 1,
+      oldEnd: 5,
+      newStart: 1,
+      newEnd: 5,
+      text: ' a\n-b\n+B1\n+B2\n c\n-d\n e',
+    });
+  });
+
+  it('gives the same text for two columns as for one', () => {
+    const one = rows(false);
+    const two = rows(true);
+    expect(linesOfRows(two, 0, two.length - 1, oldLines, newLines)?.text).toBe(
+      linesOfRows(one, 0, one.length - 1, oldLines, newLines)?.text,
+    );
+  });
+
+  it('has no numbers for a version that has none of the rows', () => {
+    const one = rows(false);
+    // In one column the rows are: a, -b, +B1, +B2, c, -d, e.
+    expect(linesOfRows(one, 2, 3, oldLines, newLines)).toEqual({
+      oldStart: undefined,
+      oldEnd: undefined,
+      newStart: 2,
+      newEnd: 3,
+      text: '+B1\n+B2',
+    });
+    expect(linesOfRows(one, 5, 5, oldLines, newLines)).toMatchObject({
+      oldStart: 4,
+      oldEnd: 4,
+      newStart: undefined,
+      text: '-d',
+    });
+  });
+
+  it('gives nothing for rows of folded lines', () => {
+    const folded = rowsOf(blocksOf([hunks[0]], 40, 41), {
+      split: false,
+      whole: false,
+      opened: new Set(),
+    });
+    const at = folded.findIndex((row) => row.kind === 'fold');
+    expect(at).toBeGreaterThan(-1);
+    expect(linesOfRows(folded, at, at, oldLines, newLines)).toBeNull();
   });
 });

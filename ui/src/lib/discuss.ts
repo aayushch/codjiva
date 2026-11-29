@@ -6,6 +6,8 @@
 import type {
   AnswerRef,
   ArtifactSummary,
+  ChangeLines,
+  ChangeRef,
   Note,
   Scope,
   ScopeNow,
@@ -56,17 +58,54 @@ export function scopeLines(scope: Scope, now?: ScopeNow | null): string {
 
 // What a discussion can be about, and what the user has on screen while
 // they ask.
-//   - `path` is the file the discussion belongs to.
-//   - `scope` is the part of that file it is about. Without it, the
-//     discussion is about `artifact`.
+//   - `path` is the file the discussion belongs to. It is empty for a
+//     discussion about a change.
+//   - `scope` is the part of that file it is about.
+//   - `change` is the change it is about (see `ChangeRef`).
+//   - `file` is true for a discussion about the whole file `path`.
 //   - `artifact` is the visual on screen, if any, and `version` the version
-//     of it that is showing. An answer can put notes on it.
+//     of it that is showing. An answer can put notes on it. A target with
+//     none of `scope`, `change` and `file` is about `artifact`.
 export type Target = {
   path: string;
   scope?: Scope | null;
+  change?: ChangeRef | null;
+  file?: boolean;
   artifact?: ArtifactSummary | null;
   version?: number | null;
 };
+
+// A text that is the same for two changes exactly when they are the same
+// change: the same commit, the same file and the same two versions.
+export const changeRefKey = (change: ChangeRef): string =>
+  JSON.stringify([
+    change.commit ?? null,
+    change.path ?? null,
+    change.old ? [change.old.commit, change.old.path] : null,
+    change.new ? [change.new.commit, change.new.path] : null,
+  ]);
+
+// True for a discussion about a whole file: one that names no part of the
+// file, no artifact and no change.
+export const isFileThread = (thread: Thread): boolean =>
+  !thread.scope && !thread.artifactId && !thread.change && !!thread.path;
+
+// Which lines of a change are selected, as a few words for the user, such
+// as "old 4–6, new 9". The numbers are those of `lines`.
+export function changeLinesLabel(lines: ChangeLines): string {
+  const range = (start?: number, end?: number) =>
+    start == null
+      ? ''
+      : start === (end ?? start)
+        ? `${start}`
+        : `${start}–${end}`;
+  const old = range(lines.oldStart, lines.oldEnd);
+  const next = range(lines.newStart, lines.newEnd);
+  if (old && next && old === next) return `lines ${old}`;
+  return [old && `old ${old}`, next && `new ${next}`]
+    .filter(Boolean)
+    .join(', ');
+}
 
 // True when `a` and `b` are the same part of the same file.
 export const sameScope = (
@@ -77,6 +116,8 @@ export const sameScope = (
 // A text that is the same for two targets exactly when they have the same
 // discussions.
 export function targetKey(target: Target): string {
+  if (target.change) return `change:${changeRefKey(target.change)}`;
+  if (target.file) return `file:${target.path}`;
   const scope = target.scope ?? target.artifact?.scope;
   return scope
     ? `scope:${scope.path}#${scope.id}`
@@ -84,11 +125,23 @@ export function targetKey(target: Target): string {
 }
 
 // The discussions of `target`, in the order of `threads`.
+//   - A target with a change has the discussions about that same change.
+//   - A target for a whole file has the discussions about that whole file.
 //   - A target with a scope has the discussions about that scope. The scope
 //     can be the target's own, or that of its artifact, so a visual of a part
 //     of a file shows the discussions about that part.
 //   - Any other target has the discussions about its artifact.
 export function threadsOf(threads: Thread[], target: Target): Thread[] {
+  if (target.change) {
+    const key = changeRefKey(target.change);
+    return threads.filter(
+      (one) => one.change && changeRefKey(one.change) === key,
+    );
+  }
+  if (target.file)
+    return threads.filter(
+      (one) => isFileThread(one) && one.path === target.path,
+    );
   const scope = target.scope ?? target.artifact?.scope;
   if (scope) return threads.filter((one) => sameScope(one.scope, scope));
   const id = target.artifact?.id;

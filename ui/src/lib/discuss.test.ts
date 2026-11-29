@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   answerBlocks,
+  changeLinesLabel,
   notesOf,
   olderThan,
   scopeLines,
@@ -9,7 +10,7 @@ import {
   targetKey,
   threadsOf,
 } from './discuss';
-import type { ArtifactSummary, Scope, Thread } from './ipc';
+import type { ArtifactSummary, ChangeRef, Scope, Thread } from './ipc';
 
 const scope = (id: string, start: number, end: number, symbol?: string) =>
   ({
@@ -216,5 +217,93 @@ describe('answerBlocks', () => {
         { kind: 'text', text: '.' },
       ],
     });
+  });
+});
+
+describe('discussions about a change and about a whole file', () => {
+  const hash = 'c3'.padEnd(40, '0');
+  const whole: ChangeRef = { commit: hash };
+  const file: ChangeRef = {
+    commit: hash,
+    path: 'queue.go',
+    old: { commit: `${hash}^`, path: 'app/queue.go' },
+    new: { commit: hash, path: 'app/queue.go' },
+  };
+  const pending: ChangeRef = {
+    path: 'queue.go',
+    old: { commit: 'HEAD', path: 'app/queue.go' },
+    new: { commit: null, path: 'queue.go' },
+  };
+  const threads = [
+    thread('t1', { path: '', change: whole }),
+    thread('t2', { path: '', change: file }),
+    thread('t3', { path: '', change: pending }),
+    thread('t4', {}),
+    thread('t5', { artifactId: 'a1' }),
+    thread('t6', { scope: scope('push', 4, 9) }),
+    thread('t7', { path: 'other.go' }),
+  ];
+  const ids = (found: Thread[]) => found.map((one) => one.id).join(',');
+
+  it('keeps the discussions of each change apart', () => {
+    expect(ids(threadsOf(threads, { path: '', change: whole }))).toBe('t1');
+    expect(ids(threadsOf(threads, { path: '', change: { ...file } }))).toBe(
+      't2',
+    );
+    expect(ids(threadsOf(threads, { path: '', change: pending }))).toBe('t3');
+    // Another commit has no discussion.
+    expect(
+      threadsOf(threads, {
+        path: '',
+        change: { commit: 'c4'.padEnd(40, '0') },
+      }),
+    ).toEqual([]);
+  });
+
+  it('gives a whole file the discussions that name nothing else', () => {
+    expect(ids(threadsOf(threads, { path: 'queue.go', file: true }))).toBe(
+      't4',
+    );
+    expect(ids(threadsOf(threads, { path: 'other.go', file: true }))).toBe(
+      't7',
+    );
+  });
+
+  it('gives every kind of target a key of its own', () => {
+    const keys = [
+      targetKey({ path: '', change: whole }),
+      targetKey({ path: '', change: file }),
+      targetKey({ path: '', change: pending }),
+      targetKey({ path: 'queue.go', file: true }),
+      targetKey({ path: 'queue.go', scope: scope('push', 4, 9) }),
+    ];
+    expect(new Set(keys).size).toBe(keys.length);
+  });
+
+  it('names selected lines of a change in a few words', () => {
+    expect(changeLinesLabel({ newStart: 51, newEnd: 52, text: '' })).toBe(
+      'new 51–52',
+    );
+    expect(changeLinesLabel({ oldStart: 4, oldEnd: 4, text: '' })).toBe(
+      'old 4',
+    );
+    expect(
+      changeLinesLabel({
+        oldStart: 4,
+        oldEnd: 6,
+        newStart: 4,
+        newEnd: 9,
+        text: '',
+      }),
+    ).toBe('old 4–6, new 4–9');
+    expect(
+      changeLinesLabel({
+        oldStart: 7,
+        oldEnd: 8,
+        newStart: 7,
+        newEnd: 8,
+        text: '',
+      }),
+    ).toBe('lines 7–8');
   });
 });

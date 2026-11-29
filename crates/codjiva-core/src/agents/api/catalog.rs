@@ -254,6 +254,7 @@ pub fn backends(settings: &Settings, keys: &Keys) -> Vec<Arc<dyn Backend>> {
                 ok: status.ok,
                 note: status.note.clone(),
                 supports_resume: true,
+                reads_git: false,
                 verified: true,
                 default_model: None,
                 quick_model: None,

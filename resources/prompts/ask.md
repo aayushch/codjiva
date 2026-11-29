@@ -21,6 +21,21 @@ written in. Do not touch any other file. This task requires no file: your answer
 Write plain text. You may use short paragraphs, lists with `-`, and backticks around names from the code.
 Do not use headings, tables or bold text.
 
+## Questions about a change
+
+The message may say that the question is about a change: what one commit did, what is not committed yet, or
+the difference between two versions of a file. The message names the git commands that show the change.
+
+1. Read the change with those commands before you answer. You may run other git commands that read, such as
+   `git log`, `git show`, `git diff` and `git blame`, to see what led to the change or what followed it.
+2. Never run a git command that changes the repository, the index or a file, and never use `--output` or a
+   redirection to write a file. Run no other program.
+3. The files in the workspace are the code as it is now. A commit can be old, so its code can differ from the
+   files. Answer from the versions the change names, and say so when the code has changed since.
+4. To explain a change, say first what it does and why, as far as the commit message and the code show it.
+   Then say what a reader should look at: behaviour that changed, a risk, something left unfinished.
+5. Name a place in the new version of a file as `path:line`, with the line number in that version.
+
 ## Notes on the drawing
 
 The message may list the parts of a drawing that the developer has on screen. Then you may put notes on

@@ -3046,6 +3046,7 @@ mod tests {
             notes: Vec::new(),
         };
         let thread = threads::Thread {
+            change: None,
             schema_version: threads::SCHEMA_VERSION,
             id: "t1-0".into(),
             title: "Why is the order queued?".into(),
@@ -3248,6 +3249,7 @@ mod tests {
             ok: true,
             note: String::new(),
             supports_resume: true,
+            reads_git: false,
             verified: true,
             default_model: None,
             quick_model: None,
@@ -4949,6 +4951,7 @@ mod tests {
                 ok: true,
                 note: String::new(),
                 supports_resume: true,
+                reads_git: false,
                 verified: true,
                 default_model: None,
                 quick_model: None,
@@ -5081,6 +5084,7 @@ mod tests {
                 ok: true,
                 note: String::new(),
                 supports_resume: false,
+                reads_git: false,
                 verified: true,
                 default_model: None,
                 quick_model: None,

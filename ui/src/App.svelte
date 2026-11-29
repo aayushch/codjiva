@@ -2,6 +2,8 @@
   import { isStepped, showsFilm } from '$lib/artifacts';
   import { api, inDesktopApp } from '$lib/ipc';
   import { applyTheme, onSystemThemeChange } from '$lib/theme';
+  import { matchingCommits, matchingFiles } from '$lib/changes';
+  import { changes } from '$lib/state/changes.svelte';
   import { discuss } from '$lib/state/discuss.svelte';
   import { updater } from '$lib/state/updater.svelte';
   import {
@@ -14,8 +16,13 @@
     INSPECTOR_MIN,
     SIDEBAR_MAX,
     SIDEBAR_MIN,
+    textScale,
   } from '$lib/state/app.svelte';
   import AnimateDialog from './components/AnimateDialog.svelte';
+  import ChangesPanel from './components/ChangesPanel.svelte';
+  import ChangeTalk from './components/ChangeTalk.svelte';
+  import CommitList from './components/CommitList.svelte';
+  import SideSearch from './components/SideSearch.svelte';
   import ComposeDialog from './components/ComposeDialog.svelte';
   import ContextMenu from './components/ContextMenu.svelte';
   import EditorEmpty from './components/EditorEmpty.svelte';
@@ -105,6 +112,21 @@
   // the sidebar and without EDITOR_MIN pixels that are kept for the code.
   const hasSidebar = $derived(!!app.workspace && !app.theater);
   const showSidebar = $derived(hasSidebar && app.sidebarOpen);
+  // True while the Commits tab of the sidebar is open. Outside a git
+  // repository the sidebar has no tabs and shows the file tree.
+  const commitsOpen = $derived(app.gitRepo && changes.tab === 'commits');
+  // How many rows the words of the search leave in the list of the Commits
+  // tab that is on screen, as text for the search box. It is an empty text
+  // while the box is empty.
+  const searchCount = $derived.by(() => {
+    if (changes.listed) {
+      if (!changes.fileQuery.trim()) return '';
+      const files = changes.set?.files ?? [];
+      return `${matchingFiles(files, changes.fileQuery).length}`;
+    }
+    if (!changes.commitQuery.trim()) return '';
+    return `${matchingCommits(changes.commits, changes.commitQuery).length}`;
+  });
   const showArtifact = $derived(app.artifactShown);
   const hasInspector = $derived(
     (showArtifact || app.sourceShown) && !app.theater,
@@ -282,6 +304,17 @@
       }
     }
     if (!mod) return;
+    // Command or Control with A selects all text. In a text field it selects
+    // the text of the field. Anywhere else it would select every word in
+    // the window, so it is stopped here. The source view selects its own
+    // code for this key (see SourceView.svelte).
+    if (key === 'a' && !event.altKey) {
+      const inField = !!(event.target as HTMLElement).closest(
+        'input, textarea, select, [contenteditable]',
+      );
+      if (!inField) event.preventDefault();
+      return;
+    }
     // The panels. The key with 0 shows and hides the sidebar, with Alt as well
     // the inspector, and the key with Shift and Y the job panel. Outside macOS,
     // Control with Alt is how some keyboards type a character, so that
@@ -346,23 +379,106 @@
   style:--bar-h="{showToolbar ? TOOLBAR_HEIGHT : 0}px"
   style:--inspector-w="{showInspector ? panelWidth : 0}px"
   style:--dock-h="{showDock ? dockHeight : 0}px"
+  style:--panel-scale={textScale(app.settings?.codeFontSize)}
 >
   {#if !app.theater}<TitleBar />{/if}
 
   {#if showSidebar}
     <aside class="sidebar">
+      <!-- The head of the sidebar. In a git repository it holds the two
+           tabs of the sidebar: "Files" with the file tree, and "Commits"
+           with the commits of the branch (see lib/state/changes.svelte.ts).
+           Outside a repository there are no commits, so it holds the word
+           "Explorer". While the search of the Commits tab is open, the box
+           for its words and a button that closes it take the place of the
+           tabs and of the other buttons, so the head keeps its height and
+           the list below it does not move. -->
       <div class="side-head">
-        <span>Explorer</span><span class="grow"></span>
-        <button
-          class="tb-btn tip-end"
-          data-tip="Go to file ({app.info?.platform === 'macos'
-            ? '⌘'
-            : 'Ctrl+'}P)"
-          aria-label="Go to file"
-          onclick={() => app.openQuickOpen()}><Icon name="search" /></button
-        >
+        {#if commitsOpen && changes.searching}
+          {#if changes.listed}
+            <SideSearch
+              bind:value={changes.fileQuery}
+              label="Find in the files of this change"
+              placeholder="Part of a path"
+              count={searchCount}
+              onclose={() => changes.toggleSearch()}
+            />
+          {:else}
+            <SideSearch
+              bind:value={changes.commitQuery}
+              label="Find in the commits"
+              placeholder="Message, hash or author"
+              count={searchCount}
+              onclose={() => changes.toggleSearch()}
+            />
+          {/if}
+          <button
+            class="tb-btn tip-end"
+            data-tip="Close the search"
+            aria-label="Close the search"
+            onclick={() => changes.toggleSearch()}><Icon name="close" /></button
+          >
+        {:else}
+          {#if app.gitRepo}
+            <div class="side-tabs" role="tablist" aria-label="Sidebar">
+              <button
+                class="side-tab"
+                class:on={!commitsOpen}
+                role="tab"
+                aria-selected={!commitsOpen}
+                onclick={() => (changes.tab = 'files')}>Files</button
+              >
+              <button
+                class="side-tab"
+                class:on={commitsOpen}
+                role="tab"
+                aria-selected={commitsOpen}
+                onclick={() => (changes.tab = 'commits')}>Commits</button
+              >
+            </div>
+          {:else}
+            <span>Explorer</span>
+          {/if}
+          <span class="grow"></span>
+          {#if commitsOpen}
+            <button
+              class="tb-btn tip-end"
+              data-tip={changes.listed
+                ? 'Find in the files of this change'
+                : 'Find in the commits'}
+              aria-label={changes.listed
+                ? 'Find in the files of this change'
+                : 'Find in the commits'}
+              onclick={() => changes.toggleSearch()}
+              ><Icon name="search" /></button
+            >
+          {/if}
+          {#if commitsOpen && changes.listed}
+            <button
+              class="tb-btn tip-end"
+              data-tip="Back to the commits"
+              aria-label="Back to the commits"
+              onclick={() => changes.hide()}><Icon name="back" /></button
+            >
+          {:else if !commitsOpen}
+            <button
+              class="tb-btn tip-end"
+              data-tip="Go to file ({app.info?.platform === 'macos'
+                ? '⌘'
+                : 'Ctrl+'}P)"
+              aria-label="Go to file"
+              onclick={() => app.openQuickOpen()}><Icon name="search" /></button
+            >
+          {/if}
+        {/if}
       </div>
-      <FileTree />
+      {#if commitsOpen && changes.listed}
+        <ChangesPanel />
+      {:else if commitsOpen}
+        <CommitList />
+      {:else}
+        <FileTree />
+      {/if}
       <Library />
     </aside>
   {/if}
@@ -404,6 +520,14 @@
             </div>
           </div>
         </div>
+      {:else if app.selectedChange}
+        {#key app.selectedChange.key}
+          <DiffView
+            relPath={app.selectedChange.file.path}
+            refresh={app.sourceRefresh}
+            entry={app.selectedChange}
+          />
+        {/key}
       {:else if app.tab === 'source' && !app.selectedPipelineId && !app.spotlight}
         {#if app.diffing}
           <DiffView relPath={app.selected} refresh={app.sourceRefresh} />
@@ -456,7 +580,13 @@
   </main>
 
   {#if showInspector}
-    {#if app.sourceShown}<SourcePanel />{:else}<Inspector />{/if}
+    {#if app.changeShown}
+      <ChangeTalk />
+    {:else if app.sourceShown}
+      <SourcePanel />
+    {:else}
+      <Inspector />
+    {/if}
   {/if}
   {#if hasInspector}
     <div class="insp-edge" class:closed={!showInspector}>

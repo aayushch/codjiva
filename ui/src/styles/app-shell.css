@@ -15,6 +15,20 @@ body {
   font: 13px/1.45 var(--font);
   -webkit-font-smoothing: antialiased;
 }
+/* --ui-scale is how much larger the text of a part of the window is drawn
+   than at the default text size. The rules for the size of text multiply
+   their sizes by it. It is 1 everywhere except in the sidebar and in the
+   panel on the right, where it is --panel-scale. App.svelte sets
+   --panel-scale on `.app` from the text size the user chose in Settings
+   (see `textScale` in lib/state/app.svelte.ts). */
+:root {
+  --ui-scale: 1;
+}
+.sidebar,
+.inspector {
+  --ui-scale: var(--panel-scale, 1);
+  font-size: calc(13px * var(--ui-scale));
+}
 button,
 input,
 select,
@@ -61,7 +75,7 @@ input[type='range'] {
   background: var(--shell-bar);
   border-bottom: 1px solid var(--shell-border-soft);
   -webkit-app-region: drag;
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
   color: var(--shell-text-2);
 }
 .titlebar .ws {
@@ -109,7 +123,7 @@ input[type='range'] {
   align-items: center;
   padding: 0 12px;
   gap: 8px;
-  font-size: 11px;
+  font-size: calc(11px * var(--ui-scale));
   letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--shell-text-2);
@@ -123,7 +137,7 @@ input[type='range'] {
   padding: 4px 0 12px;
 }
 .row {
-  height: 26px;
+  height: calc(26px * var(--ui-scale));
   display: flex;
   align-items: center;
   gap: 6px;
@@ -194,7 +208,7 @@ input[type='range'] {
   color: var(--second);
 }
 .lib-item .m {
-  font-size: 11px;
+  font-size: calc(11px * var(--ui-scale));
   color: var(--shell-text-2);
 }
 .ports {
@@ -304,18 +318,18 @@ input[type='range'] {
   max-width: 560px;
 }
 .empty .fname {
-  font-size: 28px;
+  font-size: calc(28px * var(--ui-scale));
   font-weight: 700;
   color: var(--second);
 }
 .empty .path {
-  font-size: 14px;
+  font-size: calc(14px * var(--ui-scale));
   color: var(--muted);
 }
 .empty .meta {
   display: flex;
   gap: 14px;
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
   color: var(--shell-text-2);
 }
 .empty .actions {
@@ -324,7 +338,7 @@ input[type='range'] {
   margin-top: 14px;
 }
 .empty .hint {
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
   color: var(--muted);
   margin-top: 6px;
 }
@@ -378,14 +392,14 @@ input[type='range'] {
 .badge-stale {
   padding: 2px 8px;
   border-radius: 10px;
-  font-size: 11px;
+  font-size: calc(11px * var(--ui-scale));
   color: var(--main);
   border: 1px solid var(--main);
 }
 .badge-issues {
   padding: 2px 8px;
   border-radius: 10px;
-  font-size: 11px;
+  font-size: calc(11px * var(--ui-scale));
   color: var(--ground);
   background: var(--main);
 }
@@ -406,7 +420,7 @@ input[type='range'] {
   padding: 14px 16px;
 }
 .kicker {
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
   letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--accent);
@@ -417,7 +431,7 @@ input[type='range'] {
 }
 .inspector h3 {
   margin: 0 0 4px;
-  font-size: 16px;
+  font-size: calc(16px * var(--ui-scale));
   color: var(--second);
 }
 .inspector p {
@@ -509,7 +523,7 @@ input[type='range'] {
 .log {
   padding: 10px 14px;
   overflow: auto;
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
   color: var(--shell-text-2);
   white-space: pre-wrap;
 }
@@ -586,14 +600,14 @@ input[type='range'] {
   background: var(--shell-tick);
 }
 .player .time {
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
   color: var(--shell-text-2);
   font-variant-numeric: tabular-nums;
   min-width: 96px;
   text-align: right;
 }
 .player .chap {
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
   max-width: 24vw;
   white-space: nowrap;
   overflow: hidden;
@@ -618,7 +632,7 @@ input[type='range'] {
 }
 .dialog h2 {
   margin: 0 0 4px;
-  font-size: 18px;
+  font-size: calc(18px * var(--ui-scale));
 }
 .dialog .lead {
   color: var(--shell-text-2);
@@ -632,7 +646,7 @@ input[type='range'] {
   border-bottom: 1px solid var(--shell-border-soft);
 }
 .check .why {
-  font-size: 11px;
+  font-size: calc(11px * var(--ui-scale));
   color: var(--muted);
 }
 .field {
@@ -642,7 +656,7 @@ input[type='range'] {
   margin: 12px 0;
 }
 .field label {
-  font-size: 11px;
+  font-size: calc(11px * var(--ui-scale));
   letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--shell-text-2);

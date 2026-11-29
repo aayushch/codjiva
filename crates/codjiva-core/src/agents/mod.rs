@@ -149,6 +149,10 @@ pub struct AgentInfo {
     /// changed flags.
     pub note: String,
     pub supports_resume: bool,
+    /// True when the agent can run git to read the history of the
+    /// repository. See `AgentDefinition::reads_git`.
+    #[serde(default)]
+    pub reads_git: bool,
     pub verified: bool,
     /// The model jobs use when Settings names none, for agents that have one.
     #[serde(default)]
@@ -214,6 +218,7 @@ impl CliBackend {
             ok: program.is_some(),
             note: String::new(),
             supports_resume: definition.supports_resume,
+            reads_git: definition.reads_git,
             verified: definition.verified,
             default_model: definition.default_model.clone(),
             quick_model: definition.quick_model.clone(),

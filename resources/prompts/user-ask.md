@@ -1,4 +1,13 @@
-{{#scopeText}}
+{{#change}}
+{{change}}
+{{#changeLines}}
+The developer selected {{changeLines}}. A line with `-` in front is only in the old version, and a line with
+`+` in front is only in the new version:
+
+````
+{{changeText}}
+````
+{{/changeLines}}{{/change}}{{#scopeText}}
 The question is about this code: `{{path}}`, lines {{scopeLines}}{{#scopeName}} ({{scopeName}}){{/scopeName}}.
 
 ````

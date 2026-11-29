@@ -2,7 +2,7 @@
 // components so it can be tested.
 
 import { agoOf } from './blame';
-import type { GitChange, GitHunk, GitSide } from './ipc';
+import type { ChangeLines, GitChange, GitHunk, GitSide } from './ipc';
 
 // How many commits of a file the app lists at most. It is the same number
 // as `HISTORY_LIMIT` in git_diff.rs.
@@ -223,4 +223,60 @@ export function compareDetail(
   return commits
     ? `${counted} and the uncommitted changes`
     : 'the uncommitted changes';
+}
+
+// The lines of the rows `from` to `to` of `rows`, both counted from 0, as
+// they are sent with a question about a change. `oldLines` and `newLines`
+// are the lines of the old and of the new version.
+//
+// The numbers are the first and the last line of each version among the
+// rows. The text has one line for each line of code: a space in front of a
+// line that is in both versions, `-` in front of a line that is only in the
+// old version, and `+` in front of a line that is only in the new version.
+// The removed lines of a run of changed rows come before its added lines,
+// in one column and in two.
+//
+// Returns null when the rows hold no line of code, which is so for rows of
+// folded lines.
+export function linesOfRows(
+  rows: DiffRow[],
+  from: number,
+  to: number,
+  oldLines: string[],
+  newLines: string[],
+): ChangeLines | null {
+  const olds: number[] = [];
+  const news: number[] = [];
+  const text: string[] = [];
+  let removed: string[] = [];
+  let added: string[] = [];
+  const flush = () => {
+    text.push(...removed, ...added);
+    removed = [];
+    added = [];
+  };
+  for (const row of rows.slice(Math.max(0, from), to + 1)) {
+    if (row.kind !== 'line') {
+      flush();
+      continue;
+    }
+    if (row.old != null) olds.push(row.old);
+    if (row.next != null) news.push(row.next);
+    if (!row.change) {
+      flush();
+      text.push(` ${newLines[(row.next ?? 0) - 1] ?? ''}`);
+      continue;
+    }
+    if (row.old != null) removed.push(`-${oldLines[row.old - 1] ?? ''}`);
+    if (row.next != null) added.push(`+${newLines[row.next - 1] ?? ''}`);
+  }
+  flush();
+  if (!text.length) return null;
+  return {
+    oldStart: olds.length ? Math.min(...olds) : undefined,
+    oldEnd: olds.length ? Math.max(...olds) : undefined,
+    newStart: news.length ? Math.min(...news) : undefined,
+    newEnd: news.length ? Math.max(...news) : undefined,
+    text: text.join('\n'),
+  };
 }

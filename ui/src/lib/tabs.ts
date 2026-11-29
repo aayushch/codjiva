@@ -2,11 +2,14 @@
 // the interface state so they can be tested.
 //
 // The words in this file: a "file tab" stands for one thing the user has
-// open. That thing is a file, a folder or a pipeline. Its `path` is what
+// open. That thing is a file, a folder, a pipeline, or what a change did to
+// one file (a "change tab", see changes.ts). Its `path` is what
 // `app.selected` holds while it is on screen: a file's path, a folder's path
-// with a slash at its end, or a pipeline's id after `PIPELINE_PREFIX`.
+// with a slash at its end, a pipeline's id after `PIPELINE_PREFIX`, or the
+// name of a change tab, which starts with `CHANGE_PREFIX`.
 
 import { isView, PIPELINE_PREFIX } from './artifacts';
+import { isChangeTab, partsOfChangeKey, shortHash } from './changes';
 import type { SessionTab } from './ipc';
 import type { ViewTab } from './state/app.svelte';
 
@@ -22,7 +25,8 @@ export type OpenFile = { path: string; view: ViewTab; line: number | null };
 //
 // What was remembered comes from a file on disk, so it is not trusted. A tab
 // is left out when its `view` is not a view the interface has, and when a tab
-// with the same path came before it.
+// with the same path came before it. A change tab is left out as well,
+// because what it shows is not remembered.
 export function tabsOfSession(remembered: SessionTab[]): OpenFile[] {
   const files: OpenFile[] = [];
   for (const tab of remembered) {
@@ -33,7 +37,8 @@ export function tabsOfSession(remembered: SessionTab[]): OpenFile[] {
       view === 'steps' ||
       view === 'source' ||
       isView(view);
-    if (!known || files.some((file) => file.path === tab.path)) continue;
+    if (!known || isChangeTab(tab.path)) continue;
+    if (files.some((file) => file.path === tab.path)) continue;
     files.push({ path: tab.path, view, line: tab.line ?? null });
   }
   return files;
@@ -88,11 +93,17 @@ export type TabLabel = { name: string; where: string };
 // the folder that contains it as `where`, so that the user can tell them
 // apart: "orders" for "internal/orders/handler.go". A file at the workspace
 // root gets "/" as `where` in that case.
+//
+// A change tab has the name of its file, and as `where` the start of the
+// hash of its commit, or "uncommitted" for a change that is not committed.
+// So it can be told from the tab of the file itself.
 export function labelsOf(
   paths: string[],
   pipelineTitles: Record<string, string> = {},
 ): TabLabel[] {
   const names = paths.map((path) => {
+    if (isChangeTab(path))
+      return partsOfChangeKey(path).path.split('/').pop() ?? '';
     if (path.startsWith(PIPELINE_PREFIX))
       return pipelineTitles[path.slice(PIPELINE_PREFIX.length)] ?? 'Pipeline';
     const folder = path.endsWith('/');
@@ -100,9 +111,15 @@ export function labelsOf(
     return parts[parts.length - 1] + (folder ? '/' : '');
   });
   const count = new Map<string, number>();
-  for (const name of names) count.set(name, (count.get(name) ?? 0) + 1);
+  paths.forEach((path, i) => {
+    if (!isChangeTab(path)) count.set(names[i], (count.get(names[i]) ?? 0) + 1);
+  });
   return paths.map((path, i) => {
     const name = names[i];
+    if (isChangeTab(path)) {
+      const commit = partsOfChangeKey(path).commit;
+      return { name, where: commit ? shortHash(commit) : 'uncommitted' };
+    }
     if (path.startsWith(PIPELINE_PREFIX) || (count.get(name) ?? 0) < 2)
       return { name, where: '' };
     const parts = path.replace(/\/$/, '').split('/');

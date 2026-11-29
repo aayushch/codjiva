@@ -4,15 +4,16 @@
   import type { ArtifactKind } from '$lib/ipc';
   import { GIT_LETTER, gitTitle, statusOf } from '$lib/gitStatus';
   import { isPicture, previewKindOf } from '$lib/preview';
-  import { app, type MenuItem } from '$lib/state/app.svelte';
+  import { app, rowHeight, type MenuItem } from '$lib/state/app.svelte';
   import { ancestorsOf, type TreeRow } from '$lib/tree';
   import Icon from './Icon.svelte';
 
   // Every row is ROW_HEIGHT pixels tall, so the rows in view can be worked out
   // from the scroll position alone. Only those rows, plus OVERSCAN above and
   // below, are in the page. That keeps a folder with tens of thousands of files
-  // as fast as a small one.
-  const ROW_HEIGHT = 26;
+  // as fast as a small one. The height grows and shrinks with the text size
+  // chosen in Settings (see `rowHeight`), and every row is given it.
+  const ROW_HEIGHT = $derived(rowHeight(26, app.settings?.codeFontSize));
   const OVERSCAN = 12;
 
   let viewport: HTMLDivElement | undefined = $state();
@@ -302,6 +303,7 @@
         {@const git = gitOf(row)}
         <div
           class="row"
+          style:height="{ROW_HEIGHT}px"
           class:selected={row.entry.relPath === selectedPath}
           class:cursor={index === cursor}
           style:--depth={row.depth}

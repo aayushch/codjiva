@@ -194,7 +194,7 @@ html.dragging-handle iframe {
   bottom: 16px;
   max-width: 60%;
   padding: 10px 14px;
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
   color: var(--main);
   background: var(--shell-bar);
   border: 1px solid var(--main);
@@ -277,7 +277,7 @@ html.dragging-handle iframe {
 }
 .recent .where {
   color: var(--muted);
-  font-size: 11px;
+  font-size: calc(11px * var(--ui-scale));
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -286,7 +286,7 @@ html.dragging-handle iframe {
 }
 .recent .when {
   color: var(--shell-text-2);
-  font-size: 11px;
+  font-size: calc(11px * var(--ui-scale));
 }
 
 /* ---------- source viewer ---------- */
@@ -411,7 +411,7 @@ html.dragging-handle iframe {
   overflow-wrap: anywhere;
 }
 .symbol-panel .symbol-basis {
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
   color: var(--muted);
 }
 /* One place in a list: a definition or a reference. */
@@ -435,7 +435,7 @@ html.dragging-handle iframe {
 }
 .nav-row .nav-where {
   display: block;
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
   color: var(--accent);
 }
 .nav-row .muted,
@@ -445,7 +445,7 @@ html.dragging-handle iframe {
 /* The line that opens the definitions that only share the name. */
 .nav-others > summary {
   padding: 4px 6px;
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
   color: var(--muted);
   cursor: pointer;
 }
@@ -458,8 +458,8 @@ html.dragging-handle iframe {
   overflow: hidden;
   white-space: pre;
   text-overflow: ellipsis;
-  font-size: 11.5px;
-  line-height: 17px;
+  font-size: calc(11.5px * var(--ui-scale));
+  line-height: calc(17px * var(--ui-scale));
   font-variant-ligatures: none;
 }
 .nav-code mark {
@@ -482,7 +482,7 @@ html.dragging-handle iframe {
   flex: none;
   min-width: 3ch;
   text-align: right;
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--ui-scale));
   color: var(--shell-tick);
 }
 /* What the name is at a reference, for example "defined". It is drawn as a
@@ -495,8 +495,8 @@ html.dragging-handle iframe {
   padding: 0 5px;
   border: 1px solid var(--shell-border);
   border-radius: 4px;
-  font-size: 10px;
-  line-height: 14px;
+  font-size: calc(10px * var(--ui-scale));
+  line-height: calc(14px * var(--ui-scale));
   letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--shell-text-2);
@@ -527,7 +527,7 @@ html.dragging-handle iframe {
   background: none;
   color: var(--ink);
   font: inherit;
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
   text-align: left;
   overflow: hidden;
   white-space: nowrap;
@@ -631,13 +631,13 @@ html.dragging-handle iframe {
 }
 .field .label,
 .field label {
-  font-size: 11px;
+  font-size: calc(11px * var(--ui-scale));
   letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--shell-text-2);
 }
 .field .why {
-  font-size: 11px;
+  font-size: calc(11px * var(--ui-scale));
   color: var(--muted);
 }
 .check {
@@ -651,8 +651,21 @@ html.dragging-handle iframe {
   padding: 1px 8px;
   border-radius: 10px;
   border: 1px solid var(--shell-border);
-  font-size: 11px;
+  font-size: calc(11px * var(--ui-scale));
   color: var(--shell-text-2);
+}
+/* The button in a pill that removes what the pill names. */
+.pill-clear {
+  margin-left: 6px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.pill-clear:hover {
+  color: var(--second);
 }
 .pill.version {
   margin-right: auto;
@@ -664,24 +677,6 @@ html.dragging-handle iframe {
 .seg .btn {
   height: 30px;
   font-weight: 400;
-}
-/* A number in Settings that is changed one step at a time: a button to
-   lower it, the number, a button to raise it, and a button that sets the
-   default again. */
-.stepper {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-.stepper .btn {
-  height: 30px;
-  min-width: 34px;
-  font-weight: 400;
-}
-.stepper-value {
-  min-width: 56px;
-  text-align: center;
-  color: var(--second);
 }
 .seg .btn.on {
   border-color: var(--main);
@@ -699,7 +694,7 @@ html.dragging-handle iframe {
 .dialog.quick .input {
   width: 100%;
   height: 38px;
-  font-size: 14px;
+  font-size: calc(14px * var(--ui-scale));
 }
 .quick-list {
   margin-top: 8px;
@@ -741,7 +736,7 @@ html.dragging-handle iframe {
 }
 .quick-row .where {
   color: var(--muted);
-  font-size: 11px;
+  font-size: calc(11px * var(--ui-scale));
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -790,7 +785,7 @@ html.dragging-handle iframe {
   border: 0;
   border-radius: 50%;
   background: none;
-  font-size: 10px;
+  font-size: calc(10px * var(--ui-scale));
   color: var(--shell-text-2);
   cursor: pointer;
   pointer-events: auto;
@@ -832,7 +827,7 @@ html.dragging-handle iframe {
   border: 0;
   border-radius: 50%;
   background: none;
-  font-size: 10px;
+  font-size: calc(10px * var(--ui-scale));
   color: var(--shell-text-2);
   cursor: pointer;
 }
@@ -879,7 +874,7 @@ html.dragging-handle iframe {
   border: 1px solid var(--shell-border);
   background: none;
   font: inherit;
-  font-size: 11px;
+  font-size: calc(11px * var(--ui-scale));
   color: var(--shell-text-2);
 }
 .chip:hover {
@@ -910,11 +905,11 @@ html.dragging-handle iframe {
   white-space: nowrap;
 }
 .file-card .fname {
-  font-size: 24px;
+  font-size: calc(24px * var(--ui-scale));
   line-height: 32px;
 }
 .file-card .path {
-  font-size: 13px;
+  font-size: calc(13px * var(--ui-scale));
   line-height: 20px;
 }
 .file-card .meta {
@@ -971,7 +966,7 @@ html.dragging-handle iframe {
   border-radius: 8px;
   background: var(--ground);
   border: 1px solid var(--accent);
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--ui-scale));
   line-height: 14px;
   color: var(--accent);
 }
@@ -985,14 +980,14 @@ html.dragging-handle iframe {
   color: var(--second);
 }
 .pick-made {
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--ui-scale));
   font-weight: 400;
   color: var(--main);
 }
 .pick-about {
   display: block;
   margin-top: 2px;
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--ui-scale));
   line-height: 16px;
   color: var(--muted);
 }
@@ -1006,7 +1001,7 @@ html.dragging-handle iframe {
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 3;
   line-clamp: 3;
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
   line-height: 18px;
   text-align: left;
   color: var(--muted);
@@ -1071,7 +1066,7 @@ html.dragging-handle iframe {
   min-height: 24px;
   align-items: flex-start;
   padding: 4px 0;
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
   line-height: 16px;
 }
 .dock .step .s {
@@ -1089,7 +1084,7 @@ html.dragging-handle iframe {
   max-width: 560px;
   padding: 14px 16px;
   color: var(--shell-text-2);
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
   line-height: 1.5;
 }
 .idle-note p {
@@ -1143,7 +1138,7 @@ html.dragging-handle iframe {
 .dock-foot .btn {
   height: 24px;
   padding: 0 10px;
-  font-size: 11px;
+  font-size: calc(11px * var(--ui-scale));
 }
 .log div {
   min-height: 1.45em;
@@ -1181,7 +1176,7 @@ html.dragging-handle iframe {
   cursor: pointer;
 }
 .inspector .problem {
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
   color: var(--shell-text-2);
   margin: 0 0 6px;
   overflow-wrap: anywhere;
@@ -1304,7 +1299,7 @@ html.dragging-handle iframe {
 .side-head .lib-compose {
   height: 24px;
   padding: 0 10px;
-  font-size: 11px;
+  font-size: calc(11px * var(--ui-scale));
 }
 .dialog.compose {
   width: min(700px, 92vw);
@@ -1313,7 +1308,7 @@ html.dragging-handle iframe {
   margin: 0 0 8px;
 }
 .inspector .join .why {
-  font-size: 11px;
+  font-size: calc(11px * var(--ui-scale));
   color: var(--muted);
 }
 .inspector .part-row {
@@ -1360,7 +1355,7 @@ html.dragging-handle iframe {
   border: 1px solid var(--amberdim);
   border-radius: 8px;
   color: var(--ink);
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
   line-height: 1.5;
   text-align: left;
 }
@@ -1374,7 +1369,7 @@ html.dragging-handle iframe {
   border: 1px solid var(--amberdim);
   border-radius: 8px;
   color: var(--ink);
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
   line-height: 1.5;
 }
 .dialog .warn-box b {
@@ -1446,7 +1441,7 @@ html.dragging-handle iframe {
   background: none;
   color: var(--shell-text-2);
   font: inherit;
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
   text-align: left;
   cursor: pointer;
 }
@@ -1489,7 +1484,7 @@ html.dragging-handle iframe {
   border-radius: var(--radius-m);
   background: none;
   color: var(--muted);
-  font-size: 11px;
+  font-size: calc(11px * var(--ui-scale));
   cursor: pointer;
 }
 .job-drop:hover {
@@ -1529,7 +1524,7 @@ html.dragging-handle iframe {
 }
 .outline-list li {
   color: var(--accent);
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
 }
 .outline-list .t {
   display: block;
@@ -1538,7 +1533,7 @@ html.dragging-handle iframe {
 .outline-list .s {
   display: block;
   color: var(--muted);
-  font-size: 11px;
+  font-size: calc(11px * var(--ui-scale));
 }
 .outline-actions {
   display: flex;
@@ -1596,7 +1591,7 @@ html.dragging-handle iframe {
   background: none;
   padding: 0 0 2px;
   font: inherit;
-  font-size: 11px;
+  font-size: calc(11px * var(--ui-scale));
   letter-spacing: 0.06em;
   color: var(--accent);
   text-align: left;
@@ -1609,7 +1604,7 @@ html.dragging-handle iframe {
   margin: 0 0 6px;
 }
 .inspector .companion .why {
-  font-size: 11px;
+  font-size: calc(11px * var(--ui-scale));
   color: var(--muted);
 }
 .feedback textarea.input {
@@ -1823,7 +1818,7 @@ html.dragging-handle iframe {
   flex: none;
   width: 10px;
   text-align: center;
-  font-size: 11px;
+  font-size: calc(11px * var(--ui-scale));
   font-weight: 700;
 }
 
@@ -1903,8 +1898,15 @@ iframe {
   flex: none;
   margin-left: -4px;
 }
-.tb-btn:disabled {
+/* A button that is disabled has a pale icon. The icon is made pale and not
+   the button, because the label of the button (`data-tip`) is drawn as a
+   part of the button, and a pale label would let the text behind it show
+   through. */
+.tb-btn:disabled > * {
   opacity: 0.35;
+}
+.tb-btn:disabled {
+  opacity: 1;
   cursor: default;
   background: none;
   color: var(--shell-text-2);
@@ -1950,7 +1952,7 @@ iframe {
   border-top: 2px solid transparent;
   border-right: 1px solid var(--shell-border-soft);
   color: var(--shell-text-2);
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
   white-space: nowrap;
   cursor: pointer;
 }
@@ -1986,8 +1988,23 @@ iframe {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  font-size: 11px;
+  font-size: calc(11px * var(--ui-scale));
   color: var(--shell-tick);
+}
+/* The name of a file that a change deleted, in the tab that shows that
+   change, in the toolbar above it and in the list of changed files. */
+.file-tab .name.gone,
+.crumb b.gone,
+.row.gone .name {
+  text-decoration: line-through;
+}
+/* In a change tab the words after the name give up their room before the
+   name does. */
+.file-tab.change .name {
+  flex-shrink: 1;
+}
+.file-tab.change .where {
+  flex-shrink: 1000000;
 }
 /* The mark of a tab whose file has a job running. */
 .file-tab .busy {
@@ -2041,7 +2058,7 @@ iframe {
   border: 1px solid var(--shell-border);
   border-radius: var(--radius-m);
   box-shadow: 0 12px 30px var(--drop);
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
   outline: none;
 }
 .menu-item {
@@ -2066,7 +2083,7 @@ iframe {
 }
 .menu-mark {
   flex: none;
-  font-size: 11px;
+  font-size: calc(11px * var(--ui-scale));
   color: var(--main);
 }
 /* The sentence that explains a command. It is hidden until the menu gives it
@@ -2085,7 +2102,7 @@ iframe {
   border: 1px solid var(--shell-border);
   border-radius: var(--radius-m);
   box-shadow: 0 12px 30px var(--drop);
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--ui-scale));
   line-height: 1.45;
   color: var(--shell-text-2);
   white-space: pre-line;
@@ -2126,8 +2143,8 @@ iframe {
   border: 1px solid var(--shell-border-soft);
   border-radius: var(--radius-s);
   background: var(--ground);
-  font-size: 11.5px;
-  line-height: 17px;
+  font-size: calc(11.5px * var(--ui-scale));
+  line-height: calc(17px * var(--ui-scale));
   font-variant-ligatures: none;
 }
 .excerpt-line {
@@ -2149,7 +2166,7 @@ iframe {
   color: var(--ink);
 }
 .excerpt-note {
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
   color: var(--main);
 }
 /* What the part reads and what it writes, side by side. */
@@ -2163,7 +2180,7 @@ iframe {
 }
 .io-row {
   margin-bottom: 2px;
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
   color: var(--ink);
   overflow-wrap: anywhere;
 }
@@ -2173,7 +2190,7 @@ iframe {
   align-items: baseline;
   gap: 8px;
   margin-bottom: 3px;
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
 }
 .transition .when {
   flex: 0 0 46%;
@@ -2186,7 +2203,7 @@ iframe {
   border: 1px solid color-mix(in srgb, var(--main) 35%, transparent);
   border-radius: var(--radius-m);
   background: color-mix(in srgb, var(--main) 7%, transparent);
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
   line-height: 1.45;
   color: var(--second);
 }
@@ -2221,7 +2238,7 @@ iframe {
   justify-content: space-between;
   gap: 10px;
   margin-top: 6px;
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
 }
 .field-name {
   color: var(--second);
@@ -2237,7 +2254,7 @@ iframe {
 .field-note,
 .field-use {
   padding-left: 12px;
-  font-size: 11px;
+  font-size: calc(11px * var(--ui-scale));
   color: var(--shell-text-2);
 }
 
@@ -2273,7 +2290,7 @@ iframe {
   margin-left: 6px;
   padding: 0 5px;
   border-radius: 8px;
-  font-size: 11px;
+  font-size: calc(11px * var(--ui-scale));
   color: var(--shell-text-2);
   background: var(--shell-border);
 }
@@ -2346,7 +2363,7 @@ iframe {
   cursor: pointer;
 }
 .ask-old {
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
   color: var(--shell-text-2);
 }
 .ask-log {
@@ -2362,7 +2379,7 @@ iframe {
 }
 .ask-who {
   margin-bottom: 3px;
-  font-size: 11px;
+  font-size: calc(11px * var(--ui-scale));
   color: var(--shell-text-2);
 }
 /* A question, as the user typed it. Its line breaks are kept. */
@@ -2398,7 +2415,7 @@ iframe {
   border-radius: 6px;
   background: var(--ground);
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
   overflow: auto;
 }
 /* One note of an answer: the number its mark has on the visual, what it is
@@ -2434,7 +2451,7 @@ iframe {
   border-radius: 5px;
   display: grid;
   place-items: center;
-  font-size: 11px;
+  font-size: calc(11px * var(--ui-scale));
   font-weight: 700;
   color: var(--ground);
   background: var(--second);
@@ -2447,7 +2464,7 @@ iframe {
 }
 .ask-note .t {
   grid-column: 2;
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
 }
 .ask-apply {
   margin-top: 4px;
@@ -2515,7 +2532,7 @@ iframe {
   border: 0;
   background: none;
   font: inherit;
-  font-size: 11px;
+  font-size: calc(11px * var(--ui-scale));
   letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--shell-text-2);
@@ -2670,7 +2687,7 @@ iframe {
   flex: none;
   padding: 8px 12px 12px;
   text-align: center;
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
   color: var(--shell-text-2);
 }
 /* A page is drawn on white, as a browser draws a page that sets no colour
@@ -2713,7 +2730,7 @@ iframe {
   border-radius: 8px;
   background: var(--shell-bar);
   box-shadow: 0 6px 18px var(--drop);
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
   line-height: 1.4;
 }
 .source-find .input {
@@ -2731,7 +2748,7 @@ iframe {
   color: var(--shell-text-2);
 }
 .find-case {
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
 }
 /* The places the text of the search stands, and the one the search is at. */
 ::highlight(find-match) {
@@ -2780,9 +2797,15 @@ iframe {
   height: 0;
   pointer-events: none;
 }
+/* A tick is 16 pixels in from the right edge of the view. Two things lie
+   over the last pixels of the view and would take the pointer from a tick
+   under them: the scroll bar that macOS draws over the code while it
+   scrolls, and the handle that changes the width of the panel on the right
+   (`.splitter`). The part of a tick that takes the pointer is taller than
+   the tick that is drawn, so that it is easy to point at. */
 .source-tick {
   position: absolute;
-  right: 0;
+  right: 16px;
   width: 12px;
   height: 3px;
   padding: 0;
@@ -2793,9 +2816,24 @@ iframe {
   cursor: pointer;
   pointer-events: auto;
 }
+.source-tick::before {
+  content: '';
+  position: absolute;
+  inset: -3px 0;
+}
 .source-tick:hover {
   width: 16px;
   opacity: 1;
+}
+/* The tick of a place the search found. It has the colour of the marked
+   text (`::highlight(find-match)`) and is shorter than the tick of a
+   bookmark, so that the two can be told apart at the same height. */
+.source-tick.found {
+  width: 8px;
+  background: var(--accent);
+}
+.source-tick.found:hover {
+  width: 12px;
 }
 /* The bookmark button of the toolbar, with the number of bookmarks of the
    file beside its icon. */
@@ -2819,7 +2857,7 @@ iframe {
   fill: none;
 }
 .tabs .tab.bookmarks-tab .count {
-  font-size: 11px;
+  font-size: calc(11px * var(--ui-scale));
   color: var(--main);
 }
 
@@ -2829,13 +2867,31 @@ iframe {
    and slanted so that it is not read as code, and it cannot be selected, so
    it is never copied with the code. */
 .source-blame {
-  margin-left: 4ch;
-  padding-right: 24px;
+  display: inline-block;
+  height: var(--source-line-height, 20px);
+  padding: 0 24px 0 4ch;
+  vertical-align: top;
   font-style: italic;
   color: var(--shell-tick);
   user-select: none;
   -webkit-user-select: none;
   cursor: default;
+}
+/* While a selection of several lines covers the line of the text, in an
+   engine that draws a selection up to the right edge of each line (see
+   `blameInSelection` in SourceView.svelte). The text and everything to its
+   right get the colour of the selection (`::selection` in app-shell.css).
+   The shadow gives the colour in every direction, and the clip keeps it to
+   the height of the line and to the right of the code. The code of a line
+   has 24 pixels of empty room after it (`.source-text`), which a selection
+   does not colour. The negative margin puts the start of this element over
+   that room, and the wider padding keeps the words where they are. */
+.source-blame.in-selection {
+  margin-left: -24px;
+  padding-left: calc(4ch + 24px);
+  background: color-mix(in srgb, var(--main) 35%, transparent);
+  box-shadow: 0 0 0 100vmax color-mix(in srgb, var(--main) 35%, transparent);
+  clip-path: inset(0 -100vmax 0 0);
 }
 /* The card with the whole commit, shown while the pointer is over that text
    or over the card. It is placed in the window, not in the code, so the
@@ -2848,7 +2904,7 @@ iframe {
   border-radius: 8px;
   background: var(--shell-bar);
   box-shadow: 0 6px 18px var(--drop);
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
   color: var(--ink);
 }
 .blame-head {
@@ -2885,8 +2941,19 @@ iframe {
   padding-top: 8px;
   border-top: 1px solid var(--shell-border-soft);
 }
-.blame-foot code {
+/* The start of the hash of the commit. A click lists the files of the
+   commit in the sidebar. */
+.blame-commit {
+  padding: 0;
+  border: 0;
+  background: none;
   color: var(--accent);
+  font: inherit;
+  font-family: var(--mono);
+  cursor: pointer;
+}
+.blame-commit:hover {
+  text-decoration: underline;
 }
 
 /* ---------- selected code in the source view (SourceView.svelte) ---------- */
@@ -2968,7 +3035,7 @@ iframe {
   border-radius: 8px;
   background: var(--shell-bar);
   box-shadow: 0 6px 18px var(--drop);
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
 }
 .select-bar .what {
   max-width: 180px;
@@ -3043,6 +3110,17 @@ iframe {
   stroke: currentColor;
   fill: none;
 }
+/* The button of the toolbar that opens the discussion about the file, or
+   about its changes while the diff view is on screen. */
+.tabs .tab.discuss-tab {
+  display: grid;
+  place-items: center;
+  padding: 0 9px;
+}
+.tabs .tab.discuss-tab .ico {
+  stroke: currentColor;
+  fill: none;
+}
 .tabs .tab.diff-tab.on {
   color: var(--main);
 }
@@ -3053,29 +3131,106 @@ iframe {
   flex-direction: column;
   background: var(--ground);
 }
+/* The bar is as tall as the head of a section of the panel on its right
+   (`.sp-head`), so the lines under the two are one line across the window. */
 .diff-bar {
   flex: none;
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 8px;
-  min-height: 36px;
-  padding: 0 10px 0 16px;
+  gap: 6px;
+  height: 32px;
+  padding: 0 8px 0 16px;
   border-bottom: 1px solid var(--shell-border-soft);
   background: var(--shell-bar);
-  font-size: 12px;
+  font-size: calc(11px * var(--ui-scale));
 }
-/* The name of the change takes the room the controls leave, and is cut
-   short with dots when it does not fit. */
+/* The left part of the bar takes the room the controls leave. Its pieces
+   are in one row.
+   - The title gives up its room first and is cut short with dots.
+   - A link, which is the start of a hash, always has its full width.
+   - The rest is cut short only when the title is down to its smallest
+     width. */
 .diff-what {
   flex: 1;
   min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
   white-space: nowrap;
+}
+/* The title shrinks a million times as readily as the rest, so the rest
+   keeps its full width for as long as the title is wider than its smallest
+   width. */
+.diff-title {
+  flex: 0 1000000 auto;
+  min-width: 40px;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-.diff-what b {
   color: var(--second);
-  margin-right: 8px;
+}
+.diff-rest {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--muted);
+}
+.diff-arrow {
+  flex: none;
+  color: var(--muted);
+}
+.diff-hash {
+  flex: none;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  font-family: var(--mono);
+  cursor: pointer;
+}
+.diff-hash.words {
+  font-family: inherit;
+}
+.diff-hash.plain {
+  color: var(--second);
+  cursor: default;
+}
+button.diff-hash:hover {
+  text-decoration: underline;
+}
+/* The box that shows the whole text of the left part of the bar while the
+   pointer is over a piece that is cut short. It hangs below the bar, over
+   the first rows of code, and does not take the pointer. */
+.diff-whole {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 12px;
+  z-index: 20;
+  max-width: min(640px, calc(100% - 24px));
+  padding: 8px 10px;
+  border: 1px solid var(--shell-border);
+  border-radius: 6px;
+  background: var(--shell-button);
+  box-shadow: 0 4px 12px var(--drop);
+  color: var(--second);
+  font-size: calc(12px * var(--ui-scale));
+  line-height: 1.45;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+.diff-whole p {
+  margin: 4px 0 0;
+}
+/* The rest of a commit message keeps its own line breaks. */
+.diff-whole .body,
+.changes-whole .body {
+  white-space: pre-wrap;
+}
+.diff-whole .muted {
+  color: var(--muted);
 }
 .diff-counts {
   flex: none;
@@ -3089,12 +3244,11 @@ iframe {
 }
 .diff-bar .tb-btn {
   flex: none;
-  width: 26px;
-  height: 26px;
+  width: 24px;
+  height: 24px;
 }
-.diff-bar .tb-btn:disabled {
+.diff-bar .tb-btn:disabled > * {
   opacity: 0.4;
-  cursor: default;
 }
 /* A switch between two choices: two buttons in one frame, of which the
    chosen one is filled. */
@@ -3106,12 +3260,27 @@ iframe {
   overflow: hidden;
 }
 .diff-switch button {
-  padding: 3px 9px;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 22px;
+  padding: 0;
   border: 0;
   background: none;
   color: var(--shell-text-2);
   font: inherit;
   cursor: pointer;
+}
+/* The label of a button of a switch hangs below the frame, which would
+   otherwise cut it off. */
+.diff-switch {
+  overflow: visible;
+}
+.diff-switch button:first-child {
+  border-radius: 5px 0 0 5px;
+}
+.diff-switch button:last-child {
+  border-radius: 0 5px 5px 0;
 }
 .diff-switch button + button {
   border-left: 1px solid var(--shell-border);
@@ -3290,7 +3459,7 @@ iframe {
   background: var(--shell-button);
   color: var(--second);
   font: inherit;
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
   cursor: pointer;
 }
 .commit-button:disabled {
@@ -3309,9 +3478,8 @@ iframe {
   flex: none;
   color: var(--shell-tick);
 }
-.commit-picker .tb-btn:disabled {
+.commit-picker .tb-btn:disabled > * {
   opacity: 0.4;
-  cursor: default;
 }
 .commit-list {
   position: absolute;
@@ -3327,7 +3495,7 @@ iframe {
   border: 1px solid var(--shell-border);
   border-radius: var(--radius-m);
   box-shadow: 0 12px 30px var(--drop);
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
 }
 .commit-row {
   display: block;
@@ -3363,7 +3531,7 @@ iframe {
 }
 .commit-row .commit-detail {
   color: var(--shell-text-2);
-  font-size: 11px;
+  font-size: calc(11px * var(--ui-scale));
 }
 /* An entry of the list: the button that shows the change and, over the
    right end of its second line, the command that selects or compares the
@@ -3389,7 +3557,7 @@ iframe {
   background: none;
   color: var(--accent);
   font: inherit;
-  font-size: 11px;
+  font-size: calc(11px * var(--ui-scale));
   cursor: pointer;
 }
 .commit-entry:hover .commit-command,
@@ -3425,4 +3593,211 @@ iframe {
 }
 .blame-change:hover {
   text-decoration: underline;
+}
+
+/* ---------- the list of changed files (ChangesPanel.svelte) ----------
+   It takes the place of the file tree in the sidebar and uses the rows of
+   the tree. */
+/* The line that takes the place of the rows while the list is being read,
+   when it could not be read, and when it is empty. */
+.changes-note {
+  padding: 8px 12px;
+  color: var(--shell-text-2);
+  font-size: calc(12px * var(--ui-scale));
+}
+/* The foot of the list: one line that says which commit the files belong
+   to, and how many files there are. The words about the commit are cut
+   short with dots. The count always has its full width. */
+.changes-foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: calc(26px * var(--ui-scale));
+  padding: 0 12px;
+  border-top: 1px solid var(--shell-border-soft);
+  color: var(--shell-text-2);
+  font-size: calc(11px * var(--ui-scale));
+  white-space: nowrap;
+}
+.changes-what {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.changes-what code {
+  color: var(--second);
+}
+.changes-count {
+  flex: none;
+}
+/* The name of the branch, in the foot of the list of commits. It is as wide
+   as its words, so that its label (`data-tip`) starts at its left edge. */
+.changes-branch {
+  max-width: 100%;
+  white-space: nowrap;
+}
+/* The box with everything about the commit, shown above the foot while the
+   pointer is over the foot. ChangesPanel.svelte gives it its place in the
+   window. It does not take the pointer. */
+.changes-whole {
+  position: fixed;
+  z-index: 60;
+  padding: 8px 10px;
+  border: 1px solid var(--shell-border);
+  border-radius: 6px;
+  background: var(--shell-button);
+  box-shadow: 0 4px 12px var(--drop);
+  color: var(--second);
+  font-size: calc(12px * var(--ui-scale));
+  line-height: 1.45;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+/* The box about a commit of the list of commits can be reached with the
+   pointer (see CommitList.svelte): its text can be selected, and the line
+   with the hash has a button that copies the hash. */
+.changes-whole.reach {
+  pointer-events: auto;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.changes-whole .hash {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.changes-whole .hash .tb-btn {
+  flex: none;
+  width: 22px;
+  height: 22px;
+}
+.changes-whole p {
+  margin: 4px 0 0;
+}
+.changes-whole .muted {
+  color: var(--muted);
+}
+/* What a change tab shows besides the path, in the toolbar: the commit, or
+   that the change is not committed. */
+.crumb-tag {
+  flex: none;
+  margin-left: 8px;
+  color: var(--shell-text-2);
+  font-size: calc(11px * var(--ui-scale));
+}
+
+/* ---------- the two tabs of the sidebar (App.svelte) ----------
+   They are in the head of the sidebar, in place of its title. */
+.side-tabs {
+  display: flex;
+  gap: 2px;
+  margin-left: -6px;
+}
+.side-tab {
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--shell-text-2);
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  cursor: pointer;
+}
+.side-tab:hover {
+  color: var(--second);
+}
+.side-tab.on {
+  background: var(--shell-button);
+  color: var(--second);
+}
+
+/* The box in which the user types words to find in the list of commits, or
+   in the list of the files of a change (SideSearch.svelte). It is in the
+   head of the sidebar and takes the room the tabs have. Its words are
+   written as they are typed, and not in the capitals of the head. */
+.side-search {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: -4px;
+}
+.side-search .input {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  font-size: calc(12px * var(--ui-scale));
+  letter-spacing: 0;
+  text-transform: none;
+}
+.side-search .muted {
+  flex: none;
+  font-size: calc(11px * var(--ui-scale));
+  letter-spacing: 0;
+  color: var(--shell-text-2);
+}
+
+/* ---------- the list of commits of the branch (CommitList.svelte) ----------
+   A row has two lines: the first line of the commit message, and below it
+   the start of the hash, the author and the age. A row is taller than its
+   two lines, so that the commits do not run into each other. */
+.log-row {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
+  height: calc(50px * var(--ui-scale));
+  padding: 0 12px 0 10px;
+  border-left: 2px solid transparent;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.log-row:hover {
+  background: var(--shell-button);
+}
+.log-row.selected {
+  border-left-color: var(--main);
+  background: var(--shell-button);
+}
+.commit-log:focus-visible .log-row.cursor {
+  box-shadow: inset 0 0 0 1px var(--shell-border);
+}
+.log-title {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  font-size: calc(12px * var(--ui-scale));
+  color: var(--second);
+}
+.log-summary,
+.log-detail {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.log-detail {
+  font-size: calc(11px * var(--ui-scale));
+  color: var(--shell-text-2);
+}
+/* A commit that joins two lines of history has a paler message and the
+   word "merge" after it, so that it can be told from a commit that changes
+   code. */
+.log-row.merge .log-summary {
+  color: var(--shell-text-2);
+}
+.log-merge {
+  flex: none;
+  padding: 0 5px;
+  border: 1px solid var(--shell-border);
+  border-radius: 8px;
+  font-size: calc(10px * var(--ui-scale));
+  color: var(--shell-text-2);
 }

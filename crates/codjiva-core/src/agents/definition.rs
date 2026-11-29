@@ -88,6 +88,11 @@ pub struct AgentDefinition {
     pub check_flags: Vec<String>,
     #[serde(default)]
     pub supports_resume: bool,
+    /// True when the program, as this definition starts it, can run git to
+    /// read the history of the repository. A question about a commit, or
+    /// about changes that are not committed, is put only to such an agent.
+    #[serde(default)]
+    pub reads_git: bool,
     /// False for a definition that has not been confirmed against the real
     /// program. Such an agent is offered with a warning.
     #[serde(default)]
@@ -492,7 +497,34 @@ mod tests {
         assert!(spec
             .args
             .windows(2)
-            .any(|w| w == ["--tools", "Read,Glob,Grep,Edit,Write"]));
+            .any(|w| w == ["--tools", "Read,Glob,Grep,Edit,Write,Bash"]));
+        // The only commands it may run are git commands that read. They are
+        // the arguments after `--allowedTools`, up to the next flag.
+        let allowed = spec
+            .args
+            .iter()
+            .skip_while(|arg| *arg != "--allowedTools")
+            .skip(1)
+            .take_while(|arg| !arg.starts_with("--"));
+        let commands: Vec<&String> =
+            allowed.filter(|arg| arg.starts_with("Bash(")).collect();
+        assert!(commands.contains(&&"Bash(git show *)".to_string()));
+        assert!(commands.iter().all(|arg| arg.starts_with("Bash(git ")));
+        for write in ["commit", "push", "checkout", "reset", "add", "rm"] {
+            assert!(!commands
+                .iter()
+                .any(|arg| arg.starts_with(&format!("Bash(git {write}"))));
+        }
+        // A git command that reads can still write a file when it is given
+        // `--output`, so a command with that flag is refused.
+        assert!(spec
+            .args
+            .windows(2)
+            .any(|w| w == ["--disallowedTools", "Bash(*--output*)"]));
+        assert_eq!(
+            spec.env.get("GIT_OPTIONAL_LOCKS").map(String::as_str),
+            Some("0")
+        );
         assert!(!spec.args.iter().any(|a| a == "--model"
             || a == "--resume"
             || a == "--max-budget-usd"));

@@ -100,6 +100,9 @@ export const tauriApi: Api = {
   gitStatus: () => invoke('git_status'),
   gitFileHistory: (relPath) => invoke('git_file_history', { relPath }),
   gitFileDiff: (old, next) => invoke('git_file_diff', { old, new: next }),
+  gitCommitChanges: (commit) => invoke('git_commit_changes', { commit }),
+  gitUncommittedChanges: () => invoke('git_uncommitted_changes'),
+  gitLog: (skip, limit) => invoke('git_log', { skip, limit }),
   navLookup: (relPath, line, column, declaration) =>
     invoke('nav_lookup', { relPath, line, column, declaration }),
   async navReferences(relPath, line, column, onEvent) {

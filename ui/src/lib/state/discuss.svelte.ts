@@ -3,7 +3,7 @@
 // every component. The Rust side is `threads.rs`.
 //
 // A discussion belongs to a target (see `Target` in $lib/discuss): a part
-// of a file, or a visual of a whole file. A target can have several
+// of a file, a whole file, a change, or a visual. A target can have several
 // discussions. One of them is on show, and the user can start another.
 //
 // Notes. An answer can put notes on the visual that was on screen. The
@@ -17,6 +17,7 @@ import {
   type ArtifactSummary,
   type AskAbout,
   type AskRequest,
+  type ChangeRef,
   type ScopeCandidates,
   type Thread,
 } from '$lib/ipc';
@@ -175,6 +176,8 @@ class DiscussState {
       scope: thread
         ? undefined
         : (target.scope ?? target.artifact?.scope ?? undefined),
+      change: thread ? undefined : (target.change ?? undefined),
+      file: !thread && !!target.file,
       text: words,
       about: {
         ...about,
@@ -220,6 +223,23 @@ class DiscussState {
     } finally {
       if (mine()) this.pending = null;
     }
+  }
+
+  // Opens the discussions about the whole change `change` (a commit, or
+  // every change that is not committed) in the panel beside the diff view.
+  // When the change has no discussion yet, the agent is asked at once to
+  // explain it. When it has one, that discussion is shown and nothing is
+  // asked again.
+  explain(change: ChangeRef) {
+    app.discussChange(true);
+    const target: Target = { path: '', change };
+    if (this.pending || this.threadsFor(target).length) return;
+    this.ask(
+      target,
+      change.commit
+        ? 'Explain this commit: what it changes and why.'
+        : 'Explain these uncommitted changes: what they do and why.',
+    );
   }
 
   // Stops the question that is waiting for its answer.

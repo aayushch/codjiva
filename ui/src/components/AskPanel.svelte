@@ -13,17 +13,22 @@
   import { discuss } from '$lib/state/discuss.svelte';
   import AnswerText from './AnswerText.svelte';
 
-  // The discussion about a visual or about a part of a file: the questions
-  // the user asked, the answers, and the box in which the next question is
-  // written. The inspector shows it beside a visual, and the panel beside
-  // the source view shows it for the selected code.
+  // The discussion about a visual, a part of a file, a whole file or a
+  // change: the questions the user asked, the answers, and the box in which
+  // the next question is written. The inspector shows it beside a visual.
+  // The panel beside the source view shows it for the selected code and for
+  // the whole file. The panel beside the diff view shows it for a change.
   //
   // The props:
   //   - `target` says what the discussion is about and which visual is on
   //     screen (see `Target`).
   //   - `about` is what the user is looking at now: the part selected in the
-  //     visual, or the moment of a film. It is sent with a question.
+  //     visual, the moment of a film, or the lines selected in a change. It
+  //     is sent with a question.
   //   - `aboutLabel` is that as a few words for the user, or null.
+  //   - `onclearabout` is given when the user can remove what `about`
+  //     holds. The words of `aboutLabel` then have a button that calls it.
+  //   - `onasked` is called when a question was sent.
   //   - `nodes` are the parts of the visual, to name the part a note is on.
   //   - `runtimeVersion` is the runtime the version on screen was built
   //     with, or null when no visual is on screen.
@@ -48,6 +53,8 @@
     nodes = [],
     runtimeVersion = null,
     onnote = () => {},
+    onclearabout = null,
+    onasked = () => {},
     focus = 0,
   }: {
     target: Target;
@@ -56,6 +63,8 @@
     nodes?: VisualNode[];
     runtimeVersion?: string | null;
     onnote?: (note: ShownNote) => void;
+    onclearabout?: (() => void) | null;
+    onasked?: () => void;
     focus?: number;
   } = $props();
 
@@ -63,9 +72,17 @@
   const threads = $derived(discuss.threadsFor(target));
   const thread = $derived(discuss.shown(target));
   const artifact = $derived(target.artifact ?? null);
-  // What the thing on screen is called in a sentence: "blueprint", "film",
-  // or "code" when no visual is on screen.
-  const word = $derived(artifact ? kindWord(artifact) : 'code');
+  // What the discussion is about, as a word in a sentence: "blueprint" or
+  // "film" for a visual, "change", "file", or "code" for a part of a file.
+  const word = $derived(
+    artifact
+      ? kindWord(artifact)
+      : target.change
+        ? 'change'
+        : target.file
+          ? 'file'
+          : 'code',
+  );
   const isFilm = $derived(showsFilm(artifact));
   // The question that is waiting for its answer, when it was asked here.
   const pending = $derived(
@@ -97,6 +114,7 @@
     const text = discuss.drafts[key] ?? '';
     if (!text.trim() || pending || busy) return;
     discuss.ask(target, text, about);
+    onasked();
   }
 
   function onKey(event: KeyboardEvent) {
@@ -224,8 +242,11 @@
         {#if artifact}
           Ask anything about this {word} or the code behind it. The agent that drew
           it answers, and can put notes on its parts.
+        {:else if target.change}
+          Ask anything about this change. The agent reads it with git.
         {:else}
-          Ask anything about this code. The answer names the lines it relies on.
+          Ask anything about this {word}. The answer names the lines it relies
+          on.
         {/if}
       </p>
     {/if}
@@ -306,10 +327,20 @@
         ? isFilm
           ? 'Ask about this film. For example: why is the batch kept here?'
           : 'Ask about this ' + word + '. For example: where can this fail?'
-        : 'Ask about this code. For example: when is this called?'}></textarea>
+        : target.change
+          ? 'Ask about this change. For example: what could this break?'
+          : target.file
+            ? 'Ask about this file. For example: what is it responsible for?'
+            : 'Ask about this code. For example: when is this called?'}
+    ></textarea>
     <div class="line">
       {#if aboutLabel}<span class="pill" title="Sent with your question"
-          >{aboutLabel}</span
+          >{aboutLabel}{#if onclearabout}<button
+              class="pill-clear"
+              aria-label="Do not send {aboutLabel}"
+              title="Do not send this with the question"
+              onclick={onclearabout}>✕</button
+            >{/if}</span
         >{/if}
       <span class="grow"></span>
       <button

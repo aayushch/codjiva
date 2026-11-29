@@ -7,36 +7,66 @@
     changeStarts,
     changeTitle,
     compareDetail,
-    compareTitle,
     countsOf,
+    linesOfRows,
     rowsOf,
     type DiffRow,
   } from '$lib/diff';
+  import { changeLinesLabel } from '$lib/discuss';
+  import type { ChangeLines } from '$lib/ipc';
+  import { discuss } from '$lib/state/discuss.svelte';
+  import { agoOf } from '$lib/blame';
+  import { changeNote, shortHash, type ChangeTab } from '$lib/changes';
   import { highlightLines, linesOf } from '$lib/highlight';
   import { app, CODE_FONT_DEFAULT, codeFontSize } from '$lib/state/app.svelte';
   import { diffs } from '$lib/state/diffs.svelte';
   import Icon from './Icon.svelte';
 
-  // What the editor area shows for a file in place of its text while the
-  // Changes button of the toolbar is on: one change of the file, as the
-  // lines it removed and the lines it added.
+  // Shows two versions of a file as the lines that were removed and the
+  // lines that were added. The editor area shows it in two cases.
   //
-  // Which change. `diffs` (lib/state/diffs.svelte.ts) holds the changes of
-  // the file, newest first: the changes that are not committed, when there
-  // are any, and then the commits that changed the file. One of them is on
-  // screen. The toolbar has the list and the buttons that step through it.
-  // This component reads the list from git, and reads the two versions that
-  // `diffs.sides` gives.
+  // The changes of a file. While the Changes button of the toolbar is on,
+  // this view takes the place of the text of the file at `relPath`, and
+  // `entry` is null. `diffs` (lib/state/diffs.svelte.ts) holds the changes
+  // of the file, newest first: the changes that are not committed, when
+  // there are any, and then the commits that changed the file. One of them
+  // is on screen. The toolbar has the list and the buttons that step
+  // through it. This component reads the list from git, and reads the two
+  // versions that `diffs.sides` gives.
   //   - Usually they are the two versions of the change on screen: the file
   //     before that change and the file after it.
   //   - The user can also compare the change on screen with an older change
   //     of the list, `diffs.baseChange`. The two versions are then the file
   //     after the older change and the file after the change on screen.
   //
-  // The bar at the top says on the left what is compared. For one change it
-  // has the name of the change, its hash, its author and its age. For two
-  // versions it has the short names of both, the number of commits between
-  // them, and the names of the two changes. On the right it has:
+  // A change tab. `entry` is what the tab shows (see `ChangeTab` in
+  // $lib/changes): one file of a commit, or one file with changes that are
+  // not committed. The two versions are `entry.file.old` and
+  // `entry.file.new`. One of them is null for a file the change created or
+  // deleted. The file need not be in the workspace, so `diffs` and
+  // `relPath` are not used.
+  //
+  // The bar at the top. Its left part says what is compared, in three
+  // pieces that are laid out so that a long first piece never hides the
+  // second.
+  //   - The title: the first line of the commit message, or "Uncommitted
+  //     changes". It is cut short with dots when the bar is too narrow.
+  //   - The link: the start of the hash of the commit. A click lists every
+  //     file of that commit in the sidebar. A comparison of two versions
+  //     has no title and two links, one for each version. For changes that
+  //     are not committed the link is "all files", which lists every file
+  //     that has such changes. The link always has its full width.
+  //   - The rest: the author, the age and what else is known, such as an
+  //     earlier name of the file. It is cut short after the title is.
+  // While the pointer is over a title or a rest that is cut short, a box
+  // below the bar shows all of it. For a change tab the box also has the
+  // rest of the commit message.
+  //
+  // On the right the bar has:
+  //   - a button that asks the agent to explain the whole change: the
+  //     commit, or everything that is not committed. The answer is shown in
+  //     the panel on the right (ChangeTalk.svelte). A comparison of two
+  //     versions the user chose has no such button;
   //   - how many lines the change added and removed;
   //   - two buttons that scroll to the previous and to the next place where
   //     lines changed. F7 and Shift+F7 do the same;
@@ -44,9 +74,9 @@
   //     did not change, except `CONTEXT` lines around each change, and
   //     "Whole file", which shows every line. A click on a row of folded
   //     lines shows those lines;
-  //   - a switch between "Single", one column with the removed lines above
-  //     the added lines, and "Split", the old version on the left and the
-  //     new version on the right.
+  //   - a switch between one column, with the removed lines above the
+  //     added lines, and two columns, with the old version on the left and
+  //     the new version on the right.
   // Both switches are kept in the settings with the layout of the panels.
   //
   // In one column, each row has the number of the line in the old version
@@ -55,14 +85,21 @@
   // the new version is the file on disk, because a line of an earlier
   // version can be at another place in the file now.
   //
+  // Selected lines. When the user has selected text in the code, a small
+  // bar at the pointer offers to discuss the selected lines. Its button
+  // opens the question box of the panel on the right, and the lines are
+  // sent with the question.
+  //
   // Rows are `lineHeight` pixels tall, and only the rows in view, plus
   // `OVERSCAN` above and below, are in the page. In two columns each column
   // scrolls sideways by itself, and the two scroll up and down together.
   //
-  // `relPath` is the file's path inside the workspace. `refresh` is a number
-  // that changes when the file changed on disk.
-  let { relPath, refresh = 0 }: { relPath: string; refresh?: number } =
-    $props();
+  // `refresh` is a number that changes when the file changed on disk.
+  let {
+    relPath,
+    refresh = 0,
+    entry = null,
+  }: { relPath: string; refresh?: number; entry?: ChangeTab | null } = $props();
 
   const OVERSCAN = 20;
 
@@ -73,23 +110,33 @@
   // file changes on disk, and when git reports other changed files, because
   // each of these can add or remove the entry for what is not committed.
   $effect(() => {
+    if (entry) return;
     void [refresh, app.gitEntries];
     void diffs.load(relPath);
   });
 
-  const change = $derived(diffs.path === relPath ? diffs.change : null);
+  const change = $derived(
+    !entry && diffs.path === relPath ? diffs.change : null,
+  );
   // The older change whose version `change` is compared with, or null when
   // `change` is compared with the version before it.
   const base = $derived(change ? diffs.baseChange : null);
   // A text that is the same for as long as the same two versions are on
   // screen. The versions are read again only when it changes.
-  const sides = $derived(
-    change && diffs.sides
-      ? JSON.stringify([diffs.sides.old, diffs.sides.new])
-      : null,
+  const pair = $derived(
+    entry
+      ? { old: entry.file.old, new: entry.file.new }
+      : change
+        ? diffs.sides
+        : null,
   );
-  // True when the new version is the file on disk.
-  const onDisk = $derived(change?.new.commit == null);
+  const sides = $derived(pair ? JSON.stringify([pair.old, pair.new]) : null);
+  // The path inside the workspace of the new version, when the new version
+  // is the file on disk. Otherwise null.
+  const diskPath = $derived(
+    pair?.new && pair.new.commit == null ? pair.new.path : null,
+  );
+  const onDisk = $derived(diskPath != null);
 
   // The two versions that were read, and the text `sides` had then.
   // `problem` is the reason when reading failed.
@@ -140,7 +187,11 @@
   let oldHtml = $state.raw<string[]>([]);
   let newHtml = $state.raw<string[]>([]);
   const language = $derived(
-    app.fileInfo?.relPath === relPath ? app.fileInfo.highlighter : '',
+    entry
+      ? entry.file.highlighter
+      : app.fileInfo?.relPath === relPath
+        ? app.fileInfo.highlighter
+        : '',
   );
   $effect(() => {
     const shown = diff;
@@ -302,6 +353,7 @@
   }
 
   function onKey(event: KeyboardEvent) {
+    if (event.key === 'Escape') picked = null;
     if (event.key !== 'F7' || app.dialog) return;
     event.preventDefault();
     goToChange(!event.shiftKey);
@@ -334,44 +386,224 @@
     return html || ' ';
   }
   const now = () => Math.floor(Date.now() / 1000);
+
+  // The lines the user selected in the code, and where the bar that offers
+  // to discuss them is on screen, in pixels of the window. Null while no
+  // line is selected.
+  let picked = $state<{ lines: ChangeLines; left: number; top: number } | null>(
+    null,
+  );
+  // True from a press of the main button in the code until its release.
+  let selecting = false;
+
+  // The position in `rows` of the row that holds `node`, or null when
+  // `node` is not inside a row of code.
+  function rowOf(node: Node | null): number | null {
+    const element = node instanceof Element ? node : node?.parentElement;
+    const line = element?.closest<HTMLElement>('.diff-line');
+    return line?.dataset.row != null ? Number(line.dataset.row) : null;
+  }
+
+  // Called when the pointer is released after a press in the code. If text
+  // is selected now, the bar that offers to discuss its lines appears at
+  // the pointer. A selection that ends in front of the first character of a
+  // row covers nothing of that row, so the row is not counted.
+  function onSelected(event: MouseEvent) {
+    const selection = window.getSelection();
+    if (!selection || selection.isCollapsed || !selection.rangeCount || !diff)
+      return void (picked = null);
+    const range = selection.getRangeAt(0);
+    const start = rowOf(range.startContainer);
+    let end = rowOf(range.endContainer);
+    if (start == null || end == null) return void (picked = null);
+    if (end > start && range.endOffset === 0) end--;
+    const lines = linesOfRows(
+      rows,
+      start,
+      end,
+      linesOf(diff.oldText),
+      linesOf(diff.newText),
+    );
+    if (!lines) return void (picked = null);
+    picked = {
+      lines,
+      left: Math.max(8, Math.min(event.clientX, window.innerWidth - 260)),
+      top: Math.min(event.clientY + 14, window.innerHeight - 48),
+    };
+  }
+
+  // Opens the question box of the panel on the right for the selected
+  // lines.
+  function discussPicked() {
+    if (!picked) return;
+    app.discussChange(false, picked.lines);
+    picked = null;
+    window.getSelection()?.removeAllRanges();
+  }
+
+  // The selected lines belong to the rows on screen, so the bar goes away
+  // when the rows change, and the lines that wait to be sent with a
+  // question are dropped when other versions are shown.
+  $effect(() => {
+    void rows;
+    picked = null;
+  });
+  $effect(() => {
+    void sides;
+    app.changeLines = null;
+  });
+
+  // What the left part of the bar says, or null while there is nothing to
+  // compare.
+  //   - `title` is the text that is cut short first. It is empty for a
+  //     comparison of two versions.
+  //   - `commits` are the full hashes of the commits that have a link: one
+  //     for a commit, two for a comparison of two versions, none for
+  //     changes that are not committed. A null among them is the file on
+  //     disk, which is shown as the word "Uncommitted" and is not a link.
+  //   - `pending` is true for changes that are not committed. The bar then
+  //     has the link "all files".
+  //   - `rest` is the text after the links.
+  //   - `more` is the rest of the commit message, or an empty text.
+  const what = $derived.by(() => {
+    if (entry) {
+      const note = changeNote(entry.file);
+      return {
+        title: entry.commit
+          ? entry.summary || shortHash(entry.commit)
+          : 'Uncommitted changes',
+        commits: entry.commit ? [entry.commit] : [],
+        pending: !entry.commit,
+        rest: [
+          entry.commit ? `${entry.author} · ${agoOf(entry.time, now())}` : '',
+          note,
+        ]
+          .filter(Boolean)
+          .join(' · '),
+        more: entry.body,
+      };
+    }
+    if (!change) return null;
+    if (base)
+      return {
+        title: '',
+        commits: [base.commit, change.commit],
+        pending: false,
+        rest:
+          `${compareDetail(diffs.changes, diffs.index, diffs.baseIndex)} · ` +
+          `from “${changeTitle(base)}” to “${changeTitle(change)}”` +
+          (base.new.path !== change.new.path
+            ? ` · renamed from ${base.new.path}`
+            : ''),
+        more: '',
+      };
+    const renamed =
+      change.old && change.old.path !== change.new.path
+        ? ` · renamed from ${change.old.path}`
+        : '';
+    return {
+      title: changeTitle(change),
+      commits: change.commit ? [change.commit] : [],
+      pending: !change.commit,
+      rest: change.commit
+        ? `${change.author} · ${agoOf(change.time, now())}` +
+          (change.old ? renamed : ' · created the file')
+        : changeDetail(change, now()),
+      more: '',
+    };
+  });
+
+  // True while the box with the whole text of the left part of the bar is
+  // on screen. It is shown while the pointer is over the title or the rest,
+  // when that piece is cut short or when there is more of the commit
+  // message to show.
+  let whole = $state(false);
+  function onOver(event: MouseEvent) {
+    const piece = event.currentTarget as HTMLElement;
+    whole = piece.scrollWidth > piece.clientWidth || !!what?.more;
+  }
 </script>
 
-<svelte:window onkeydown={onKey} />
+<svelte:window
+  onkeydown={onKey}
+  onmouseup={(event) => {
+    if (!selecting) return;
+    selecting = false;
+    if (event.button === 0) onSelected(event);
+  }}
+/>
 
 <div
   class="diff"
   style:--source-font-size="{fontSize}px"
   style:--source-line-height="{lineHeight}px"
 >
-  {#if diffs.problem}
+  {#if !entry && diffs.problem}
     <div class="source-note">{diffs.problem}</div>
-  {:else if !diffs.loaded || diffs.path !== relPath}
+  {:else if !entry && (!diffs.loaded || diffs.path !== relPath)}
     <div class="source-note">Reading…</div>
-  {:else if !change}
+  {:else if !what}
     <div class="source-note">Git has no history for this file.</div>
   {:else}
     <div class="diff-bar">
       <div class="diff-what">
-        {#if base}
-          <b>{compareTitle(base, change)}</b>
-          <span class="muted"
-            >{compareDetail(diffs.changes, diffs.index, diffs.baseIndex)} · from “{changeTitle(
-              base,
-            )}” to “{changeTitle(change)}”{base.new.path !== change.new.path
-              ? ` · renamed from ${base.new.path}`
-              : ''}</span
-          >
-        {:else}
-          <b>{changeTitle(change)}</b>
-          <span class="muted"
-            >{changeDetail(change, now())}{#if change.commit}{change.old
-                ? change.old.path !== change.new.path
-                  ? ` · renamed from ${change.old.path}`
-                  : ''
-                : ' · created the file'}{/if}</span
+        {#if what.title}
+          <!-- svelte-ignore a11y_no_static_element_interactions -->
+          <b
+            class="diff-title"
+            onmouseenter={onOver}
+            onmouseleave={() => (whole = false)}>{what.title}</b
           >
         {/if}
+        {#each what.commits as commit, at (at)}
+          {#if at > 0}<span class="diff-arrow">→</span>{/if}
+          {#if commit}
+            <button
+              class="diff-hash tip-start"
+              data-tip="List every file of this commit"
+              onclick={() => app.showCommit(commit)}>{shortHash(commit)}</button
+            >
+          {:else}
+            <span class="diff-hash plain">Uncommitted</span>
+          {/if}
+        {/each}
+        {#if what.pending}
+          <button
+            class="diff-hash words tip-start"
+            data-tip="List every file with uncommitted changes"
+            onclick={() => app.showUncommitted()}>all files</button
+          >
+        {/if}
+        {#if what.rest}
+          <!-- svelte-ignore a11y_no_static_element_interactions -->
+          <span
+            class="diff-rest"
+            onmouseenter={onOver}
+            onmouseleave={() => (whole = false)}>· {what.rest}</span
+          >
+        {/if}
+        {#if whole}
+          <div class="diff-whole" role="tooltip">
+            {#if what.title}<b>{what.title}</b>{/if}
+            {#if what.more}<p class="body">{what.more}</p>{/if}
+            {#if what.rest}<p class="muted">{what.rest}</p>{/if}
+          </div>
+        {/if}
       </div>
+      {#if app.shownChange?.whole}
+        {@const whole = app.shownChange.whole}
+        <button
+          class="tb-btn tip-end"
+          data-tip={whole.commit
+            ? 'Explain this commit'
+            : 'Explain all uncommitted changes'}
+          aria-label={whole.commit
+            ? 'Explain this commit'
+            : 'Explain all uncommitted changes'}
+          disabled={!app.activeAgent}
+          onclick={() => discuss.explain(whole)}><Icon name="chat" /></button
+        >
+      {/if}
       {#if diff && !diff.binary && !diff.tooLarge}
         <span class="diff-counts" aria-label="Lines added and removed"
           ><span class="plus">+{counts.added}</span>
@@ -394,24 +626,36 @@
       {/if}
       <div class="diff-switch" role="group" aria-label="Lines shown">
         <button
+          class="tip-end"
           class:on={!app.diffWholeFile}
           aria-pressed={!app.diffWholeFile}
-          onclick={() => setWhole(false)}>Changes only</button
+          aria-label="Changes only"
+          data-tip="Changes only"
+          onclick={() => setWhole(false)}><Icon name="collapse" /></button
         ><button
+          class="tip-end"
           class:on={app.diffWholeFile}
           aria-pressed={app.diffWholeFile}
-          onclick={() => setWhole(true)}>Whole file</button
+          aria-label="Whole file"
+          data-tip="Whole file"
+          onclick={() => setWhole(true)}><Icon name="expand" /></button
         >
       </div>
       <div class="diff-switch" role="group" aria-label="Columns">
         <button
+          class="tip-end"
           class:on={!app.diffSplit}
           aria-pressed={!app.diffSplit}
-          onclick={() => setLayout(false)}>Single</button
+          aria-label="Single"
+          data-tip="One column"
+          onclick={() => setLayout(false)}><Icon name="one-column" /></button
         ><button
+          class="tip-end"
           class:on={app.diffSplit}
           aria-pressed={app.diffSplit}
-          onclick={() => setLayout(true)}>Split</button
+          aria-label="Split"
+          data-tip="Two columns"
+          onclick={() => setLayout(true)}><Icon name="two-columns" /></button
         >
       </div>
     </div>
@@ -425,12 +669,21 @@
       </div>
     {:else if diff.tooLarge}
       <div class="source-note">This file is too large to compare.</div>
-    {:else if base && !diff.hunks.length && !reading}
+    {:else if (base || entry) && !diff.hunks.length && !reading}
       <div class="source-note">
         These two versions of the file have the same text.
       </div>
     {:else}
-      <div class="diff-panes" class:split={app.diffSplit} class:reading>
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <div
+        class="diff-panes"
+        class:split={app.diffSplit}
+        class:reading
+        onmousedown={(event) => {
+          selecting = event.button === 0;
+          if (event.button === 0) picked = null;
+        }}
+      >
         {#each columns as column, at (column)}
           <div
             class="diff-pane"
@@ -457,6 +710,7 @@
                       class="diff-line {classOf(row, column)} {flashOf(
                         first + i,
                       )}"
+                      data-row={first + i}
                     >
                       {#if column !== 'new'}<span
                           class="diff-num"
@@ -465,7 +719,7 @@
                             class="diff-num to-line"
                             style:width="{gutter + 2}ch"
                             title="Show this line in the file"
-                            onclick={() => app.selectFile(relPath, row.next!)}
+                            onclick={() => app.selectFile(diskPath!, row.next!)}
                             >{row.next}</button
                           >{:else}<span
                             class="diff-num"
@@ -490,3 +744,15 @@
     {/if}
   {/if}
 </div>
+{#if picked}
+  <div
+    class="select-bar"
+    role="toolbar"
+    aria-label="Selected lines"
+    style:left="{picked.left}px"
+    style:top="{picked.top}px"
+  >
+    <span class="what">{changeLinesLabel(picked.lines)}</span>
+    <button class="btn small primary" onclick={discussPicked}>Discuss</button>
+  </div>
+{/if}

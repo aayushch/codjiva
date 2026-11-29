@@ -640,10 +640,35 @@
     if (next) app.selectFile(relPath, next.line);
   }
 
-  // How far down the view the tick of a bookmark on `number` is, in pixels:
-  // the same share of the view's height as the line's place in the file.
+  // How far down the view the tick for line `number` is, in pixels: the
+  // same share of the view's height as the line's place in the file.
   const tickTop = (number: number) =>
     Math.round(((number - 0.5) / Math.max(1, lines.length)) * height) - 1;
+
+  // The ticks for the places the search found, at the right edge of the
+  // view, so that the user sees where in the file they are. Each has the
+  // position in `matches` of the place it goes to, the line of that place,
+  // and how far down the view it is. Places whose ticks would be at the
+  // same height share one tick, which goes to the first of them.
+  const findTicks = $derived.by(() => {
+    const ticks: { index: number; line: number; top: number }[] = [];
+    let lastTop = -1;
+    matches.forEach((match, index) => {
+      const top = tickTop(match.line);
+      if (top === lastTop) return;
+      lastTop = top;
+      ticks.push({ index, line: match.line, top });
+    });
+    return ticks;
+  });
+
+  // Goes to the place at position `index` of `matches`.
+  function goToMatch(index: number) {
+    if (!matches[index]) return;
+    findIndex = index;
+    findFrom = matches[index].line;
+    showMatch();
+  }
 
   function onClick(event: MouseEvent) {
     const press = pressedAt;
@@ -800,6 +825,64 @@
     }
   }
 
+  // WebKit, the engine of the app's window on macOS and Linux, draws a
+  // selection of several lines up to the right edge of each line. The text
+  // about the last change of a line (`.source-blame`) cannot be selected,
+  // so WebKit leaves it and everything to its right without the colour of
+  // the selection, in the middle of lines that have it. While
+  // `blameInSelection` is true, the stylesheet gives that text the colour
+  // of the selection up to the right edge. Other engines colour only the
+  // characters of a selection, so there the text is left as it is.
+  const fillsLineEnds = navigator.vendor.startsWith('Apple');
+  let blameInSelection = $state(false);
+  // Works out `blameInSelection`: true when the selection covers the end of
+  // the code of the line that has the text, and goes on below that line.
+  function onSelectionChange() {
+    const note = fillsLineEnds ? rows?.querySelector('.source-blame') : null;
+    const line = note?.parentElement;
+    const selection = window.getSelection();
+    if (!note || !line || !selection?.rangeCount || selection.isCollapsed)
+      return void (blameInSelection = false);
+    const range = selection.getRangeAt(0);
+    // The place in the line in front of the text, and the place after it.
+    const at = Array.prototype.indexOf.call(line.childNodes, note);
+    blameInSelection =
+      range.comparePoint(line, at) === 0 &&
+      range.comparePoint(line, at + 1) === 0;
+  }
+
+  // True when the last press of the pointer was inside the code. Command or
+  // Control with A then selects the code.
+  let codeActive = $state(false);
+  // True from the moment all the code was selected with that key until the
+  // next press of the pointer. Copying then copies the whole file.
+  let allSelected = $state(false);
+
+  // Selects the code of every line that is in the page, and nothing else in
+  // the window. Only the lines in view and a few around them are in the
+  // page, so the selection does not reach the whole file. `onCopy` makes up
+  // for that.
+  function selectAllCode() {
+    const holders = rows?.querySelectorAll('.source-text');
+    const selection = window.getSelection();
+    if (!holders?.length || !selection) return;
+    const last = holders[holders.length - 1];
+    const range = new Range();
+    range.setStart(holders[0], 0);
+    range.setEnd(last, last.childNodes.length);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    allSelected = true;
+  }
+
+  // Copies the text of the whole file when all the code was selected with
+  // Command or Control and A. Any other copy is left to the browser.
+  function onCopy(event: ClipboardEvent) {
+    if (!allSelected || window.getSelection()?.isCollapsed) return;
+    event.preventDefault();
+    event.clipboardData?.setData('text/plain', text.join('\n'));
+  }
+
   function onKey(event: KeyboardEvent) {
     underline(event);
     if (app.dialog || app.menu) return;
@@ -819,6 +902,11 @@
     }
     if ((event.target as HTMLElement).closest('input, textarea, select'))
       return;
+    if (command && !event.altKey && event.key.toLowerCase() === 'a') {
+      event.preventDefault();
+      if (codeActive) selectAllCode();
+      return;
+    }
     if (event.key === 'Escape' && finding) {
       finding = false;
       return;
@@ -922,9 +1010,15 @@
 <!-- A drag that selects text can end outside the code, so the release of the
      pointer is listened for on the window. It counts only after a press in
      the code (`selecting`). -->
+<svelte:document onselectionchange={onSelectionChange} />
 <svelte:window
   onkeydown={onKey}
   onkeyup={underline}
+  oncopy={onCopy}
+  onmousedowncapture={(event) => {
+    codeActive = !!viewport?.contains(event.target as Node);
+    allSelected = false;
+  }}
   onmouseup={(event) => {
     if (!selecting) return;
     selecting = false;
@@ -1023,10 +1117,29 @@
   {:else if loading}
     <div class="source-note">Reading…</div>
   {:else}
-    {#if bookmarks.length}
+    {#if bookmarks.length || findTicks.length}
       <!-- The ticks stay at the right edge of the view while the code
-           scrolls under them. A press on a tick is not a press in the code. -->
+           scrolls under them. A press on a tick is not a press in the code.
+           The ticks of the search are drawn first, so that the tick of a
+           bookmark at the same height is on top. -->
       <div class="source-ticks">
+        {#each findTicks as tick (tick.index)}
+          <button
+            class="source-tick found"
+            style:top="{tick.top}px"
+            aria-label="Go to the match on line {tick.line}"
+            onmousedown={(event) => {
+              // The press does not move the keyboard focus, so that Enter
+              // in the box of the search still goes to the next place.
+              event.stopPropagation();
+              event.preventDefault();
+            }}
+            onclick={(event) => {
+              event.stopPropagation();
+              goToMatch(tick.index);
+            }}
+          ></button>
+        {/each}
         {#each bookmarks as mark (mark.line)}
           <button
             class="source-tick"
@@ -1093,6 +1206,7 @@
               <span
                 class="source-blame"
                 class:committed={found.committed}
+                class:in-selection={blameInSelection}
                 onmousedown={(event) => event.stopPropagation()}
                 onclick={(event) => event.stopPropagation()}
                 onmousemove={(event) => {
@@ -1135,7 +1249,14 @@
     <div class="blame-summary">{found.summary}</div>
     {#if found.body}<div class="blame-body">{found.body}</div>{/if}
     <div class="blame-foot">
-      <code>{found.commit.slice(0, 7)}</code>
+      <button
+        class="blame-commit"
+        title="List every file of this commit"
+        onclick={() => {
+          blameCard = null;
+          app.showCommit(found.commit);
+        }}>{found.commit.slice(0, 7)}</button
+      >
       <button
         class="blame-change"
         onclick={() => {

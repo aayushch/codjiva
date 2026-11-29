@@ -118,6 +118,66 @@ export type GitFileDiff = {
   tooLarge: boolean;
 };
 
+// One file of a `GitChangeSet`.
+//   - `path` is the path of the file as the interface shows it: the path
+//     from the workspace folder. A file of the repository that is outside
+//     the workspace folder starts with `../`.
+//   - `from` is the path the file had before, written like `path`, when the
+//     change gave the file another name. Otherwise it is null.
+//   - `old` is the version before the change. It is null when the change
+//     created the file.
+//   - `new` is the version after the change. It is null when the change
+//     deleted the file.
+//   - `file` is the path inside the workspace at which a file with this
+//     name is on disk now, or null when there is none.
+//   - `highlighter` is the name of the syntax highlighter for the file, or
+//     an empty text when the name of the file says nothing.
+export type GitChangedFile = {
+  path: string;
+  from: string | null;
+  status: GitStatus;
+  old: GitSide | null;
+  new: GitSide | null;
+  file: string | null;
+  highlighter: string;
+};
+
+// A set of changed files: the files of one commit, or the files with
+// changes that are not committed.
+//   - `commit` is the full hash of the commit. It is null for the changes
+//     that are not committed; `author`, `summary` and `body` are then empty
+//     and `time` is 0.
+//   - `time` is when the author made the commit, in seconds since the start
+//     of 1970 in UTC.
+//   - `summary` is the first line of the commit message and `body` the rest
+//     of it.
+//   - `files` are the changed files, ordered by `path`.
+export type GitChangeSet = {
+  commit: string | null;
+  author: string;
+  time: number;
+  summary: string;
+  body: string;
+  files: GitChangedFile[];
+};
+
+// One commit in the list of commits of the current branch. `merge` is true
+// for a commit with more than one parent, which joins two lines of history.
+export type GitLogEntry = {
+  commit: string;
+  author: string;
+  time: number;
+  summary: string;
+  merge: boolean;
+};
+
+// A part of the list of commits of the current branch, newest first.
+//   - `branch` is the name of the branch that is checked out, or the start
+//     of the hash of the commit that is, when no branch is.
+//   - `more` is true when the branch has older commits than the last one of
+//     `commits`.
+export type GitLog = { branch: string; commits: GitLogEntry[]; more: boolean };
+
 export type TreeEntry = {
   name: string;
   relPath: string;
@@ -174,8 +234,9 @@ export type Settings = {
   companionIgnore: string[];
   // The colours of the app's own window. `system` follows the operating system.
   theme: 'system' | 'light' | 'dark';
-  // The size of the code in the source view, in pixels, from CODE_FONT_MIN to
-  // CODE_FONT_MAX of state/app.svelte.ts.
+  // The size of the code in the source view, in pixels: one of the `code`
+  // sizes of TEXT_SIZES in state/app.svelte.ts. The text of the sidebar and
+  // of the panel on the right grows and shrinks with it.
   codeFontSize: number;
   maxBudgetUsd: number | null;
   layout: Layout;
@@ -227,6 +288,9 @@ export type AgentInfo = {
   ok: boolean;
   note: string;
   supportsResume: boolean;
+  // True when the agent can run git to read the history of the repository.
+  // A question about a change is put only to such an agent.
+  readsGit?: boolean;
   verified: boolean;
   // The model jobs use when Settings names none, for agents that have one.
   defaultModel?: string | null;
@@ -450,6 +514,36 @@ export type AskAbout = {
   part?: string;
   time?: number;
   chapter?: string;
+  lines?: ChangeLines;
+};
+// Lines of a change that the user selected in the diff view. A line of the
+// old version and a line of the new version are counted from 1, each in its
+// own version. A selection that holds no line of a version has no numbers
+// for that version. `text` is the selected lines as the diff view shows
+// them: each with `-` in front when it is only in the old version, `+` when
+// it is only in the new version, and a space otherwise.
+export type ChangeLines = {
+  oldStart?: number;
+  oldEnd?: number;
+  newStart?: number;
+  newEnd?: number;
+  text: string;
+};
+// The change a discussion is about.
+//   - With `path`, it is about one file: the difference between the
+//     versions `old` and `new` of that file. One of the two is missing for
+//     a file the change created or deleted. `path` is the path of the file
+//     as the interface shows it.
+//   - Without `path`, it is about every file of the change.
+// `commit` is the full hash of the commit whose change it is. Without it,
+// the change is one of two things: the changes that are not committed, when
+// `new` is the file on disk or there is no `path`, or otherwise the
+// difference between two versions the user chose.
+export type ChangeRef = {
+  commit?: string;
+  path?: string;
+  old?: GitSide;
+  new?: GitSide;
 };
 // One question or one answer. `author` is the name of the person who asked,
 // as git knows it, or the name of the agent that answered.
@@ -463,26 +557,33 @@ export type ThreadMessage = {
   refs?: AnswerRef[];
   notes?: Note[];
 };
-// One discussion. It is about the part `scope` of the file `path`, or, without
-// a scope, about the artifact `artifactId`. `scopeNow` says where the scope is
-// in the file now.
+// One discussion. It is about one of four things.
+//   - With `scope`: the part `scope` of the file `path`. `scopeNow` says
+//     where the scope is in the file now.
+//   - With `artifactId`: the artifact with that id.
+//   - With `change`: that change. `path` is then empty.
+//   - With none of the three: the whole file `path`.
 export type Thread = {
   id: string;
   title: string;
   path: string;
   scope?: Scope;
   artifactId?: string;
+  change?: ChangeRef;
   createdAt: string;
   updatedAt: string;
   messages: ThreadMessage[];
   scopeNow?: ScopeNow;
 };
 // One question. `threadId` names the discussion to add to. Without it a new
-// discussion is started about `scope`, or about the artifact in `about`.
+// discussion is started: about `scope`, or about `change`, or with `file`
+// about the whole file `path`, or else about the artifact in `about`.
 export type AskRequest = {
   threadId?: string;
   path: string;
   scope?: Scope;
+  change?: ChangeRef;
+  file?: boolean;
   text: string;
   about: AskAbout;
 };
@@ -1105,9 +1206,23 @@ export interface Api {
   // cannot say, for example for a folder that is not inside a repository.
   gitFileHistory(relPath: string): Promise<GitFileHistory | null>;
   // The versions `old` and `next` of a file and the lines in which they
-  // differ. With `old` null, every line of `next` counts as added. The two
-  // are the `old` and the `new` of one entry of `gitFileHistory`.
-  gitFileDiff(old: GitSide | null, next: GitSide): Promise<GitFileDiff>;
+  // differ. With `old` null, every line of `next` counts as added. With
+  // `next` null, every line of `old` counts as removed. The two are the
+  // `old` and the `new` of one entry of `gitFileHistory`, or of one file of
+  // a `GitChangeSet`.
+  gitFileDiff(old: GitSide | null, next: GitSide | null): Promise<GitFileDiff>;
+  // The files the commit with the full hash `commit` changed, with its
+  // author and its message.
+  gitCommitChanges(commit: string): Promise<GitChangeSet>;
+  // The files of the workspace with changes that are not committed. Null
+  // when git cannot say, for example for a folder that is not inside a
+  // repository.
+  gitUncommittedChanges(): Promise<GitChangeSet | null>;
+  // At most `limit` commits of the branch that is checked out, newest
+  // first, after leaving out the `skip` newest ones. When the workspace is
+  // a folder inside the repository, only the commits that changed something
+  // in that folder are listed. Null when git cannot say.
+  gitLog(skip: number, limit: number): Promise<GitLog | null>;
   // Says what the name at a place of a file is and where it is defined.
   // `declaration` asks for prototypes before bodies. Returns null when there
   // is no name at that place.

@@ -106,7 +106,7 @@ pub struct FileDiff {
 /// full hash, a full hash followed by `^`, and `HEAD`. Anything else is
 /// refused, so that a value from the interface can never be read by git as
 /// an option.
-fn is_revision(text: &str) -> bool {
+pub(crate) fn is_revision(text: &str) -> bool {
     let hash = text.strip_suffix('^').unwrap_or(text);
     text == "HEAD"
         || (hash.len() == 40 && hash.chars().all(|c| c.is_ascii_hexdigit()))
@@ -306,14 +306,18 @@ fn bytes_of(ws: &Workspace, side: &Side) -> Result<Vec<u8>> {
 }
 
 /// The two versions `old` and `new` of a file, and the lines in which they
-/// differ. Without `old`, every line of `new` counts as added.
+/// differ.
+///   - Without `old`, the file is new: every line of `new` counts as added.
+///   - Without `new`, the file was deleted: every line of `old` counts as
+///     removed.
+///   - Without both, there is nothing to compare, which is an error.
 ///
 /// `old` must be a version in a commit. `new` may be a version in a commit
 /// or the file on disk.
 pub fn file_diff(
     ws: &Workspace,
     old: Option<&Side>,
-    new: &Side,
+    new: Option<&Side>,
 ) -> Result<FileDiff> {
     if old.is_some_and(|side| side.commit.is_none()) {
         return Err(AppError::new(
@@ -321,11 +325,20 @@ pub fn file_diff(
             "The older version must be one that is committed.",
         ));
     }
+    if old.is_none() && new.is_none() {
+        return Err(AppError::new(
+            "bad_revision",
+            "There is no version of the file to show.",
+        ));
+    }
     let old_bytes = match old {
         Some(side) => bytes_of(ws, side)?,
         None => Vec::new(),
     };
-    let new_bytes = bytes_of(ws, new)?;
+    let new_bytes = match new {
+        Some(side) => bytes_of(ws, side)?,
+        None => Vec::new(),
+    };
     let empty = |binary: bool, too_large: bool| FileDiff {
         old_text: String::new(),
         new_text: String::new(),
@@ -342,21 +355,23 @@ pub fn file_diff(
     let old_text = String::from_utf8_lossy(&old_bytes).into_owned();
     let new_text = String::from_utf8_lossy(&new_bytes).into_owned();
 
-    let hunks = match old {
-        None => {
-            let lines = new_text.lines().count() as u32;
-            if lines == 0 {
-                Vec::new()
-            } else {
-                vec![Hunk {
-                    old_start: 0,
-                    old_lines: 0,
-                    new_start: 1,
-                    new_lines: lines,
-                }]
-            }
+    // One run that holds every line of `text`, on the side `added` names.
+    let whole = |text: &str, added: bool| -> Vec<Hunk> {
+        let lines = text.lines().count() as u32;
+        if lines == 0 {
+            return Vec::new();
         }
-        Some(side) => {
+        vec![Hunk {
+            old_start: if added { 0 } else { 1 },
+            old_lines: if added { 0 } else { lines },
+            new_start: if added { 1 } else { 0 },
+            new_lines: if added { lines } else { 0 },
+        }]
+    };
+    let hunks = match (old, new) {
+        (None, _) => whole(&new_text, true),
+        (Some(_), None) => whole(&old_text, false),
+        (Some(old), Some(new)) => {
             let output = git(
                 ws,
                 &[
@@ -367,7 +382,7 @@ pub fn file_diff(
                     "--no-textconv",
                     "--diff-algorithm=histogram",
                     "-U0",
-                    &name_of(ws, side)?,
+                    &name_of(ws, old)?,
                     &name_of(ws, new)?,
                 ],
             )
@@ -539,7 +554,8 @@ mod tests {
         );
 
         // What is not committed, against the last commit.
-        let diff = file_diff(&ws, pending.old.as_ref(), &pending.new).unwrap();
+        let diff =
+            file_diff(&ws, pending.old.as_ref(), Some(&pending.new)).unwrap();
         assert_eq!(diff.old_text, second);
         assert_eq!(diff.new_text, third);
         assert_eq!(
@@ -554,7 +570,8 @@ mod tests {
 
         // A commit, against the version before it.
         let tuned = &history.changes[1];
-        let diff = file_diff(&ws, tuned.old.as_ref(), &tuned.new).unwrap();
+        let diff =
+            file_diff(&ws, tuned.old.as_ref(), Some(&tuned.new)).unwrap();
         assert_eq!(diff.old_text, first);
         assert_eq!(diff.new_text, second);
         assert_eq!(
@@ -570,7 +587,8 @@ mod tests {
         // Two commits that are not next to each other, with the rename
         // between them: the first commit against the third.
         let created = &history.changes[3];
-        let diff = file_diff(&ws, Some(&created.new), &tuned.new).unwrap();
+        let diff =
+            file_diff(&ws, Some(&created.new), Some(&tuned.new)).unwrap();
         assert_eq!(diff.old_text, first);
         assert_eq!(diff.new_text, second);
         assert_eq!(
@@ -584,14 +602,16 @@ mod tests {
         );
 
         // The first commit against the file on disk.
-        let diff = file_diff(&ws, Some(&created.new), &pending.new).unwrap();
+        let diff =
+            file_diff(&ws, Some(&created.new), Some(&pending.new)).unwrap();
         assert_eq!(diff.old_text, first);
         assert_eq!(diff.new_text, third);
         assert_eq!(diff.hunks.len(), 2);
 
         // The commit that created the file: every line is added.
         let added = &history.changes[3];
-        let diff = file_diff(&ws, added.old.as_ref(), &added.new).unwrap();
+        let diff =
+            file_diff(&ws, added.old.as_ref(), Some(&added.new)).unwrap();
         assert_eq!(diff.old_text, "");
         assert_eq!(
             diff.hunks,
@@ -622,7 +642,8 @@ mod tests {
         let ws = Workspace::open(root).unwrap();
         let history = file_history(&ws, "dot.bin").unwrap();
         let pending = &history.changes[0];
-        let diff = file_diff(&ws, pending.old.as_ref(), &pending.new).unwrap();
+        let diff =
+            file_diff(&ws, pending.old.as_ref(), Some(&pending.new)).unwrap();
         assert!(diff.binary);
         assert_eq!(diff.hunks, vec![]);
 
@@ -631,7 +652,7 @@ mod tests {
             commit: Some("--output=x".to_string()),
             path: "dot.bin".to_string(),
         };
-        assert!(file_diff(&ws, None, &bad).is_err());
+        assert!(file_diff(&ws, None, Some(&bad)).is_err());
     }
 
     #[test]

@@ -16,7 +16,8 @@
   //   - "References" says where the name the user clicked is defined and
   //     used (SymbolPanel.svelte).
   //   - "Discussion" holds the discussion about the code the user selected
-  //     and the visuals made of that code (ScopePanel.svelte).
+  //     and the visuals made of that code, or the discussion about the
+  //     whole file (ScopePanel.svelte).
   // The two are independent: a click on a name changes only the first, and
   // selecting code changes only the second.
   //
@@ -41,7 +42,10 @@
       : undefined,
   );
   const hasRefs = $derived(!!app.symbol);
-  const hasScope = $derived(!!app.scope || scopes.length > 0);
+  const fileThreads = $derived(discuss.threadsFor({ path, file: true }).length);
+  const hasScope = $derived(
+    !!app.scope || app.fileTalk || scopes.length > 0 || fileThreads > 0,
+  );
   // The sections the user closed by a click on their heading.
   let closed = $state({ refs: false, scope: false });
   const refsOpen = $derived(!closed.refs && (hasRefs || !hasScope));
@@ -60,7 +64,7 @@
     if (app.symbol) closed.refs = false;
   });
   $effect(() => {
-    if (app.scope) closed.scope = false;
+    if (app.scope || app.fileTalk) closed.scope = false;
   });
 
   let splitAtDragStart = 0;
@@ -112,6 +116,7 @@
           {:else}
             Discussion{#if app.scope}<span class="sp-what"
                 >{scopeTitle(app.scope, openNow)}</span
+              >{:else if app.fileTalk}<span class="sp-what">whole file</span
               >{/if}
           {/if}
         </button>
@@ -134,7 +139,7 @@
             onclick={() => (app.sourceSwapped = !app.sourceSwapped)}
             ><Icon name="swap" /></button
           >
-          {#if app.scope}
+          {#if app.scope || app.fileTalk}
             <button
               class="tb-btn tip-end"
               data-tip="Close this and list what the file has"

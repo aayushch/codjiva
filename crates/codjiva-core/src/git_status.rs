@@ -49,7 +49,7 @@ pub struct StatusEntry {
 /// `tree` is the second, which describes the working tree. Returns `None`
 /// for letters that are not a change the file tree shows, such as `!!` for
 /// an ignored file.
-fn status_of(index: char, tree: char) -> Option<FileStatus> {
+pub(crate) fn status_of(index: char, tree: char) -> Option<FileStatus> {
     match (index, tree) {
         ('?', '?') => Some(FileStatus::Untracked),
         ('!', '!') => None,

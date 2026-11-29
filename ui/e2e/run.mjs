@@ -3951,22 +3951,30 @@ check(
   constantKind,
 );
 
-// The size of the code is changed in Settings, and a line stays 20 pixels
-// tall for every 13 pixels of the size.
+// The text size is chosen in Settings by name. It sets the size of the
+// code, where a line stays 20 pixels tall for every 13 pixels of the size,
+// and the text and the rows of the sidebar and of the panel on the right
+// grow with it.
 const codeMetrics = () =>
-  page
-    .locator('.source-line')
-    .first()
-    .evaluate((line) => ({
+  page.evaluate(() => {
+    const line = document.querySelector('.source-line');
+    const row = document.querySelector('.sidebar .row');
+    const panel = document.querySelector('.inspector h3');
+    return {
       font: getComputedStyle(line).fontSize,
       height: line.getBoundingClientRect().height,
-    }));
+      row: row.getBoundingClientRect().height,
+      rowFont: getComputedStyle(row).fontSize,
+      panelFont: getComputedStyle(panel).fontSize,
+    };
+  });
 const codeBefore = await codeMetrics();
 await page.keyboard.press(`${mod}+,`);
 await section('Appearance').click();
-await page.getByRole('button', { name: 'Larger code' }).click();
-await page.getByRole('button', { name: 'Larger code' }).click();
-await page.locator('.stepper-value', { hasText: '15 px' }).waitFor();
+await page.getByRole('button', { name: 'Larger', exact: true }).click();
+await page
+  .getByRole('button', { name: 'Larger', exact: true, pressed: true })
+  .waitFor();
 await shot('12b-code-size');
 await page.getByRole('button', { name: 'Done' }).click();
 const codeLarger = await codeMetrics();
@@ -3978,14 +3986,29 @@ check(
   'Settings changes the size of the code in the source view',
   JSON.stringify([codeBefore, codeLarger]),
 );
+check(
+  codeBefore.row === 26 &&
+    codeLarger.row === 30 &&
+    parseFloat(codeLarger.rowFont) > parseFloat(codeBefore.rowFont) &&
+    parseFloat(codeLarger.panelFont) > parseFloat(codeBefore.panelFont),
+  'the text size also scales the sidebar and the panel on the right',
+  JSON.stringify([codeBefore, codeLarger]),
+);
+await shot('12b-text-larger');
 await page.keyboard.press(`${mod}+,`);
 await section('Appearance').click();
-await page.getByRole('button', { name: 'Reset', exact: true }).click();
-await page.locator('.stepper-value', { hasText: '13 px' }).waitFor();
+await page.getByRole('button', { name: 'Medium', exact: true }).click();
+await page
+  .getByRole('button', { name: 'Medium', exact: true, pressed: true })
+  .waitFor();
 await page.getByRole('button', { name: 'Done' }).click();
+const codeAgain = await codeMetrics();
 check(
-  (await codeMetrics()).font === '13px',
-  'the Reset button sets the size of the code back',
+  codeAgain.font === '13px' &&
+    codeAgain.row === 26 &&
+    codeAgain.panelFont === codeBefore.panelFont,
+  'the size Medium sets the text back to its default size',
+  JSON.stringify(codeAgain),
 );
 
 // ---- the last change of a line
@@ -4236,6 +4259,50 @@ check(
     'every place the text stands in the file is marked, and one of them more strongly',
     `${anyCase} ${JSON.stringify(marked)}`,
   );
+  // The right edge of the view has a tick for every place, in the colour of
+  // the marked text, and a click on a tick goes to its place.
+  const ticks = page.locator('.source-tick.found');
+  const tickLook = await ticks.first().evaluate((tick) => {
+    const probe = document.createElement('div');
+    probe.style.background = 'var(--accent)';
+    document.body.append(probe);
+    const accent = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    const view = tick.closest('.source').getBoundingClientRect();
+    const box = tick.getBoundingClientRect();
+    // The element under the middle of the tick is the tick itself, and not
+    // the handle that changes the width of the panel on the right.
+    const under = document.elementFromPoint(
+      box.left + box.width / 2,
+      box.top + box.height / 2,
+    );
+    return {
+      colour: getComputedStyle(tick).backgroundColor === accent,
+      // The tick is 16 pixels in from the right edge, clear of the scroll
+      // bar that is drawn over the code.
+      atEdge: Math.round(view.right - box.right) === 16,
+      takesPointer: under === tick,
+      clearOfHandle: !document
+        .elementsFromPoint(box.right - 1, box.top + 1)
+        .some((one) => one.classList.contains('splitter')),
+    };
+  });
+  const tickCount = await ticks.count();
+  await ticks.last().click();
+  const afterTick = await count.textContent();
+  await ticks.first().click();
+  check(
+    tickCount > 1 &&
+      tickCount <= total &&
+      tickLook.colour &&
+      tickLook.atEdge &&
+      tickLook.takesPointer &&
+      tickLook.clearOfHandle &&
+      Number(afterTick.split(' of ')[0]) > 1 &&
+      (await count.textContent()) === `1 of ${total}`,
+    'the right edge has a tick for the places the search found, and a click on one goes there',
+    `${tickCount} ticks, ${JSON.stringify(tickLook)}, ${afterTick}`,
+  );
   await shot('12e-find');
   await page.keyboard.press('Enter');
   const second = await count.textContent();
@@ -4259,8 +4326,9 @@ check(
   await box.fill('no such text anywhere');
   await count.filter({ hasText: 'No results' }).waitFor();
   check(
-    (await marks()).all === 0,
-    'text that is not in the file has no result and no mark',
+    (await marks()).all === 0 &&
+      (await page.locator('.source-tick.found').count()) === 0,
+    'text that is not in the file has no result, no mark and no tick',
   );
   await page.keyboard.press('Escape');
   await page.locator('.source-find').waitFor({ state: 'detached' });
@@ -4637,6 +4705,19 @@ check(
   await page.locator('.diff-line').first().waitFor();
   const picker = page.locator('.commit-button');
   const shown = async () => (await picker.innerText()).replace(/\s*▾$/, '');
+  // The words of the left part of the bar of the diff view, with one space
+  // between its pieces.
+  const barText = async () =>
+    (await page.locator('.diff-what').innerText()).replace(/\s+/g, ' ').trim();
+  // Waits until the left part of the bar has the words `text`.
+  const barHas = (text) =>
+    page.waitForFunction(
+      (wanted) =>
+        (document.querySelector('.diff-what')?.innerText ?? '')
+          .replace(/\s+/g, ' ')
+          .includes(wanted),
+      text,
+    );
   check(
     (await shown()) === 'Uncommitted changes' &&
       (await page.locator('.source').count()) === 0,
@@ -4786,8 +4867,24 @@ check(
     (await newer.isDisabled()) && !(await older.isDisabled()),
     'what is not committed is the newest change',
   );
+  // The label of a disabled button covers what is behind it. Only the icon
+  // of the button is pale.
+  await newer.hover();
+  const disabledLook = await newer.evaluate((button) => ({
+    button: getComputedStyle(button).opacity,
+    label: getComputedStyle(button, '::after').display,
+    icon: Number(getComputedStyle(button.querySelector('.ico')).opacity),
+  }));
+  await page.mouse.move(700, 500);
+  check(
+    disabledLook.button === '1' &&
+      disabledLook.label === 'block' &&
+      disabledLook.icon < 1,
+    'the label of a disabled button is not see-through',
+    JSON.stringify(disabledLook),
+  );
   await older.click();
-  await page.locator('.diff-what', { hasText: 'Add two prices' }).waitFor();
+  await barHas('Add two prices');
   await page.waitForFunction(
     () => !document.querySelector('.diff-panes.reading'),
   );
@@ -4795,25 +4892,21 @@ check(
     (await shown()) === 'Add two prices' &&
       (await texts('added')) === 'const Extra = 1|const More = 2' &&
       (await lines('removed').count()) === 0 &&
-      (await page.locator('.diff-what').innerText()).includes(
-        'c300000 · Bo Reader · 2 days ago',
-      ) &&
+      (await barText()).includes('c300000 · Bo Reader · 2 days ago') &&
       (await picker.boundingBox()).width === pickerWidth,
     'Older shows the commit before, compared with the version before it',
-    await page.locator('.diff-what').innerText(),
+    await barText(),
   );
   await older.click();
-  await page.locator('.diff-what', { hasText: 'Raise the third' }).waitFor();
+  await barHas('Raise the third');
   await older.click();
-  await page.locator('.diff-what', { hasText: 'Add the prices' }).waitFor();
+  await barHas('Add the prices');
   await page.waitForFunction(
     () => !document.querySelector('.diff-panes.reading'),
   );
   check(
     (await older.isDisabled()) &&
-      (await page.locator('.diff-what').innerText()).includes(
-        'created the file',
-      ) &&
+      (await barText()).includes('created the file') &&
       (await lines('removed').count()) === 0 &&
       (await page.locator('.diff-counts').innerText()).replace(/\s+/g, ' ') ===
         '+62 −0',
@@ -4821,7 +4914,7 @@ check(
     await page.locator('.diff-counts').innerText(),
   );
   await newer.click();
-  await page.locator('.diff-what', { hasText: 'Raise the third' }).waitFor();
+  await barHas('Raise the third');
   await page.waitForFunction(
     () => !document.querySelector('.diff-panes.reading'),
   );
@@ -4855,7 +4948,7 @@ check(
   );
   await picker.click();
   await entries.nth(1).click();
-  await page.locator('.diff-what', { hasText: 'Add two prices' }).waitFor();
+  await barHas('Add two prices');
   check(
     (await entries.count()) === 0 && (await shown()) === 'Add two prices',
     'choosing an entry of the list shows that change',
@@ -4871,7 +4964,7 @@ check(
     'the list of changes is in the toolbar only while changes are on screen',
   );
   await page.locator('.file-tab', { hasText: 'price.go' }).click();
-  await page.locator('.diff-what', { hasText: 'Add two prices' }).waitFor();
+  await barHas('Add two prices');
   check(
     (await shown()) === 'Add two prices',
     'a file shows the change that was last on screen for it',
@@ -4891,7 +4984,7 @@ check(
     command(at).evaluate((el) => getComputedStyle(el).visibility === 'visible');
   const settled = () =>
     page.waitForFunction(() => !document.querySelector('.diff-panes.reading'));
-  const what = () => page.locator('.diff-what').innerText();
+  const what = barText;
   await picker.click();
   await entries.first().waitFor();
   const detailWidth = () =>
@@ -4962,7 +5055,7 @@ check(
   // version of the comparison.
   await useCommand(1);
   await useCommand(3);
-  await page.locator('.diff-what', { hasText: 'c100000 → c300000' }).waitFor();
+  await barHas('c100000 → c300000');
   await settled();
   check(
     (await entries.count()) === 0 &&
@@ -4980,7 +5073,7 @@ check(
 
   // Older and Newer replace only the newer version.
   await older.click();
-  await page.locator('.diff-what', { hasText: 'c100000 → c200000' }).waitFor();
+  await barHas('c100000 → c200000');
   await settled();
   check(
     (await older.isDisabled()) &&
@@ -4991,9 +5084,7 @@ check(
   );
   await newer.click();
   await newer.click();
-  await page
-    .locator('.diff-what', { hasText: 'c100000 → Uncommitted' })
-    .waitFor();
+  await barHas('c100000 → Uncommitted');
   await settled();
   check(
     (await newer.isDisabled()) &&
@@ -5019,9 +5110,7 @@ check(
   await page.locator('.file-tab', { hasText: 'guide.md' }).click();
   await page.locator('.source-line').first().waitFor();
   await page.locator('.file-tab', { hasText: 'price.go' }).click();
-  await page
-    .locator('.diff-what', { hasText: 'c100000 → Uncommitted' })
-    .waitFor();
+  await barHas('c100000 → Uncommitted');
   check(
     (await shown()) === 'c100000 → Uncommitted',
     'a file shows the comparison that was last on screen for it',
@@ -5049,7 +5138,7 @@ check(
   const onEntry = await focusOn();
   for (const key of ['ArrowUp', 'ArrowRight', 'Enter'])
     await page.keyboard.press(key);
-  await page.locator('.diff-what', { hasText: 'c100000 → c200000' }).waitFor();
+  await barHas('c100000 → c200000');
   check(
     onCommand === 'commit-command Add the prices' &&
       onEntry.startsWith('commit-row') &&
@@ -5071,7 +5160,7 @@ check(
   await picker.click();
   await useCommand(3);
   await useCommand(1);
-  await page.locator('.diff-what', { hasText: 'c100000 → c300000' }).waitFor();
+  await barHas('c100000 → c300000');
   await page
     .locator('.diff .source-note', { hasText: 'have the same text' })
     .waitFor();
@@ -5086,7 +5175,7 @@ check(
   // A click on an entry ends the comparison.
   await picker.click();
   await entries.nth(1).click();
-  await page.locator('.diff-what', { hasText: 'Add two prices' }).waitFor();
+  await barHas('Add two prices');
   await settled();
   check(
     (await shown()) === 'Add two prices' &&
@@ -5119,7 +5208,7 @@ check(
     (await commands()).join('|'),
   );
   await page.locator('.menu-item', { hasText: 'Show history' }).click();
-  await page.locator('.diff-what', { hasText: 'Add guide.md' }).waitFor();
+  await barHas('Add guide.md');
   check(
     (await shown()) === 'Add guide.md' &&
       (await page.locator('.file-tab.on .name').textContent()) === 'guide.md',
@@ -5137,15 +5226,959 @@ check(
   await page.locator('.source-blame').hover();
   await page.locator('.blame-card').waitFor();
   await page.getByRole('button', { name: 'Show this change' }).click();
-  await page.locator('.diff-what', { hasText: 'Add guide.md' }).waitFor();
+  await barHas('Add guide.md');
   check(
     (await page.locator('.blame-card').count()) === 0 &&
-      (await page.locator('.diff-what').innerText()).includes('9dbe511'),
+      (await barText()).includes('9dbe511'),
     'the card about the last change of a line shows that change',
-    await page.locator('.diff-what').innerText(),
+    await barText(),
   );
   await changesButton.click();
   await page.locator('.source-line').first().waitFor();
+
+  // The text of a file is where the user left it when the file stops
+  // showing its changes.
+  await page.locator('.file-tab', { hasText: 'price.go' }).click();
+  await page.locator('.source-line').first().waitFor();
+  const scrollOfText = () =>
+    page.locator('.source').evaluate((view) => Math.round(view.scrollTop));
+  await page.locator('.source').evaluate((view) => {
+    view.scrollTop = 400;
+  });
+  await page.locator('.source-line[data-line="30"]').waitFor();
+  const leftAt = await scrollOfText();
+  await page.locator('.source-line[data-line="30"] .source-num').click();
+  await page.locator('.source-blame').waitFor();
+  await page.locator('.source-blame').hover();
+  await page.mouse.move(600, 300);
+  await page.locator('.source-blame').hover();
+  await page.locator('.blame-card').waitFor();
+  await page.getByRole('button', { name: 'Show this change' }).click();
+  await page.locator('.diff-line').first().waitFor();
+  await changesButton.click();
+  await page.locator('.source-line[data-line="30"]').waitFor();
+  const backAt = await scrollOfText();
+  // The Changes button does the same. The file is also put back on the
+  // change it showed before, for the checks that follow.
+  await changesButton.click();
+  await page.locator('.diff-line').first().waitFor();
+  await picker.click();
+  await entries.nth(1).click();
+  await barHas('Add two prices');
+  await changesButton.click();
+  await page.locator('.source-line[data-line="30"]').waitFor();
+  check(
+    leftAt === 400 && backAt === 400 && (await scrollOfText()) === 400,
+    'a file that stops showing its changes shows its text where the user left it',
+    `${leftAt} -> ${backAt} -> ${await scrollOfText()}`,
+  );
+  await page.locator('.source').evaluate((view) => {
+    view.scrollTop = 0;
+  });
+  await page.locator('.file-tab', { hasText: 'guide.md' }).click();
+  await page.locator('.source-line').first().waitFor();
+
+  // ---- the files that are not committed, listed in the sidebar
+  // Git now reports a modified file, a deleted file and a new file in a
+  // folder of its own.
+  await page.evaluate(() => {
+    const at = Math.floor(Date.now() / 1000);
+    window.__mockSetFile(
+      'diffs/deep/inner/new.go',
+      'package inner\n\nconst New = 1\n',
+    );
+    window.__mockGitHistory['diffs/old.go'] = {
+      pending: false,
+      commits: [
+        {
+          commit: 'c9'.padEnd(40, '0'),
+          author: 'Ada Writer',
+          time: at - 86_400,
+          summary: 'Add old.go',
+          text: 'package diffs\n\nconst Old = 1\n',
+        },
+      ],
+    };
+    window.__mockGitStatus = [
+      { path: 'diffs/price.go', status: 'modified' },
+      { path: 'diffs/old.go', status: 'deleted' },
+      { path: 'diffs/deep/inner/new.go', status: 'untracked' },
+    ];
+    window.dispatchEvent(new Event('focus'));
+  });
+  const changeRows = page.locator('.changes-tree .row');
+  const changeRow = (name) =>
+    changeRows.filter({ has: page.getByText(name, { exact: true }) });
+  // The rows of the list: each name, indented by two spaces for each level,
+  // with the letter of its status after a file and a slash after a folder.
+  const changeNames = async () =>
+    (
+      await changeRows.evaluateAll((rows) =>
+        rows.map((row) => {
+          const depth = Number(row.style.getPropertyValue('--depth'));
+          const letter = row.querySelector('.git-letter');
+          return (
+            '  '.repeat(depth) +
+            row.querySelector('.name').textContent +
+            (letter ? ` ${letter.textContent}` : '/')
+          );
+        }),
+      )
+    ).join('|');
+  const fileTree = page.locator('.tree[aria-label="Files"]');
+  const tabOn = page.locator('.file-tab.on');
+  const openFileButton = page.getByRole('button', { name: 'Open the file' });
+  // Where the head of the sidebar ends and its list starts, in pixels from
+  // the top of the window. They must be the same for the file tree and for
+  // the list of changed files.
+  const sidebarTop = (list) =>
+    page.evaluate((selector) => {
+      const head = document.querySelector('.sidebar .side-head');
+      return [
+        Math.round(head.getBoundingClientRect().bottom),
+        Math.round(
+          document.querySelector(selector).getBoundingClientRect().top,
+        ),
+      ].join('/');
+    }, list);
+  const topOfTree = await sidebarTop('.tree[aria-label="Files"]');
+
+  // The Commits tab of the sidebar lists what is not committed first, and
+  // then the commits of the branch, newest first.
+  const filesTab = page.getByRole('tab', { name: 'Files', exact: true });
+  const commitsTab = page.getByRole('tab', { name: 'Commits', exact: true });
+  const logRows = page.locator('.commit-log .log-row');
+  const logTitles = async () =>
+    (await logRows.locator('.log-summary').allTextContents()).join('|');
+  await commitsTab.click();
+  await logRows.nth(1).waitFor();
+  check(
+    (await fileTree.count()) === 0 &&
+      (await commitsTab.getAttribute('aria-selected')) === 'true' &&
+      (await logTitles()) ===
+        'Uncommitted changes|Add two prices|Raise the third step|' +
+          'Refuse an order when the batch is full|Add the prices' &&
+      (await logRows.first().locator('.log-detail').innerText()).trim() ===
+        '3 changed files' &&
+      (await logRows.nth(1).locator('.log-detail').innerText())
+        .replace(/\s+/g, ' ')
+        .trim() === 'c300000 · Bo Reader · 2 days ago' &&
+      (await page.locator('.changes-foot').innerText()).trim() === 'main' &&
+      (await page.locator('.changes-branch').getAttribute('title')) === null &&
+      (await sidebarTop('.commit-log')) === topOfTree,
+    'the Commits tab lists what is not committed and then the commits of the branch',
+    `${await logTitles()} / ${await page.locator('.changes-foot').innerText()}`,
+  );
+  await shot('12v-commits-tab');
+  // The box about a commit is the app's own, so it appears at once.
+  await logRows.nth(1).hover();
+  await page.locator('.changes-whole').waitFor();
+  const aboutLogRow = await page.locator('.changes-whole').innerText();
+  const nativeTip = await logRows.nth(1).getAttribute('title');
+  // The pointer can be moved into the box, where the hash can be copied.
+  const aboutBox = page.locator('.changes-whole');
+  await aboutBox.locator('code').hover();
+  await page.waitForTimeout(400);
+  const stays = (await aboutBox.count()) === 1;
+  await page.evaluate(() => {
+    navigator.clipboard.writeText = async (text) => {
+      window.__copied = text;
+    };
+  });
+  await aboutBox
+    .getByRole('button', { name: 'Copy the hash of the commit' })
+    .click();
+  const copiedHash = await page.evaluate(() => window.__copied);
+  check(
+    stays && copiedHash === 'c3'.padEnd(40, '0'),
+    'the pointer can be moved into the box about a commit, where a button copies the hash',
+    `${stays} / ${copiedHash}`,
+  );
+  await page.mouse.move(700, 500);
+  await aboutBox.waitFor({ state: 'detached' });
+  check(
+    aboutLogRow.includes('Add two prices') &&
+      aboutLogRow.includes('Bo Reader') &&
+      aboutLogRow.includes('c3'.padEnd(40, '0')) &&
+      nativeTip === null &&
+      (await page.locator('.changes-whole').count()) === 0,
+    'a box with everything about a commit is shown while the pointer is over its row',
+    aboutLogRow,
+  );
+  await logRows.first().click();
+  await changeRow('new.go').waitFor();
+  check(
+    (await fileTree.count()) === 0 &&
+      (await page.locator('.changes-what').innerText()).trim() ===
+        'Uncommitted changes' &&
+      (await page.locator('.changes-count').innerText()).trim() === '3 files' &&
+      (await sidebarTop('.changes-tree')) === topOfTree &&
+      (await changeNames()) ===
+        'diffs/|  deep/inner/|    new.go U|  old.go D|  price.go M',
+    'the sidebar lists the files that are not committed in place of the file tree',
+    await changeNames(),
+  );
+
+  // A deleted file is not in the workspace, and still has a tab.
+  await changeRow('old.go').click();
+  await page.locator('.file-tab.on .name.gone').waitFor();
+  await settled();
+  check(
+    (await tabOn.locator('.name').textContent()) === 'old.go' &&
+      (await tabOn.locator('.where').textContent()) === 'uncommitted' &&
+      (await page.locator('.diff-counts').innerText()).replace(/\s+/g, ' ') ===
+        '+0 −3' &&
+      (await lines('removed').count()) === 3 &&
+      (await barText()) === 'Uncommitted changes all files · deleted this file',
+    'a click on a deleted file opens a tab that shows its lines as removed',
+    `${await tabOn.innerText()} / ${await barText()}`,
+  );
+  check(
+    (await page.locator('.toolbar .crumb b.gone').count()) === 1 &&
+      (await page.locator('.crumb-tag').innerText()).trim() === 'uncommitted' &&
+      (await page.locator('.commit-picker').count()) === 0 &&
+      (await openFileButton.count()) === 0 &&
+      (await changeRow('old.go').getAttribute('class')).includes('selected'),
+    'the tab of a deleted file has no list of changes and no file to open',
+  );
+  await shot('12q-uncommitted-deleted');
+
+  // A file that is on disk can be opened from its change tab, and Back
+  // shows the change tab again.
+  await changeRow('price.go').click();
+  await page
+    .locator('.file-tab.on .where', { hasText: 'uncommitted' })
+    .waitFor();
+  await page.locator('.diff-line.removed').first().waitFor();
+  await settled();
+  check(
+    (await tabOn.locator('.name').textContent()) === 'price.go' &&
+      (await texts('removed')) === 'const Step9 = 9|const Step19 = 19' &&
+      (await openFileButton.count()) === 1,
+    'a click on a modified file opens a tab that compares it with the last commit',
+    await texts('removed'),
+  );
+  await openFileButton.click();
+  await page.locator('.source-line').first().waitFor();
+  const onFile =
+    (await tabOn.locator('.where').count()) === 0 &&
+    (await tabOn.locator('.name').textContent()) === 'price.go';
+  await page.getByRole('button', { name: 'Back', exact: true }).click();
+  await page
+    .locator('.file-tab.on .where', { hasText: 'uncommitted' })
+    .waitFor();
+  await page.locator('.diff-line').first().waitFor();
+  check(
+    onFile && (await tabOn.locator('.name').textContent()) === 'price.go',
+    '"Open the file" shows the tab of the file, and Back shows the change tab again',
+    `on the file: ${onFile}`,
+  );
+  await filesTab.click();
+  await fileTree.waitFor();
+  check(
+    (await changeRows.count()) === 0 &&
+      (await page
+        .locator('.file-tab .where', { hasText: 'uncommitted' })
+        .count()) === 2,
+    'the Files tab shows the file tree again and keeps the change tabs',
+  );
+
+  // ---- every file of a commit
+  // The commit "Add two prices" is given three more files: one it deleted,
+  // one it renamed, and one outside the workspace folder.
+  await page.evaluate(() => {
+    const commits = window.__mockGitHistory['diffs/price.go'].commits;
+    window.__mockGitCommits = {
+      [commits[0].commit]: {
+        author: commits[0].author,
+        time: commits[0].time,
+        summary: commits[0].summary,
+        body: 'The two new prices are for the winter.\nThey come after step 48.',
+        files: [
+          { path: '../notes.md', status: 'added', newText: 'one\ntwo\n' },
+          {
+            path: 'diffs/legacy.go',
+            status: 'deleted',
+            oldText: 'package diffs\n\nconst Legacy = 1\n',
+          },
+          {
+            path: 'diffs/price.go',
+            status: 'modified',
+            oldText: commits[1].text,
+            newText: commits[0].text,
+          },
+          {
+            path: 'internal/orders/store.go',
+            from: 'internal/orders/storage.go',
+            status: 'renamed',
+            oldText: 'package orders\n\nvar a = 1\n',
+            newText: 'package orders\n\nvar a = 2\n',
+          },
+        ],
+      },
+    };
+  });
+  await page
+    .locator('.file-tab')
+    .filter({ hasText: 'price.go' })
+    .filter({ hasNot: page.locator('.where') })
+    .click();
+  await page.locator('.source-line').first().waitFor();
+  await changesButton.click();
+  await barHas('Add two prices');
+  await page.locator('.diff-hash', { hasText: 'c300000' }).click();
+  await changeRow('legacy.go').waitFor();
+  check(
+    (await fileTree.count()) === 0 &&
+      (await commitsTab.getAttribute('aria-selected')) === 'true' &&
+      (await page.locator('.changes-what').innerText())
+        .replace(/\s+/g, ' ')
+        .trim() === 'c300000 · Add two prices · Bo Reader · 2 days ago' &&
+      (await page.locator('.changes-count').innerText()).trim() === '4 files' &&
+      (await sidebarTop('.changes-tree')) === topOfTree &&
+      (await changeNames()) ===
+        '../|  notes.md A|diffs/|  legacy.go D|  price.go M|internal/orders/|  store.go R',
+    'a click on the hash in the bar of the diff view lists every file of that commit',
+    await changeNames(),
+  );
+  check(
+    (await changeRows
+      .locator('xpath=self::*[contains(@class,"selected")]')
+      .count()) === 1 &&
+      (await changeRow('price.go').getAttribute('class')).includes('selected'),
+    'the file the user came from is the selected row of the list',
+  );
+  await shot('12r-commit-files');
+
+  await changeRow('legacy.go').click();
+  await page.locator('.file-tab.on .name.gone').waitFor();
+  await settled();
+  check(
+    (await tabOn.locator('.where').textContent()) === 'c300000' &&
+      (await page.locator('.crumb-tag').innerText()).trim() === 'at c300000' &&
+      (await barText()) ===
+        'Add two prices c300000 · Bo Reader · 2 days ago · deleted this file' &&
+      (await page.locator('.diff-counts').innerText()).replace(/\s+/g, ' ') ===
+        '+0 −3',
+    'a file the commit deleted opens in a tab named by the file and the commit',
+    `${await tabOn.innerText()} / ${await barText()}`,
+  );
+  // The rest of the commit message is shown while the pointer is over the
+  // title.
+  await page.locator('.diff-title').hover();
+  await page.locator('.diff-whole').waitFor();
+  const wholeText = await page.locator('.diff-whole').innerText();
+  await page.mouse.move(700, 500);
+  check(
+    wholeText.includes('They come after step 48.') &&
+      (await page.locator('.diff-whole').count()) === 0,
+    'the title of the bar shows the whole commit message while the pointer is over it',
+    wholeText,
+  );
+  await changeRow('store.go').click();
+  await page.locator('.file-tab.on .name', { hasText: 'store.go' }).waitFor();
+  await page.locator('.diff-line.added').first().waitFor();
+  await settled();
+  check(
+    (await barText()).includes('renamed from internal/orders/storage.go') &&
+      (await texts('removed')) === 'var a = 1' &&
+      (await texts('added')) === 'var a = 2' &&
+      (await openFileButton.count()) === 1,
+    'a renamed file is compared with the file under its earlier name',
+    await barText(),
+  );
+  await changeRow('notes.md').click();
+  await page.locator('.file-tab.on .name', { hasText: 'notes.md' }).waitFor();
+  await page.locator('.diff-line.added').first().waitFor();
+  await settled();
+  check(
+    (await texts('added')) === 'one|two' &&
+      (await page.locator('.toolbar .crumb').innerText())
+        .replace(/\s+/g, ' ')
+        .includes('.. / notes.md') &&
+      (await openFileButton.count()) === 0,
+    'a file outside the workspace folder is shown as well',
+    await page.locator('.toolbar .crumb').innerText(),
+  );
+
+  // Folders of the list close and open, and the keys work in it.
+  await changeRow('internal/orders').click();
+  const closedNames = await changeNames();
+  await changeRow('internal/orders').click();
+  check(
+    closedNames ===
+      '../|  notes.md A|diffs/|  legacy.go D|  price.go M|internal/orders/' &&
+      (await changeRow('store.go').count()) === 1,
+    'a click on a folder of the list closes it and opens it again',
+    closedNames,
+  );
+  await page.locator('.changes-tree').focus();
+  for (const key of ['Home', 'ArrowDown', 'ArrowDown', 'ArrowDown', 'Enter'])
+    await page.keyboard.press(key);
+  await page.locator('.file-tab.on .name', { hasText: 'legacy.go' }).waitFor();
+  await page.keyboard.press('Escape');
+  await logRows.nth(1).waitFor();
+  check(
+    (await changeRows.count()) === 0 &&
+      (await page.locator('.log-row.selected .log-summary').innerText()) ===
+        'Add two prices',
+    'the arrow keys and Enter open a file of the list, and Escape goes back to the commits, where the commit on screen is the selected row',
+  );
+
+  // A click on a commit lists its files, and the button in the head of the
+  // sidebar goes back to the commits.
+  await logRows.filter({ hasText: 'Add two prices' }).click();
+  await changeRow('legacy.go').waitFor();
+  await page.getByRole('button', { name: 'Back to the commits' }).click();
+  await logRows.nth(1).waitFor();
+  check(
+    (await changeRows.count()) === 0 &&
+      (await page
+        .getByRole('button', { name: 'Back to the commits' })
+        .count()) === 0,
+    'a click on a commit lists its files, and "Back to the commits" shows the list again',
+  );
+
+  // The search box of the Commits tab cuts the list down to the commits
+  // that hold the words: in the message, the hash or the author.
+  const findCommits = page.getByRole('button', { name: 'Find in the commits' });
+  const rowGap = await logRows.evaluateAll(
+    (rows) =>
+      rows[1].getBoundingClientRect().top - rows[0].getBoundingClientRect().top,
+  );
+  await findCommits.click();
+  await page.locator('.side-search input').waitFor();
+  const searchBox = page.locator('.side-search input');
+  const searchFocused = await searchBox.evaluate(
+    (box) => document.activeElement === box,
+  );
+  // The box is in the head of the sidebar, in place of the tabs, so the
+  // list does not move when it appears.
+  const searchLayout = {
+    listTop: await sidebarTop('.commit-log'),
+    tabs: await page.locator('.side-tabs').count(),
+    inHead: await page.locator('.sidebar .side-head .side-search').count(),
+  };
+  await searchBox.fill('THIRD');
+  const byMessage = await logTitles();
+  await searchBox.fill('c1000');
+  const byHash = await logTitles();
+  await searchBox.fill('prices bo');
+  const byAuthor = await logTitles();
+  const leftCount = (
+    await page.locator('.side-search .muted').innerText()
+  ).trim();
+  await searchBox.fill('no such words');
+  const noneNote = (await page.locator('.changes-note').innerText()).trim();
+  await page.keyboard.press('Escape');
+  await logRows.nth(3).waitFor();
+  check(
+    rowGap === 50 &&
+      searchFocused &&
+      searchLayout.listTop === topOfTree &&
+      searchLayout.tabs === 0 &&
+      searchLayout.inHead === 1 &&
+      byMessage === 'Raise the third step' &&
+      byHash === 'Add the prices' &&
+      byAuthor === 'Add two prices' &&
+      leftCount === '1' &&
+      noneNote === 'No commit has these words.' &&
+      (await page.locator('.side-search').count()) === 0 &&
+      (await logTitles()).startsWith('Uncommitted changes|Add two prices|'),
+    'the search box of the Commits tab finds commits by message, hash and author, and Escape shows them all again',
+    `${rowGap} / ${JSON.stringify(searchLayout)} / ${byMessage} / ${byHash} / ${byAuthor} / ${leftCount} / ${noneNote}`,
+  );
+  // The button beside the box closes the search as well.
+  await findCommits.click();
+  await page.locator('.side-search input').fill('third');
+  await page.getByRole('button', { name: 'Close the search' }).click();
+  await logRows.nth(3).waitFor();
+  check(
+    (await page.locator('.side-search').count()) === 0 &&
+      (await page.locator('.side-tabs').count()) === 1 &&
+      (await sidebarTop('.commit-log')) === topOfTree,
+    'the button beside the search box closes it and shows the tabs and the whole list again',
+  );
+  // The same button finds files in the list of the files of a commit.
+  await logRows.filter({ hasText: 'Add two prices' }).click();
+  await changeRow('legacy.go').waitFor();
+  await page
+    .getByRole('button', { name: 'Find in the files of this change' })
+    .click();
+  await page.locator('.side-search input').fill('LEGACY');
+  const filesFound = await changeNames();
+  await page.locator('.side-search input').fill('nothing here');
+  const noFile = (await page.locator('.changes-note').innerText()).trim();
+  await page.keyboard.press('Escape');
+  await changeRow('store.go').waitFor();
+  await page.getByRole('button', { name: 'Back to the commits' }).click();
+  await logRows.nth(1).waitFor();
+  check(
+    filesFound === 'diffs/|  legacy.go D' &&
+      noFile === 'No file has these words.',
+    'the search box finds the files of a commit by a part of their path',
+    `${filesFound} / ${noFile}`,
+  );
+
+  // A long history is read in parts as the list is scrolled, and a merge
+  // commit is marked.
+  await page.evaluate(() => {
+    const at = Math.floor(Date.now() / 1000);
+    window.__mockGitLog = Array.from({ length: 450 }, (_, i) => ({
+      commit: String(i).padStart(4, '0').padEnd(40, 'e'),
+      author: 'Ada Writer',
+      time: at - (i + 1) * 3600,
+      summary: i === 1 ? 'Merge the winter prices' : `Change number ${i}`,
+      merge: i === 1,
+    }));
+    window.__mockGitBranch = 'feature/winter-prices';
+    window.dispatchEvent(new Event('focus'));
+  });
+  await logRows.filter({ hasText: 'Change number 0' }).waitFor();
+  const rowsRead = () =>
+    page
+      .locator('.commit-log .tree-sizer')
+      .evaluate((sizer) =>
+        Math.round(sizer.getBoundingClientRect().height / 50),
+      );
+  const merged = logRows.filter({ hasText: 'Merge the winter prices' });
+  const firstPart = await rowsRead();
+  const inPage = await logRows.count();
+  check(
+    firstPart === 201 &&
+      inPage < 60 &&
+      (await merged.getAttribute('class')).includes('merge') &&
+      (await merged.locator('.log-merge').innerText()).trim() === 'merge' &&
+      (await logRows.locator('.log-merge').count()) === 1 &&
+      (await page.locator('.changes-foot').innerText()).trim() ===
+        'feature/winter-prices',
+    'a merge commit is marked, the foot names the branch, and only the rows in view are in the page',
+    `${firstPart} rows read, ${inPage} in the page`,
+  );
+  const scrollLog = () =>
+    page.locator('.commit-log').evaluate((list) => {
+      list.scrollTop = list.scrollHeight;
+    });
+  await scrollLog();
+  await page.waitForFunction(
+    () =>
+      document.querySelector('.commit-log .tree-sizer').getBoundingClientRect()
+        .height >=
+      401 * 50,
+  );
+  await scrollLog();
+  await page.waitForFunction(
+    () =>
+      document.querySelector('.commit-log .tree-sizer').getBoundingClientRect()
+        .height >=
+      451 * 50,
+  );
+  await scrollLog();
+  await logRows.filter({ hasText: 'Change number 449' }).waitFor();
+  check(
+    (await rowsRead()) === 451,
+    'the older commits are read as the list is scrolled down',
+    `${await rowsRead()} rows`,
+  );
+  // The search also reads the older parts of the list. Another long
+  // history is given, of which the first part is read. Only its oldest
+  // commit has the words, so every part has to be read to find it.
+  await page.evaluate(() => {
+    window.__mockGitLog = window.__mockGitLog.map((one, i) => ({
+      ...one,
+      commit: String(i).padStart(4, '0').padEnd(40, 'd'),
+      summary: `Later change ${i}`,
+    }));
+    window.dispatchEvent(new Event('focus'));
+  });
+  await logRows.filter({ hasText: 'Later change 0' }).first().waitFor();
+  const readBefore = await rowsRead();
+  const listTop = await page
+    .locator('.commit-log')
+    .evaluate((list) => list.scrollTop);
+  await findCommits.click();
+  await page.locator('.side-search input').fill('later 449');
+  await logRows.filter({ hasText: 'Later change 449' }).waitFor();
+  check(
+    readBefore === 201 &&
+      listTop === 0 &&
+      (await logTitles()) === 'Later change 449',
+    'a list that takes the place of another starts at its top, and the search reads the older commits until it has looked through all of them',
+    `${readBefore} rows before at ${listTop}px, then ${await logTitles()}`,
+  );
+  await page.keyboard.press('Escape');
+  await page.evaluate(() => {
+    delete window.__mockGitLog;
+    delete window.__mockGitBranch;
+    window.dispatchEvent(new Event('focus'));
+  });
+  await logRows.filter({ hasText: 'Add two prices' }).waitFor();
+
+  // ---- the hash in the card about the last change of a line
+  // The commit of that card is given a message that is longer than the bar
+  // of the diff view is wide.
+  const longSummary =
+    'Refuse an order when the batch is full, and say so in the answer, ' +
+    'so that the caller can tell a full batch from an order that is wrong ' +
+    'and can send the order again when the batch has been flushed';
+  await page.evaluate((summary) => {
+    window.__mockGitCommits['9dbe5110c0ffee00000000000000000000000001'] = {
+      author: 'Ada Writer',
+      time: Math.floor(Date.now() / 1000) - 8 * 86_400,
+      summary,
+      body: '',
+      files: [
+        {
+          path: 'art/guide.md',
+          status: 'modified',
+          oldText: '# Guide\n',
+          newText: '# Guide\n\nRead this first.\n',
+        },
+      ],
+    };
+  }, longSummary);
+  await page
+    .locator('.file-tab')
+    .filter({ hasText: 'guide.md' })
+    .filter({ hasNot: page.locator('.where') })
+    .click();
+  await page.locator('.source-line').first().waitFor();
+  if ((await page.locator('.source-blame').count()) === 0)
+    await page.locator('.source-line[data-line="3"] .source-num').click();
+  await page.locator('.source-blame').waitFor();
+  await page.locator('.source-blame').hover();
+  await page.mouse.move(600, 300);
+  await page.locator('.source-blame').hover();
+  await page.locator('.blame-card').waitFor();
+  await page.locator('.blame-commit').click();
+  await changeRow('guide.md').waitFor();
+  check(
+    (await page.locator('.blame-card').count()) === 0 &&
+      (await page.locator('.changes-what').innerText()).includes(longSummary) &&
+      (await changeNames()) === 'art/|  guide.md M',
+    'a click on the hash in the card about the last change of a line lists the files of that commit',
+    await changeNames(),
+  );
+  // The foot of the list is one line. The words about the commit are cut
+  // short, and the box above the foot has all of them.
+  const foot = await page.evaluate(() => {
+    const what = document.querySelector('.changes-what');
+    const count = document.querySelector('.changes-count');
+    return {
+      height: Math.round(
+        document.querySelector('.changes-foot').getBoundingClientRect().height,
+      ),
+      cut: what.scrollWidth > what.clientWidth,
+      countWhole: count.scrollWidth <= count.clientWidth,
+    };
+  });
+  await page.locator('.changes-foot').hover();
+  await page.locator('.changes-whole').waitFor();
+  const aboutCommit = await page.locator('.changes-whole').innerText();
+  const aboutInWindow = await page.locator('.changes-whole').evaluate((box) => {
+    const at = box.getBoundingClientRect();
+    return at.left >= 0 && at.right <= window.innerWidth && at.top >= 0;
+  });
+  await shot('12t-commit-foot');
+  await page.mouse.move(700, 500);
+  check(
+    foot.height === 26 &&
+      foot.cut &&
+      foot.countWhole &&
+      (await sidebarTop('.changes-tree')) === topOfTree &&
+      aboutInWindow &&
+      aboutCommit.includes(longSummary) &&
+      aboutCommit.includes('Ada Writer') &&
+      aboutCommit.includes('9dbe5110c0ffee00000000000000000000000001') &&
+      (await page.locator('.changes-whole').count()) === 0,
+    'the foot of the list is one line, and everything about the commit is shown while the pointer is over it',
+    `${JSON.stringify(foot)} ${aboutInWindow} ${aboutCommit}`,
+  );
+  await changeRow('guide.md').click();
+  await page.locator('.file-tab.on .where', { hasText: '9dbe511' }).waitFor();
+  await page.locator('.diff-line.added').first().waitFor();
+  const fits = await page.evaluate(() => {
+    const box = (selector) =>
+      document.querySelector(selector).getBoundingClientRect();
+    const title = document.querySelector('.diff-title');
+    const rest = document.querySelector('.diff-rest');
+    return {
+      cut: title.scrollWidth > title.clientWidth,
+      hash: Math.round(box('.diff-hash').width),
+      hashWhole:
+        document.querySelector('.diff-hash').scrollWidth <=
+        document.querySelector('.diff-hash').clientWidth,
+      restWhole: rest.scrollWidth <= rest.clientWidth,
+      inBar: box('.diff-rest').right <= box('.diff-counts').left,
+      line: Math.round(box('.diff-bar').height),
+    };
+  });
+  await page.locator('.diff-title').hover();
+  await page.locator('.diff-whole').waitFor();
+  const longWhole = await page.locator('.diff-whole').innerText();
+  await shot('12s-long-commit-message');
+  await page.mouse.move(700, 500);
+  check(
+    fits.cut &&
+      fits.hash > 40 &&
+      fits.hashWhole &&
+      fits.restWhole &&
+      fits.inBar &&
+      longWhole.includes(longSummary),
+    'a long commit message is cut short, the hash and the author keep their room, and the whole message is shown while the pointer is over it',
+    JSON.stringify(fits),
+  );
+
+  // ---- discussions about a change
+  // The panel on the right of the diff view holds the discussions about
+  // the change, and no references.
+  const talk = page.locator('.source-panel');
+  const talkBox = talk.locator('.ask-box textarea');
+  const talkAsk = talk.getByRole('button', { name: 'Ask', exact: true });
+  const lastAsk = () => page.evaluate(() => window.__mockLastAsk);
+  const answers = () => talk.locator('.ask-a:not(.waiting)').count();
+  // Asks `text` in the panel and waits for the answer. The first question
+  // after the page was loaded asks about .gitignore before it is sent.
+  const askInTalk = async (text) => {
+    const before = await answers();
+    await talkBox.fill(text);
+    await talkAsk.click();
+    const ignore = page.getByRole('dialog').getByText('to .gitignore?');
+    await ignore.or(talk.locator('.ask-q').last()).first().waitFor();
+    if (await ignore.count())
+      await page.getByRole('button', { name: 'Add', exact: true }).click();
+    await page.waitForFunction(
+      (count) =>
+        document.querySelectorAll('.source-panel .ask-a:not(.waiting)').length >
+        count,
+      before,
+    );
+  };
+  const c3 = 'c3'.padEnd(40, '0');
+  await page
+    .locator('.file-tab')
+    .filter({ hasText: 'price.go' })
+    .filter({ hasNot: page.locator('.where') })
+    .click();
+  await barHas('Add two prices');
+  check(
+    (await talk.count()) === 1 &&
+      /discussion/i.test(await talk.locator('.sp-head').innerText()) &&
+      !/references/i.test(await talk.innerText()) &&
+      (await talk.locator('.chip').allTextContents())
+        .map((text) => text.trim())
+        .join('|') === 'This file|Whole commit',
+    'the panel beside the diff view holds the discussions about the change and no references',
+    await talk.innerText(),
+  );
+  await page
+    .getByRole('button', { name: 'Discuss the changes of this file' })
+    .click();
+  const boxFocused = await talkBox.evaluate(
+    (box) => document.activeElement === box,
+  );
+  await askInTalk('Why were these two prices added?');
+  const aboutFile = await lastAsk();
+  check(
+    boxFocused &&
+      aboutFile.change.commit === c3 &&
+      aboutFile.change.path === 'diffs/price.go' &&
+      aboutFile.change.old.commit === c3 + '^' &&
+      aboutFile.change.new.commit === c3 &&
+      !aboutFile.scope &&
+      (await talk.locator('.ask-a').last().innerText()).includes(
+        'The commit c300000 changes price.go.',
+      ),
+    'the toolbar button asks about what the commit did to the file on screen',
+    JSON.stringify(aboutFile),
+  );
+
+  // "Explain this commit" asks at once, about every file of the commit.
+  await page.getByRole('button', { name: 'Explain this commit' }).click();
+  await talk.locator('.ask-a.waiting').waitFor();
+  const continues = await talk.locator('.ask-a.waiting .ask-who').innerText();
+  await page.waitForFunction(
+    () => !document.querySelector('.source-panel .ask-a.waiting'),
+  );
+  const askedCommit = await lastAsk();
+  check(
+    (await talk.locator('.chip.on').innerText()).trim() === 'Whole commit' &&
+      askedCommit.change.commit === c3 &&
+      !askedCommit.change.path &&
+      askedCommit.text === 'Explain this commit: what it changes and why.' &&
+      continues.includes('continues the conversation') &&
+      (await talk.locator('.ask-a').last().innerText()).includes(
+        'The commit c300000 changes several files.',
+      ),
+    '"Explain this commit" asks about the whole commit at once, in the conversation of that commit',
+    `${continues} / ${JSON.stringify(askedCommit)}`,
+  );
+  await page.getByRole('button', { name: 'Explain this commit' }).click();
+  await page.waitForTimeout(300);
+  check(
+    (await talk.locator('.ask-a').count()) === 1 &&
+      (await talk.locator('.ask-a.waiting').count()) === 0,
+    'a commit that was explained is not explained again',
+  );
+  await shot('12u-explain-commit');
+
+  // Selected lines of the diff are sent with a question about the file.
+  const addedText = page.locator('.diff-line.added .source-text');
+  const from = await addedText.first().boundingBox();
+  const to = await addedText.nth(1).boundingBox();
+  await page.mouse.move(from.x + 1, from.y + from.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(to.x + to.width, to.y + to.height / 2, { steps: 6 });
+  await page.mouse.up();
+  const selectBar = page.locator('.select-bar');
+  await selectBar.waitFor();
+  const barLabel = (await selectBar.locator('.what').innerText()).trim();
+  await selectBar.getByRole('button', { name: 'Discuss' }).click();
+  await talk.locator('.ask-box .pill').waitFor();
+  const pill = (await talk.locator('.ask-box .pill').innerText()).trim();
+  const chipOn = (await talk.locator('.chip.on').innerText()).trim();
+  await askInTalk('What are these for?');
+  const aboutLines = await lastAsk();
+  check(
+    barLabel === 'new 51–52' &&
+      pill.startsWith('new 51–52') &&
+      chipOn === 'This file' &&
+      aboutLines.about.lines.newStart === 51 &&
+      aboutLines.about.lines.newEnd === 52 &&
+      aboutLines.about.lines.oldStart == null &&
+      aboutLines.about.lines.text === '+const Extra = 1\n+const More = 2' &&
+      (await talk.locator('.ask-box .pill').count()) === 0 &&
+      (await selectBar.count()) === 0 &&
+      (await talk.locator('.ask-a').last().innerText()).includes(
+        'You selected 2 lines.',
+      ),
+    'selected lines of the diff are sent with the next question about the file',
+    `${barLabel} / ${pill} / ${JSON.stringify(aboutLines.about)}`,
+  );
+
+  // A change tab has the same panel. An agent that cannot read git is not
+  // asked about a change.
+  await page.locator('.file-tab').filter({ hasText: 'legacy.go' }).click();
+  await page.locator('.file-tab.on .name.gone').waitFor();
+  await page
+    .getByRole('button', { name: 'Discuss the changes of this file' })
+    .click();
+  await askInTalk('Why was this file deleted?');
+  const aboutDeleted = await lastAsk();
+  await page.evaluate(() => (window.__mockNoGit = true));
+  await talkBox.fill('And who used it?');
+  await talkAsk.click();
+  await page
+    .locator('.toast.error', { hasText: 'cannot read git history' })
+    .waitFor();
+  await page.evaluate(() => delete window.__mockNoGit);
+  check(
+    aboutDeleted.change.commit === c3 &&
+      aboutDeleted.change.path === 'diffs/legacy.go' &&
+      aboutDeleted.change.old.commit === c3 + '^' &&
+      !aboutDeleted.change.new &&
+      (await talkBox.inputValue()) === 'And who used it?',
+    'a change tab has the discussions about its file, and an agent without git is not asked',
+    JSON.stringify(aboutDeleted),
+  );
+  await talkBox.fill('');
+
+  // The change tabs are closed, and the workspace is as it was before.
+  for (;;) {
+    const tab = page
+      .locator('.file-tab')
+      .filter({ has: page.locator('.where') });
+    const left = await tab.count();
+    if (!left) break;
+    await tab.first().locator('.file-tab-close').click();
+    await page.waitForFunction(
+      (count) =>
+        document.querySelectorAll('.file-tab .where').length === count - 1,
+      left,
+    );
+  }
+  await filesTab.click();
+  await fileTree.waitFor();
+  await page.locator('.file-tab').filter({ hasText: 'price.go' }).click();
+  await page.locator('.diff-line').first().waitFor();
+  await changesButton.click();
+  await page.locator('.source-line').first().waitFor();
+  await page.locator('.file-tab').filter({ hasText: 'guide.md' }).click();
+  await page.locator('.source-line').first().waitFor();
+  await page.evaluate(() => {
+    delete window.__mockGitCommits;
+    delete window.__mockGitHistory['diffs/old.go'];
+    window.__mockDeleteFile('diffs/deep/inner/new.go');
+  });
+
+  // ---- a discussion about a whole file
+  const panel = page.locator('.source-panel');
+  await page.getByRole('button', { name: 'Discuss this file' }).click();
+  const fileBox = panel.locator('.ask-box textarea');
+  await fileBox.waitFor();
+  const fileBoxFocused = await fileBox.evaluate(
+    (box) => document.activeElement === box,
+  );
+  await fileBox.fill('What is this file for?');
+  await panel.getByRole('button', { name: 'Ask', exact: true }).click();
+  await panel.locator('.ask-a:not(.waiting)').waitFor();
+  const aboutWhole = await page.evaluate(() => window.__mockLastAsk);
+  check(
+    fileBoxFocused &&
+      aboutWhole.file === true &&
+      aboutWhole.path === 'art/guide.md' &&
+      !aboutWhole.scope &&
+      !aboutWhole.change &&
+      /whole file/i.test(await panel.locator('.sp-head').last().innerText()),
+    '"Discuss this file" asks about the whole file, by its path',
+    JSON.stringify(aboutWhole),
+  );
+  await page.getByRole('button', { name: 'Close the discussion' }).click();
+  const wholeRow = panel.locator('.scope-row', { hasText: 'Whole file' });
+  await wholeRow.waitFor();
+  const listed = (await wholeRow.innerText()).replace(/\s+/g, ' ').trim();
+  await wholeRow.click();
+  await panel.locator('.ask-a').waitFor();
+  check(
+    listed === 'Whole file 1 discussion',
+    'the list of what a file has names the discussion about the whole file',
+    listed,
+  );
+  // The discussion is deleted, so that the file has none for the checks
+  // that follow.
+  await panel.getByRole('button', { name: 'Delete', exact: true }).click();
+  await panel.getByRole('button', { name: 'Delete?', exact: true }).click();
+  await page.getByRole('button', { name: 'Close the discussion' }).click();
+  await panel.locator('.scope-list').waitFor();
+
+  // ---- Command or Control with A selects the code and nothing else
+  await page.locator('.source-line[data-line="5"] .source-text').click();
+  await page.keyboard.press(`${mod}+KeyA`);
+  const allCode = await page.evaluate(() => {
+    const selection = window.getSelection();
+    const copied = new DataTransfer();
+    window.dispatchEvent(
+      new ClipboardEvent('copy', { clipboardData: copied, cancelable: true }),
+    );
+    return {
+      text: selection.toString(),
+      copied: copied.getData('text/plain'),
+    };
+  });
+  await page.locator('.toolbar .crumb').click();
+  await page.keyboard.press(`${mod}+KeyA`);
+  const outside = await page.evaluate(() => window.getSelection().toString());
+  check(
+    allCode.text.includes('# Guide') &&
+      allCode.text.includes('func main() {}') &&
+      !/explorer|references|discussion/i.test(allCode.text) &&
+      allCode.copied.startsWith('# Guide') &&
+      allCode.copied.includes('func main() {}') &&
+      outside === '',
+    'Command or Control with A selects the code alone, and nothing outside the code',
+    JSON.stringify({ ...allCode, outside }),
+  );
+  await page.locator('.source-line[data-line="1"] .source-text').click();
   await page.evaluate(() => {
     window.__mockGitStatus = [];
     window.dispatchEvent(new Event('focus'));

@@ -1,8 +1,10 @@
-//! The commands that list the changes of a file and compare two versions of
-//! it, for the diff view.
+//! The commands that list the changes of a file, list the files of a commit
+//! and the files with changes that are not committed, and compare two
+//! versions of a file, for the diff view.
 
 use crate::AppState;
 use codjiva_core::error::{AppError, Result};
+use codjiva_core::git_changes::{self, ChangeSet, Log};
 use codjiva_core::git_diff::{self, FileDiff, FileHistory, Side};
 use tauri::{AppHandle, Manager};
 
@@ -32,19 +34,67 @@ pub async fn git_file_history(
     .map_err(stopped)?
 }
 
-/// The versions `old` and `new` of a file of the open workspace, and the
-/// lines in which they differ. Without `old`, every line of `new` counts as
-/// added. The interface passes the two versions of one entry of
-/// `git_file_history`.
+/// The versions `old` and `new` of a file, and the lines in which they
+/// differ. Without `old`, every line of `new` counts as added. Without
+/// `new`, every line of `old` counts as removed. The interface passes the
+/// two versions of one entry of `git_file_history`, or of one file of
+/// `git_commit_changes` or `git_uncommitted_changes`.
 #[tauri::command]
 pub async fn git_file_diff(
     old: Option<Side>,
-    new: Side,
+    new: Option<Side>,
     app: AppHandle,
 ) -> Result<FileDiff> {
     tauri::async_runtime::spawn_blocking(move || {
         let workspace = app.state::<AppState>().workspace()?;
-        git_diff::file_diff(&workspace, old.as_ref(), &new)
+        git_diff::file_diff(&workspace, old.as_ref(), new.as_ref())
+    })
+    .await
+    .map_err(stopped)?
+}
+
+/// The files the commit with the full hash `commit` changed, with its author
+/// and its message.
+#[tauri::command]
+pub async fn git_commit_changes(
+    commit: String,
+    app: AppHandle,
+) -> Result<ChangeSet> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let workspace = app.state::<AppState>().workspace()?;
+        git_changes::of_commit(&workspace, &commit)
+    })
+    .await
+    .map_err(stopped)?
+}
+
+/// The files of the open workspace with changes that are not committed.
+/// Returns nothing when git cannot say, for example for a folder that is not
+/// inside a repository.
+#[tauri::command]
+pub async fn git_uncommitted_changes(
+    app: AppHandle,
+) -> Result<Option<ChangeSet>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let workspace = app.state::<AppState>().workspace()?;
+        Ok(git_changes::uncommitted(&workspace))
+    })
+    .await
+    .map_err(stopped)?
+}
+
+/// At most `limit` commits of the branch that is checked out, newest first,
+/// after leaving out the `skip` newest ones. Returns nothing when git cannot
+/// say, for example for a folder that is not inside a repository.
+#[tauri::command]
+pub async fn git_log(
+    skip: usize,
+    limit: usize,
+    app: AppHandle,
+) -> Result<Option<Log>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let workspace = app.state::<AppState>().workspace()?;
+        Ok(git_changes::log(&workspace, skip, limit))
     })
     .await
     .map_err(stopped)?
