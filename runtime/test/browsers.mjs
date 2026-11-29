@@ -57,7 +57,17 @@ for (const [name, engine] of [
     `${name}: the embedded font is loaded`,
   );
   await page.keyboard.press('Space');
-  await page.waitForTimeout(700);
+  // The scrubber moves when the browser draws the first frame after Space.
+  // On a busy machine that can take more than a second, so the test waits
+  // for the scrubber and gives up after ten seconds. The check below then
+  // fails, because the width of the scrubber is still 0.
+  await page
+    .waitForFunction(
+      () => parseFloat(document.getElementById('fill').style.width) > 0,
+      null,
+      { timeout: 10000 },
+    )
+    .catch(() => {});
   const playing = await page.evaluate(
     () => document.getElementById('play').dataset.state,
   );
