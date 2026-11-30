@@ -158,6 +158,9 @@ const DEFAULT_SETTINGS: Settings = {
     sourceSwapped: false,
     diffSplit: false,
     diffWholeFile: false,
+    diffIgnoreWhitespace: false,
+    showWhitespace: false,
+    showLineEndings: false,
   },
   checkForUpdates: true,
 };
@@ -723,10 +726,17 @@ function mockChangedFile(
 // them. The lines the texts share at their start and at their end are set
 // aside first. The lines between are compared with a table of the longest
 // common run of lines, which is enough for the short files of the mock
-// workspace.
-function mockHunks(oldText: string, newText: string): GitHunk[] {
+// workspace. With `ignoreWhitespace`, each line is compared without its
+// spaces, tabs and carriage returns, as `git diff -w` compares them.
+function mockHunks(
+  oldText: string,
+  newText: string,
+  ignoreWhitespace = false,
+): GitHunk[] {
+  const keyOf = (line: string) =>
+    ignoreWhitespace ? line.replace(/\s/g, '') : line;
   const linesOf = (text: string) =>
-    text === '' ? [] : text.replace(/\n$/, '').split('\n');
+    text === '' ? [] : text.replace(/\n$/, '').split('\n').map(keyOf);
   const a = linesOf(oldText);
   const b = linesOf(newText);
   let head = 0;
@@ -929,7 +939,7 @@ export const mockApi: Api = {
       });
     return { changes, more: false };
   },
-  async gitFileDiff(old, next) {
+  async gitFileDiff(old, next, ignoreWhitespace) {
     await sleep((window as any).__mockDiffDelay ?? 0);
     // The text of a version: the file itself for the version on disk, and
     // the text the history has for a commit. `HEAD` is the newest commit,
@@ -955,7 +965,7 @@ export const mockApi: Api = {
     return {
       oldText,
       newText,
-      hunks: mockHunks(oldText, newText),
+      hunks: mockHunks(oldText, newText, ignoreWhitespace),
       binary: false,
       tooLarge: false,
     };
@@ -1842,6 +1852,20 @@ export const mockApi: Api = {
         ? { type: 'tool', name: 'Bash', summary: 'git show --stat' }
         : { type: 'tool', name: 'Read', summary: path },
     );
+    // With `window.__mockAskStream` set to a number, the answer streams in
+    // that many steps, 60 ms apart, each a paragraph longer than the one
+    // before. The end-to-end test uses it to scroll while text arrives.
+    const steps = (window as any).__mockAskStream ?? 0;
+    for (let step = 1; step <= steps && !cancelled; step++) {
+      await sleep(60);
+      onEvent({
+        type: 'text',
+        text: Array.from(
+          { length: step },
+          (_, at) => `Paragraph ${at + 1} of a long answer.`,
+        ).join('\n\n'),
+      });
+    }
     await sleep((window as any).__mockAskDelay ?? 250);
     if (cancelled) throw fail('cancelled', 'The question was cancelled.');
     if (/\bfail\b/i.test(request.text))

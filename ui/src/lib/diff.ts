@@ -140,6 +140,64 @@ export function changeStarts(rows: DiffRow[]): number[] {
   return starts;
 }
 
+// The smallest height of a tick, in pixels, so that a change of one line in
+// a long file can still be seen and clicked.
+const TICK_MIN = 3;
+
+// A tick at the right edge of the diff view. It shows where one change is in
+// the list of rows, or several changes that are too close together to have
+// a tick each.
+//   - `at`: the position in `rows` of the first row of the first change the
+//     tick stands for. A click on the tick goes to that row.
+//   - `top` and `height`: where the tick is drawn, in pixels from the top of
+//     the view.
+//   - `added`: true when the changes of the tick add lines.
+//   - `removed`: true when the changes of the tick remove lines.
+export type ChangeTick = {
+  at: number;
+  top: number;
+  height: number;
+  added: boolean;
+  removed: boolean;
+};
+
+// The ticks for the runs of changed rows in `rows`, for a view that is
+// `height` pixels tall. The whole list of rows is fitted into that height, so
+// a tick is as far down the view as its change is down the list, and as tall
+// as its change is long, but never less than TICK_MIN pixels. When a tick
+// would touch or overlap the tick above it, the two become one tick that
+// covers both and goes to the first of the two changes.
+export function changeTicks(rows: DiffRow[], height: number): ChangeTick[] {
+  const ticks: ChangeTick[] = [];
+  const scale = height / Math.max(1, rows.length);
+  const changed = (row: DiffRow | undefined) =>
+    row?.kind === 'line' && row.change;
+  let at = 0;
+  while (at < rows.length) {
+    if (!changed(rows[at])) {
+      at++;
+      continue;
+    }
+    const start = at;
+    let added = false;
+    let removed = false;
+    for (; changed(rows[at]); at++) {
+      const row = rows[at] as DiffRow & { kind: 'line' };
+      if (row.next != null) added = true;
+      if (row.old != null) removed = true;
+    }
+    const top = Math.min(Math.floor(start * scale), height - TICK_MIN);
+    const bottom = Math.max(top + TICK_MIN, Math.ceil(at * scale));
+    const last = ticks[ticks.length - 1];
+    if (last && top <= last.top + last.height) {
+      last.height = Math.max(last.height, bottom - last.top);
+      last.added ||= added;
+      last.removed ||= removed;
+    } else ticks.push({ at: start, top, height: bottom - top, added, removed });
+  }
+  return ticks;
+}
+
 // How many lines the hunks add and remove in all.
 export function countsOf(hunks: GitHunk[]): {
   added: number;

@@ -30,5 +30,9 @@ export default defineConfig({
     // and Vite does not warn about it.
     chunkSizeWarningLimit: 900,
   },
+  // The worker that colours code (src/lib/highlight.worker.ts) loads the
+  // grammar of each language as a separate file when it is first needed.
+  // Only the ES module format lets a worker be split into such files.
+  worker: { format: 'es' },
   test: { environment: 'node', include: ['src/**/*.test.ts'] },
 });

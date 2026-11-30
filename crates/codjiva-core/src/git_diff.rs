@@ -314,10 +314,16 @@ fn bytes_of(ws: &Workspace, side: &Side) -> Result<Vec<u8>> {
 ///
 /// `old` must be a version in a commit. `new` may be a version in a commit
 /// or the file on disk.
+///
+/// With `ignore_whitespace`, git compares the two versions as if no line had
+/// any spaces or tabs (`git diff -w`). A line whose only changes are in its
+/// spaces, tabs or line ending then counts as unchanged. It has no effect
+/// when one version is missing, because every line is then added or removed.
 pub fn file_diff(
     ws: &Workspace,
     old: Option<&Side>,
     new: Option<&Side>,
+    ignore_whitespace: bool,
 ) -> Result<FileDiff> {
     if old.is_some_and(|side| side.commit.is_none()) {
         return Err(AppError::new(
@@ -372,21 +378,22 @@ pub fn file_diff(
         (None, _) => whole(&new_text, true),
         (Some(_), None) => whole(&old_text, false),
         (Some(old), Some(new)) => {
-            let output = git(
-                ws,
-                &[
-                    "--no-optional-locks",
-                    "diff",
-                    "--no-color",
-                    "--no-ext-diff",
-                    "--no-textconv",
-                    "--diff-algorithm=histogram",
-                    "-U0",
-                    &name_of(ws, old)?,
-                    &name_of(ws, new)?,
-                ],
-            )
-            .ok_or_else(|| {
+            let old_name = name_of(ws, old)?;
+            let new_name = name_of(ws, new)?;
+            let mut args = vec![
+                "--no-optional-locks",
+                "diff",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--diff-algorithm=histogram",
+                "-U0",
+            ];
+            if ignore_whitespace {
+                args.push("-w");
+            }
+            args.extend([old_name.as_str(), new_name.as_str()]);
+            let output = git(ws, &args).ok_or_else(|| {
                 AppError::new(
                     "diff_failed",
                     "Git could not compare the two versions.",
@@ -555,7 +562,8 @@ mod tests {
 
         // What is not committed, against the last commit.
         let diff =
-            file_diff(&ws, pending.old.as_ref(), Some(&pending.new)).unwrap();
+            file_diff(&ws, pending.old.as_ref(), Some(&pending.new), false)
+                .unwrap();
         assert_eq!(diff.old_text, second);
         assert_eq!(diff.new_text, third);
         assert_eq!(
@@ -570,8 +578,8 @@ mod tests {
 
         // A commit, against the version before it.
         let tuned = &history.changes[1];
-        let diff =
-            file_diff(&ws, tuned.old.as_ref(), Some(&tuned.new)).unwrap();
+        let diff = file_diff(&ws, tuned.old.as_ref(), Some(&tuned.new), false)
+            .unwrap();
         assert_eq!(diff.old_text, first);
         assert_eq!(diff.new_text, second);
         assert_eq!(
@@ -587,8 +595,8 @@ mod tests {
         // Two commits that are not next to each other, with the rename
         // between them: the first commit against the third.
         let created = &history.changes[3];
-        let diff =
-            file_diff(&ws, Some(&created.new), Some(&tuned.new)).unwrap();
+        let diff = file_diff(&ws, Some(&created.new), Some(&tuned.new), false)
+            .unwrap();
         assert_eq!(diff.old_text, first);
         assert_eq!(diff.new_text, second);
         assert_eq!(
@@ -603,15 +611,16 @@ mod tests {
 
         // The first commit against the file on disk.
         let diff =
-            file_diff(&ws, Some(&created.new), Some(&pending.new)).unwrap();
+            file_diff(&ws, Some(&created.new), Some(&pending.new), false)
+                .unwrap();
         assert_eq!(diff.old_text, first);
         assert_eq!(diff.new_text, third);
         assert_eq!(diff.hunks.len(), 2);
 
         // The commit that created the file: every line is added.
         let added = &history.changes[3];
-        let diff =
-            file_diff(&ws, added.old.as_ref(), Some(&added.new)).unwrap();
+        let diff = file_diff(&ws, added.old.as_ref(), Some(&added.new), false)
+            .unwrap();
         assert_eq!(diff.old_text, "");
         assert_eq!(
             diff.hunks,
@@ -643,7 +652,8 @@ mod tests {
         let history = file_history(&ws, "dot.bin").unwrap();
         let pending = &history.changes[0];
         let diff =
-            file_diff(&ws, pending.old.as_ref(), Some(&pending.new)).unwrap();
+            file_diff(&ws, pending.old.as_ref(), Some(&pending.new), false)
+                .unwrap();
         assert!(diff.binary);
         assert_eq!(diff.hunks, vec![]);
 
@@ -652,7 +662,37 @@ mod tests {
             commit: Some("--output=x".to_string()),
             path: "dot.bin".to_string(),
         };
-        assert!(file_diff(&ws, None, Some(&bad)).is_err());
+        assert!(file_diff(&ws, None, Some(&bad), false).is_err());
+    }
+
+    #[test]
+    fn changes_to_whitespace_alone_can_be_ignored() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(root.join("a.go"), "func A() {\n\treturn 1\n}\n").unwrap();
+        run(root, &["init", "-q"]);
+        run(root, &["add", "."]);
+        run(root, &["commit", "-q", "-m", "Add A"]);
+        fs::write(root.join("a.go"), "func A() {\r\n    return  1\n}\n")
+            .unwrap();
+        let ws = Workspace::open(root).unwrap();
+        let history = file_history(&ws, "a.go").unwrap();
+        let pending = &history.changes[0];
+        let (old, new) = (pending.old.as_ref(), Some(&pending.new));
+
+        let diff = file_diff(&ws, old, new, false).unwrap();
+        assert_eq!(
+            diff.hunks,
+            vec![Hunk {
+                old_start: 1,
+                old_lines: 2,
+                new_start: 1,
+                new_lines: 2
+            }]
+        );
+        let diff = file_diff(&ws, old, new, true).unwrap();
+        assert_eq!(diff.hunks, vec![]);
+        assert!(diff.new_text.contains("\r\n"));
     }
 
     #[test]

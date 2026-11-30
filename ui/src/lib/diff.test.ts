@@ -3,6 +3,7 @@ import {
   blocksOf,
   changeDetail,
   changeStarts,
+  changeTicks,
   changeTitle,
   compareDetail,
   compareTitle,
@@ -136,6 +137,30 @@ describe('changeStarts and countsOf', () => {
       opened: none,
     });
     expect(changeStarts(rows)).toEqual([2, 12]);
+  });
+
+  it('puts a tick where each change is, as tall as the change', () => {
+    const rows = rowsOf(blocksOf(HUNKS, 30, 29), {
+      split: false,
+      whole: true,
+      opened: none,
+    });
+    // 32 rows in 320 pixels: each row is 10 pixels of the view.
+    expect(changeTicks(rows, 320)).toEqual([
+      { at: 2, top: 20, height: 30, added: true, removed: true },
+      { at: 22, top: 220, height: 20, added: false, removed: true },
+    ]);
+  });
+
+  it('joins ticks that would overlap into one', () => {
+    const rows = rowsOf(blocksOf(HUNKS, 30, 29), {
+      split: false,
+      whole: true,
+      opened: none,
+    });
+    expect(changeTicks(rows, 4)).toEqual([
+      { at: 2, top: 0, height: 4, added: true, removed: true },
+    ]);
   });
 
   it('counts the added and the removed lines', () => {

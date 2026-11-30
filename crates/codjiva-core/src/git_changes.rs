@@ -575,7 +575,7 @@ mod tests {
         // A deleted file has no new version: every line counts as removed.
         let gone = &set.files[2];
         assert_eq!(gone.new, None);
-        let diff = file_diff(&ws, gone.old.as_ref(), None).unwrap();
+        let diff = file_diff(&ws, gone.old.as_ref(), None, false).unwrap();
         assert_eq!(diff.old_text, GONE);
         assert_eq!(diff.new_text, "");
         assert_eq!((diff.hunks[0].old_start, diff.hunks[0].old_lines), (1, 5));
@@ -584,7 +584,8 @@ mod tests {
         // A file outside the workspace folder is compared as well.
         let notes = &set.files[0];
         let diff =
-            file_diff(&ws, notes.old.as_ref(), notes.new.as_ref()).unwrap();
+            file_diff(&ws, notes.old.as_ref(), notes.new.as_ref(), false)
+                .unwrap();
         assert_eq!(diff.old_text, "one\n");
         assert_eq!(diff.new_text, "one\ntwo\n");
 
@@ -670,8 +671,8 @@ mod tests {
         assert_eq!(renamed.new.as_ref().unwrap().path, "newer.go");
 
         let kept = &set.files[3];
-        let diff =
-            file_diff(&ws, kept.old.as_ref(), kept.new.as_ref()).unwrap();
+        let diff = file_diff(&ws, kept.old.as_ref(), kept.new.as_ref(), false)
+            .unwrap();
         assert_eq!(diff.old_text, "package app\n\nvar A = 2\n");
         assert_eq!(diff.new_text, "package app\n\nvar A = 3\n");
     }

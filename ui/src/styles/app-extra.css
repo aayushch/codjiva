@@ -359,6 +359,47 @@ html.dragging-handle iframe {
   color: var(--ink);
   padding-right: 24px;
 }
+/* The marks for spaces, tabs and line endings in the source view and the
+   diff view (lib/whitespace.ts). Each mark is generated content of a span,
+   so it is never part of the text the user selects and copies. The span of
+   a space or a tab holds the real character and keeps its width. The mark
+   is laid over that width. The span of a line ending is empty, and its
+   mark follows the last character of the line. */
+.ws-space,
+.ws-tab {
+  position: relative;
+}
+.ws-space::before,
+.ws-tab::before,
+.ws-eol::before {
+  color: var(--shell-tick);
+  opacity: 0.7;
+  pointer-events: none;
+}
+.ws-space::before {
+  content: '·';
+  position: absolute;
+  inset: 0;
+  text-align: center;
+}
+.ws-tab::before {
+  content: '→';
+  position: absolute;
+  left: 0;
+}
+.ws-eol {
+  user-select: none;
+  -webkit-user-select: none;
+}
+.ws-eol.lf::before {
+  content: '↓';
+}
+.ws-eol.crlf::before {
+  content: '←↓';
+}
+.ws-eol.cr::before {
+  content: '←';
+}
 .source-note {
   padding: 24px;
   color: var(--muted);
@@ -545,12 +586,12 @@ html.dragging-handle iframe {
   color: var(--second);
 }
 /* The colours of code in the source view, one for each kind of code that
-   lib/highlight.ts tells apart. Numbers are amber and function names are cyan,
-   as in the app's palette. Keywords, types, strings, parameters and compiler
-   lines have a colour of their own that is used nowhere else, because code
-   needs more distinctions than the palette has. The first block is the dark
-   theme and the second the light theme, where each colour is darker so that
-   it reads on the light ground. */
+   lib/highlight-core.ts tells apart. Numbers are amber and function names are
+   cyan, as in the app's palette. Keywords, types, strings, parameters and
+   compiler lines have a colour of their own that is used nowhere else,
+   because code needs more distinctions than the palette has. The first block
+   is the dark theme and the second the light theme, where each colour is
+   darker so that it reads on the light ground. */
 :root {
   --code-comment: color-mix(in srgb, var(--second) 52%, var(--ground));
   --code-keyword: #b89cf0;
@@ -2081,6 +2122,21 @@ iframe {
   justify-content: space-between;
   gap: 12px;
 }
+/* A command that turns a setting on and off (`checked` in
+   ContextMenu.svelte) has room on the left of its label for a tick. The
+   room is there whether or not the tick is drawn, so the labels of such
+   commands line up. */
+.menu-item.checkable {
+  padding-left: 30px;
+}
+.menu-check {
+  position: absolute;
+  left: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
+  color: var(--main);
+}
 .menu-mark {
   flex: none;
   font-size: calc(11px * var(--ui-scale));
@@ -2835,6 +2891,29 @@ iframe {
 .source-tick.found:hover {
   width: 12px;
 }
+/* The tick of a line where the selected name is used (`useTicks` in
+   SourceView.svelte). These ticks have a lane of their own, left of the
+   lane of the bookmarks and the search: 36 pixels in from the right edge of
+   the view, which leaves 4 pixels between the two lanes even while a
+   bookmark tick is widened by the pointer. They have the colour of the
+   marks on the uses in the code (`::highlight(nav-use)`), and the tick of
+   the line the name was selected on has the colour of the selected name
+   (`::highlight(nav-selected)`). */
+.source-tick.use {
+  right: 36px;
+  width: 8px;
+  border-radius: 1px;
+  background: var(--second);
+  opacity: 0.6;
+}
+.source-tick.use.selected {
+  background: var(--main);
+  opacity: 0.9;
+}
+.source-tick.use:hover {
+  width: 8px;
+  opacity: 1;
+}
 /* The bookmark button of the toolbar, with the number of bookmarks of the
    file beside its icon. */
 .tabs .tab.preview-tab {
@@ -3124,6 +3203,21 @@ iframe {
 .tabs .tab.diff-tab.on {
   color: var(--main);
 }
+/* The ¶ button of the toolbar, which opens the menu that shows and hides
+   the marks for spaces, tabs and line endings. It has the accent colour
+   while either kind of mark is shown. */
+.tabs .tab.whitespace-tab {
+  display: grid;
+  place-items: center;
+  padding: 0 9px;
+}
+.tabs .tab.whitespace-tab .ico {
+  stroke: currentColor;
+  fill: none;
+}
+.tabs .tab.whitespace-tab.on {
+  color: var(--main);
+}
 .diff {
   flex: 1;
   min-height: 0;
@@ -3290,9 +3384,61 @@ button.diff-hash:hover {
   color: var(--second);
 }
 .diff-panes {
+  position: relative;
   flex: 1;
   min-height: 0;
   display: flex;
+}
+/* The strip of change ticks (DiffView.svelte). It covers the columns and
+   does not scroll with them. It lets clicks through to the code, and each
+   tick takes the clicks on it. */
+.diff-ticks {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  overflow: hidden;
+  pointer-events: none;
+}
+/* A tick is 16 pixels in from the right edge of the view, as the ticks of
+   the source view are (`.source-tick`), so that the scroll bar macOS draws
+   over the code does not cover it. DiffView.svelte sets its top and height.
+   The part of a tick that takes the pointer is 3 pixels taller above and
+   below than the tick that is drawn, so that a short tick is easy to point
+   at. */
+.diff-tick {
+  position: absolute;
+  right: 16px;
+  width: 8px;
+  padding: 0;
+  border: 0;
+  border-radius: 1px 0 0 1px;
+  opacity: 0.8;
+  cursor: pointer;
+  pointer-events: auto;
+}
+.diff-tick::before {
+  content: '';
+  position: absolute;
+  inset: -3px 0;
+}
+.diff-tick:hover {
+  width: 12px;
+  opacity: 1;
+}
+.diff-tick.added {
+  background: var(--git-added);
+}
+.diff-tick.removed {
+  background: var(--git-deleted);
+}
+/* A tick for changes that both add and remove lines is red on its left
+   half and green on its right half. */
+.diff-tick.added.removed {
+  background: linear-gradient(
+    to right,
+    var(--git-deleted) 50%,
+    var(--git-added) 50%
+  );
 }
 /* The columns are a little paler while the versions of another change are
    being read, so that the change of the old rows is not taken for the new
@@ -3312,18 +3458,20 @@ button.diff-hash:hover {
 .diff-panes.split .diff-pane + .diff-pane {
   border-left: 1px solid var(--shell-border);
 }
+/* DiffView.svelte sets the height of `.diff-sizer` to the height of all rows
+   and its width to the width of the longest row. It is never narrower than
+   the column, so the colour of a changed row reaches the right edge. */
 .diff-sizer {
   position: relative;
-  min-width: max-content;
+  min-width: 100%;
 }
 /* The rows in view. They are placed at their distance from the top of the
-   list of rows, and take no room of their own: the height of `.diff-sizer`
+   list of rows, and take no room of their own: the size of `.diff-sizer`
    alone decides how far the column scrolls. */
 .diff-rows {
   position: absolute;
   left: 0;
-  min-width: 100%;
-  width: max-content;
+  width: 100%;
 }
 .diff-line {
   display: block;

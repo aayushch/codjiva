@@ -38,16 +38,24 @@ pub async fn git_file_history(
 /// differ. Without `old`, every line of `new` counts as added. Without
 /// `new`, every line of `old` counts as removed. The interface passes the
 /// two versions of one entry of `git_file_history`, or of one file of
-/// `git_commit_changes` or `git_uncommitted_changes`.
+/// `git_commit_changes` or `git_uncommitted_changes`. With
+/// `ignore_whitespace`, lines that differ only in spaces, tabs or line
+/// endings count as unchanged.
 #[tauri::command]
 pub async fn git_file_diff(
     old: Option<Side>,
     new: Option<Side>,
+    ignore_whitespace: Option<bool>,
     app: AppHandle,
 ) -> Result<FileDiff> {
     tauri::async_runtime::spawn_blocking(move || {
         let workspace = app.state::<AppState>().workspace()?;
-        git_diff::file_diff(&workspace, old.as_ref(), new.as_ref())
+        git_diff::file_diff(
+            &workspace,
+            old.as_ref(),
+            new.as_ref(),
+            ignore_whitespace.unwrap_or(false),
+        )
     })
     .await
     .map_err(stopped)?

@@ -99,7 +99,8 @@ export const tauriApi: Api = {
   gitBlame: (relPath, line) => invoke('git_blame', { relPath, line }),
   gitStatus: () => invoke('git_status'),
   gitFileHistory: (relPath) => invoke('git_file_history', { relPath }),
-  gitFileDiff: (old, next) => invoke('git_file_diff', { old, new: next }),
+  gitFileDiff: (old, next, ignoreWhitespace) =>
+    invoke('git_file_diff', { old, new: next, ignoreWhitespace }),
   gitCommitChanges: (commit) => invoke('git_commit_changes', { commit }),
   gitUncommittedChanges: () => invoke('git_uncommitted_changes'),
   gitLog: (skip, limit) => invoke('git_log', { skip, limit }),

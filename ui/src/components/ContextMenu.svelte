@@ -1,5 +1,6 @@
 <script lang="ts">
   import { app, type MenuItem } from '$lib/state/app.svelte';
+  import Icon from './Icon.svelte';
 
   // The app's menu: a short list of commands. It is used as the context menu,
   // at the point where the user right-clicked, and as the menu of a button,
@@ -20,6 +21,10 @@
   //
   // A command can have a short word, `mark`, which is drawn at the right end
   // of its label.
+  //
+  // A command that turns a setting on and off has `checked`. While the
+  // setting is on, a tick is drawn in front of the label. While it is off,
+  // the room for the tick stays empty, so the labels stay lined up.
   //
   // A command can also have a sentence of explanation, `detail`. The menu
   // lists labels only, and no sentence is on screen when the menu opens. The
@@ -127,14 +132,18 @@
       {:else}
         <button
           class="menu-item"
-          role="menuitem"
+          class:checkable={item.checked != null}
+          role={item.checked == null ? 'menuitem' : 'menuitemcheckbox'}
+          aria-checked={item.checked}
           data-at={at}
           aria-describedby={item.detail ? `menu-detail-${at}` : undefined}
           disabled={item.disabled}
           onclick={() => choose(item)}
           onpointerenter={() => (explained = at)}
           onpointerleave={() => (explained = null)}
-          ><span class="menu-label"
+          >{#if item.checked}<span class="menu-check"
+              ><Icon name="check" size={12} /></span
+            >{/if}<span class="menu-label"
             >{item.label}{#if item.mark}<span class="menu-mark"
                 >{item.mark}</span
               >{/if}</span

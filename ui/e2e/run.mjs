@@ -2250,13 +2250,23 @@ const tabWidths = () =>
     .evaluateAll((tabs) =>
       tabs.map((tab) => tab.getBoundingClientRect().width),
     );
-const tabsAtRest = () =>
-  page.waitForFunction(() =>
+// Waits until the tabs have stopped moving. Svelte starts the animation of a
+// tab a frame or two after the list of tabs changed, so two frames pass
+// before the animations are looked at.
+const tabsAtRest = async () => {
+  await page.evaluate(
+    () =>
+      new Promise((done) =>
+        requestAnimationFrame(() => requestAnimationFrame(done)),
+      ),
+  );
+  await page.waitForFunction(() =>
     document
       .querySelector('.file-tabs')
       .getAnimations({ subtree: true })
       .every((animation) => animation.playState !== 'running'),
   );
+};
 const wideRow = await page
   .locator('.file-tabs')
   .evaluate((tabRow) => tabRow.clientWidth);
@@ -2498,6 +2508,8 @@ await steps
   .click();
 await steps.locator('#cj-last').click();
 await page.locator('.inspector h3', { hasText: 'Blocked' }).waitFor();
+// The code of the state is shown once it has been coloured in a Web Worker.
+await page.locator('.inspector .excerpt-line').first().waitFor();
 check(
   (await page.locator('.inspector .edge-case').count()) === 2 &&
     (await page.locator('.inspector .excerpt-line').count()) > 0,
@@ -2703,6 +2715,9 @@ await page
   .first()
   .click();
 await page.locator('.tab.source-tab.on').waitFor();
+// The lines are on the page once the text has been coloured, which is done
+// in a Web Worker and takes a moment.
+await page.locator('.source-line').first().waitFor();
 // The in-memory backend's copy of the file is shorter than the real file the
 // view was made of, so the line itself cannot be looked for here.
 check(
@@ -3661,13 +3676,31 @@ check(
 );
 await shot('11-source-name-selected');
 
+// Each line with a use of the selected name has a tick at the right edge,
+// and the tick of the line the name was selected on stands out. A click on
+// a tick scrolls to its line and keeps the name selected.
+const useTicks = page.locator('.source-tick.use');
+check(
+  (await useTicks.count()) === 4 &&
+    (await page.locator('.source-tick.use.selected').count()) === 1,
+  'each line with a use of the selected name has a tick, and the selected one stands out',
+  String(await useTicks.count()),
+);
+await useTicks.last().click();
+check(
+  (await page.locator('.symbol-panel').count()) === 1 &&
+    (await useTicks.count()) === 4,
+  'a click on a tick of a use keeps the name selected',
+);
+
 // A word in a comment is not a name.
 const inComment = await pointOf(94, 'Total', 1);
 await page.mouse.click(inComment.x, inComment.y);
 await page.locator('.symbol-panel').waitFor({ state: 'detached' });
 check(
-  (await page.locator('.symbol-panel').count()) === 0,
-  'a click on a word in a comment selects nothing',
+  (await page.locator('.symbol-panel').count()) === 0 &&
+    (await page.locator('.source-tick.use').count()) === 0,
+  'a click on a word in a comment selects nothing, and the ticks of the uses go away',
 );
 
 // A right-click on a name offers the commands, without "Go to declaration"
@@ -6675,6 +6708,9 @@ const words = async (locator) =>
 // panel on the right, whose upper section lists the references of a name.
 {
   await page.locator('.tab.source-tab').click();
+  // The lines are on the page once the text has been coloured in a Web
+  // Worker. Until then the view cannot be scrolled to a line.
+  await page.locator('.source-line').first().waitFor();
   const panel = page.locator('.inspector.source-panel');
   await panel.waitFor();
   check(
@@ -7019,6 +7055,76 @@ const words = async (locator) =>
   await page.mouse.down();
   await page.mouse.move(wideEdge.x + 480, wideEdge.y + 200, { steps: 5 });
   await page.mouse.up();
+}
+
+// ---- a streaming answer and the scroll position of the discussion
+// While an answer streams in, the discussion keeps its newest text in view
+// only while it is scrolled to its end. A user who scrolls up to read is
+// left where they are, also when the answer is complete. A new question
+// brings the end into view again.
+{
+  await page.locator('.tab.source-tab').click();
+  await page.locator('.source-line').first().waitFor();
+  await page
+    .getByRole('button', { name: 'Discuss this file', exact: true })
+    .click();
+  const ask = page.locator('.source-panel .ask');
+  const log = ask.locator('.ask-log');
+  const question = ask.getByLabel('Question');
+  const askButton = ask.getByRole('button', { name: 'Ask', exact: true });
+  // How far the log is from its end, in pixels.
+  const fromEnd = () =>
+    log.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight);
+  const scrolled = () => log.evaluate((el) => el.scrollTop);
+  // Waits until the streamed text is taller than the log by `extra` pixels.
+  const tallerBy = (extra) =>
+    log.evaluate(
+      (el, extra) =>
+        new Promise((done) => {
+          const look = () =>
+            el.scrollHeight > el.clientHeight + extra
+              ? done()
+              : requestAnimationFrame(look);
+          look();
+        }),
+      extra,
+    );
+
+  await page.evaluate(() => (window.__mockAskStream = 40));
+  await question.fill('Walk me through this file.');
+  await askButton.click();
+  await ask.locator('.ask-a.waiting').waitFor();
+  await tallerBy(200);
+  check(
+    (await fromEnd()) <= 24,
+    'while an answer streams in, the discussion follows its newest text',
+    String(await fromEnd()),
+  );
+  await log.evaluate((el) => (el.scrollTop = 0));
+  await page.waitForTimeout(400);
+  check(
+    (await scrolled()) === 0,
+    'after the user scrolls up, newly streamed text does not move the discussion',
+    String(await scrolled()),
+  );
+  await ask.locator('.ask-a.waiting').waitFor({ state: 'detached' });
+  check(
+    (await scrolled()) === 0,
+    'the complete answer does not move the discussion either',
+    String(await scrolled()),
+  );
+
+  await question.fill('And the next part?');
+  await askButton.click();
+  await ask.locator('.ask-a.waiting').waitFor();
+  await page.waitForTimeout(400);
+  check(
+    (await fromEnd()) <= 24,
+    'a new question brings the end of the discussion into view again',
+    String(await fromEnd()),
+  );
+  await ask.locator('.ask-a.waiting').waitFor({ state: 'detached' });
+  await page.evaluate(() => (window.__mockAskStream = 0));
 }
 
 // ---- the app starts with the folder that was open when it last stopped

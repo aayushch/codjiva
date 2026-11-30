@@ -66,7 +66,7 @@ export default ts.config(
   {
     // SourceView, CodeExcerpt and DiffView put the lines of a file on the
     // page as HTML. Each line has been escaped and coloured by
-    // lib/highlight.ts first, so it holds no markup of the file's own.
+    // lib/highlight-core.ts first, so it holds no markup of the file's own.
     files: [
       'ui/src/components/SourceView.svelte',
       'ui/src/components/CodeExcerpt.svelte',

@@ -145,11 +145,43 @@
       minute: '2-digit',
     });
 
-  // Keeps the newest message in view: when a question is asked, while the
-  // agent works, and when the answer arrives.
+  // Keeping the newest text in view. `following` is true while the log is
+  // scrolled to its end, give or take `AT_END` pixels. While it is true, the
+  // log scrolls to its end whenever text is added: while the agent works,
+  // while the answer streams in, and when the answer is complete. When the
+  // user scrolls up to read, `following` becomes false and new text no longer
+  // moves the log. Scrolling back to the end makes it true again.
+  //
+  // `following` is set to true again, and the log scrolls to its end, when
+  // the user asks a question (a new `pending`) and when another discussion
+  // is shown (another `key`, or another thread in place of one that was
+  // shown). The first question of a new discussion creates its thread when
+  // the answer is complete. That thread had no id before, so it is not
+  // counted as another discussion, and the log stays where the user left
+  // it.
+  const AT_END = 24;
+  let following = true;
+  let lastKey: string | null = null;
+  let lastThread: string | null = null;
+  let lastPending: unknown = null;
+
+  function onLogScroll() {
+    if (!log) return;
+    following = log.scrollHeight - log.scrollTop - log.clientHeight <= AT_END;
+  }
+
   $effect(() => {
-    void [thread?.messages.length, pending?.said, pending?.activity, key];
-    if (log) log.scrollTop = log.scrollHeight;
+    void [thread?.messages.length, pending?.said, pending?.activity];
+    const threadId = thread?.id ?? null;
+    const started =
+      key !== lastKey ||
+      (lastThread != null && threadId !== lastThread) ||
+      (pending != null && pending !== lastPending);
+    lastKey = key;
+    lastThread = threadId;
+    lastPending = pending;
+    if (started) following = true;
+    if (following && log) log.scrollTop = log.scrollHeight;
   });
 
   $effect(() => {
@@ -236,7 +268,7 @@
     </div>
   {/if}
 
-  <div class="ask-log" bind:this={log}>
+  <div class="ask-log" bind:this={log} onscroll={onLogScroll}>
     {#if !thread && !pending}
       <p class="muted">
         {#if artifact}

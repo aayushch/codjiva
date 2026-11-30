@@ -5,6 +5,7 @@
     blocksOf,
     changeDetail,
     changeStarts,
+    changeTicks,
     changeTitle,
     compareDetail,
     countsOf,
@@ -18,6 +19,7 @@
   import { agoOf } from '$lib/blame';
   import { changeNote, shortHash, type ChangeTab } from '$lib/changes';
   import { highlightLines, linesOf } from '$lib/highlight';
+  import { endingsOf, markLine } from '$lib/whitespace';
   import { app, CODE_FONT_DEFAULT, codeFontSize } from '$lib/state/app.svelte';
   import { diffs } from '$lib/state/diffs.svelte';
   import Icon from './Icon.svelte';
@@ -76,8 +78,17 @@
   //     lines shows those lines;
   //   - a switch between one column, with the removed lines above the
   //     added lines, and two columns, with the old version on the left and
-  //     the new version on the right.
-  // Both switches are kept in the settings with the layout of the panels.
+  //     the new version on the right;
+  //   - a button that turns "Ignore whitespace" on and off. While it is on,
+  //     git compares the two versions with `-w`, so a line whose only
+  //     changes are in its spaces, tabs or line ending counts as unchanged.
+  // The switches and the button are kept in the settings with the layout of
+  // the panels.
+  //
+  // Whitespace marks. While `app.showWhitespace` is on, each space and tab
+  // in the code has a mark. While `app.showLineEndings` is on, each line has
+  // a mark for its ending. The toolbar's whitespace menu turns them on and
+  // off. See $lib/whitespace for how the marks are drawn.
   //
   // In one column, each row has the number of the line in the old version
   // and its number in the new version. A click on a number of the new
@@ -90,6 +101,15 @@
   // opens the question box of the panel on the right, and the lines are
   // sent with the question.
   //
+  // Ticks. A strip at the right edge of the view has a tick for each place
+  // where lines changed. The whole list of rows is fitted into the height of
+  // the view, so a tick is as far down the strip as its change is down the
+  // list. A change that only adds lines has a green tick. A change that only
+  // removes lines has a red tick. A change that does both has a tick that is
+  // half red and half green. A click on a tick goes to its change, as the
+  // buttons for the next and the previous change do. In two columns the
+  // strip is at the right edge of the right column.
+  //
   // Rows are `lineHeight` pixels tall, and only the rows in view, plus
   // `OVERSCAN` above and below, are in the page. In two columns each column
   // scrolls sideways by itself, and the two scroll up and down together.
@@ -101,7 +121,7 @@
     entry = null,
   }: { relPath: string; refresh?: number; entry?: ChangeTab | null } = $props();
 
-  const OVERSCAN = 20;
+  const OVERSCAN = 60;
 
   const fontSize = $derived(codeFontSize(app.settings?.codeFontSize));
   const lineHeight = $derived(Math.round((fontSize * 20) / CODE_FONT_DEFAULT));
@@ -156,9 +176,12 @@
       return;
     }
     const [old, next] = JSON.parse(wanted);
+    // Turning "Ignore whitespace" on or off reads the same two versions
+    // again, so the view stays where it is.
+    const ignore = app.diffIgnoreWhitespace;
     let cancelled = false;
     api
-      .gitFileDiff(old, next)
+      .gitFileDiff(old, next, ignore)
       .then((found) => {
         if (cancelled) return;
         const other = diffOf !== wanted;
@@ -215,6 +238,15 @@
     };
   });
 
+  // How each line of the two versions ends, while the line-ending marks
+  // are on. Empty while they are off.
+  const oldEnds = $derived(
+    diff && app.showLineEndings ? endingsOf(diff.oldText) : [],
+  );
+  const newEnds = $derived(
+    diff && app.showLineEndings ? endingsOf(diff.newText) : [],
+  );
+
   // How many lines a text has. An empty text has none.
   const countOf = (text: string) => (text === '' ? 0 : linesOf(text).length);
   const blocks = $derived(
@@ -242,10 +274,56 @@
   // The columns on screen: one that shows both versions, or one for each.
   type Column = 'both' | 'old' | 'new';
   const columns = $derived<Column[]>(app.diffSplit ? ['old', 'new'] : ['both']);
+
+  // How many character cells the longest line of `text` takes. A tab moves
+  // the line on to the next multiple of 8 cells, as the page draws it with
+  // the default `tab-size`. Each other character counts as one cell.
+  function widestOf(text: string): number {
+    let widest = 0;
+    for (const line of linesOf(text)) {
+      let cells = line.length;
+      if (line.includes('\t')) {
+        cells = 0;
+        for (let at = 0; at < line.length; at++)
+          cells =
+            line[at] === '\t' ? (Math.floor(cells / 8) + 1) * 8 : cells + 1;
+      }
+      widest = Math.max(widest, cells);
+    }
+    return widest;
+  }
+  const widest = $derived(
+    diff
+      ? { old: widestOf(diff.oldText), new: widestOf(diff.newText) }
+      : { old: 0, new: 0 },
+  );
+  // The width of the rows of `column`, worked out from the text instead of
+  // measured by the browser. If the browser measured the rows in the page,
+  // the width could change on every scroll as other rows come into the page.
+  // A row has one column of line numbers per version it shows, each
+  // `gutter + 2` characters wide, then the sign, 2 characters wide, then the
+  // code, then the mark for the line ending when those marks are on (at most
+  // 2 characters), then the 24 pixels of room that `.source-text` has after
+  // the code.
+  // A character that is wider than the others, such as an emoji or a Chinese
+  // character, is counted as one, so a line full of them can be wider than
+  // its row.
+  function widthOf(column: Column): string {
+    const code =
+      column === 'old'
+        ? widest.old
+        : column === 'new'
+          ? widest.new
+          : Math.max(widest.old, widest.new);
+    const numbers = column === 'both' ? 2 : 1;
+    const ending = app.showLineEndings ? 2 : 0;
+    return `calc(${numbers * (gutter + 2) + 2 + code + ending}ch + 24px)`;
+  }
   // The scrolling element of each column, in the order of `columns`.
   let panes = $state<(HTMLDivElement | undefined)[]>([]);
   let scrollTop = $state(0);
   let height = $state(600);
+  const ticks = $derived(changeTicks(rows, height));
   const first = $derived(
     Math.max(0, Math.floor(scrollTop / lineHeight) - OVERSCAN),
   );
@@ -336,6 +414,23 @@
       ? `flash-${flash.turn}`
       : '';
 
+  // Scrolls to the change whose first row is at position `at` in `rows`, and
+  // highlights its rows for a moment.
+  function goToRow(at: number) {
+    scrollTo(topFor(at));
+    flashChange(at);
+  }
+
+  // The words a screen reader says for a tick: the first line of the change
+  // the tick goes to.
+  function tickLabel(at: number) {
+    const row = rows[at];
+    if (row?.kind !== 'line') return 'Go to the change';
+    return row.next != null
+      ? `Go to the change at line ${row.next}`
+      : `Go to the change at removed line ${row.old}`;
+  }
+
   // Scrolls to the next place where lines changed, or with `forward` false
   // to the previous one, counted from where the view is now. The rows of
   // that change are highlighted for a moment, so that the user can tell it
@@ -348,8 +443,7 @@
       ? starts.find((start) => topFor(start) > from + 1)
       : starts.filter((start) => topFor(start) < from - 1).pop();
     if (at == null) return;
-    scrollTo(topFor(at));
-    flashChange(at);
+    goToRow(at);
   }
 
   function onKey(event: KeyboardEvent) {
@@ -361,6 +455,10 @@
 
   function setLayout(split: boolean) {
     app.diffSplit = split;
+    void app.saveLayout();
+  }
+  function setIgnoreWhitespace(ignore: boolean) {
+    app.diffIgnoreWhitespace = ignore;
     void app.saveLayout();
   }
   function setWhole(whole: boolean) {
@@ -377,13 +475,19 @@
     if (column === 'new') return row.next != null ? 'added' : 'blank';
     return row.next != null ? 'added' : 'removed';
   }
-  // The HTML of the code a row has in a column, or an empty text.
+  // The HTML of the code a row has in a column, with the whitespace marks
+  // that are turned on. A row with no code in the column, and a row whose
+  // line is empty, has a single space, so that it keeps its height and is
+  // part of copied text.
   function htmlOf(row: DiffRow & { kind: 'line' }, column: Column) {
     const fromNew = column === 'new' || (column === 'both' && row.next != null);
-    const html = fromNew
-      ? row.next != null && newHtml[row.next - 1]
-      : row.old != null && oldHtml[row.old - 1];
-    return html || ' ';
+    const line = fromNew ? row.next : row.old;
+    if (line == null) return ' ';
+    const html = (fromNew ? newHtml : oldHtml)[line - 1] ?? '';
+    const ending = app.showLineEndings
+      ? ((fromNew ? newEnds : oldEnds)[line - 1] ?? null)
+      : null;
+    return markLine(html, app.showWhitespace, ending);
   }
   const now = () => Math.floor(Date.now() / 1000);
 
@@ -624,6 +728,17 @@
           onclick={() => goToChange(true)}><Icon name="down" /></button
         >
       {/if}
+      <div class="diff-switch" role="group" aria-label="Whitespace">
+        <button
+          class="tip-end"
+          class:on={app.diffIgnoreWhitespace}
+          aria-pressed={app.diffIgnoreWhitespace}
+          aria-label="Ignore whitespace"
+          data-tip="Ignore whitespace"
+          onclick={() => setIgnoreWhitespace(!app.diffIgnoreWhitespace)}
+          ><Icon name="ignore-space" /></button
+        >
+      </div>
       <div class="diff-switch" role="group" aria-label="Lines shown">
         <button
           class="tip-end"
@@ -669,6 +784,11 @@
       </div>
     {:else if diff.tooLarge}
       <div class="source-note">This file is too large to compare.</div>
+    {:else if app.diffIgnoreWhitespace && !diff.hunks.length && diff.oldText !== diff.newText}
+      <div class="source-note">
+        These two versions differ only in whitespace. Turn off “Ignore
+        whitespace” to see those changes.
+      </div>
     {:else if (base || entry) && !diff.hunks.length && !reading}
       <div class="source-note">
         These two versions of the file have the same text.
@@ -691,7 +811,11 @@
             bind:this={panes[at]}
             onscroll={onScroll}
           >
-            <div class="diff-sizer" style:height="{rows.length * lineHeight}px">
+            <div
+              class="diff-sizer"
+              style:height="{rows.length * lineHeight}px"
+              style:width={widthOf(column)}
+            >
               <div class="diff-rows" style:top="{first * lineHeight}px">
                 {#each rows.slice(first, last) as row, i (first + i)}
                   {#if row.kind === 'fold'}
@@ -740,6 +864,25 @@
             </div>
           </div>
         {/each}
+        {#if ticks.length}
+          <!-- The strip lies over the right edge of the columns and does not
+               scroll with them. A press on a tick does not start a text
+               selection in the code. -->
+          <div class="diff-ticks">
+            {#each ticks as tick (tick.at)}
+              <button
+                class="diff-tick"
+                class:added={tick.added}
+                class:removed={tick.removed}
+                style:top="{tick.top}px"
+                style:height="{tick.height}px"
+                aria-label={tickLabel(tick.at)}
+                onmousedown={(event) => event.stopPropagation()}
+                onclick={() => goToRow(tick.at)}
+              ></button>
+            {/each}
+          </div>
+        {/if}
       </div>
     {/if}
   {/if}

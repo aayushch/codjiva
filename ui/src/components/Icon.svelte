@@ -38,7 +38,9 @@
     | 'eye'
     | 'diff'
     | 'one-column'
-    | 'two-columns';
+    | 'two-columns'
+    | 'pilcrow'
+    | 'ignore-space';
 
   let { name, size = 14 }: { name: Name; size?: number } = $props();
 
@@ -104,6 +106,11 @@
     // divides into two columns.
     'one-column': 'M2.5 2.5h11v11h-11z M5.5 6.5h5 M5.5 9.5h5',
     'two-columns': 'M2.5 2.5h11v11h-11z M8 2.5v11',
+    // The paragraph sign ¶: show the marks for spaces, tabs and line endings.
+    pilcrow: 'M7.5 13.5v-11 M11 13.5v-11 M13 2.5H6.5a3 3 0 0 0 0 6h1',
+    // The sign for a space (an open box) with a line through it: ignore
+    // changes to spaces.
+    'ignore-space': 'M2.5 8v3.5h11V8 M4.5 2.5l7 7',
   };
 </script>
 

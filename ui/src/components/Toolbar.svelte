@@ -95,6 +95,29 @@
     ];
   };
 
+  // The menu of the ¶ button, which is shown while the text of a file or
+  // its changes are on screen. Its two commands turn the marks for spaces
+  // and tabs and the marks for line endings on and off, in the source view
+  // and in the diff view alike. Both settings are kept with the layout.
+  const whitespaceMenu = (): MenuItem[] => [
+    {
+      label: 'Show spaces and tabs',
+      checked: app.showWhitespace,
+      action: () => {
+        app.showWhitespace = !app.showWhitespace;
+        void app.saveLayout();
+      },
+    },
+    {
+      label: 'Show line endings (LF, CRLF)',
+      checked: app.showLineEndings,
+      action: () => {
+        app.showLineEndings = !app.showLineEndings;
+        void app.saveLayout();
+      },
+    },
+  ];
+
   // The kind of the artifact on screen, when the editor area shows an
   // artifact of the selected file. It is null while the source is showing,
   // and while the card that offers to make an artifact is showing.
@@ -219,6 +242,21 @@
 <!-- The controls of the artifact on screen: its badges, the version picker and
      the actions on the version. `staleWhy` is the text that explains the
      "stale" badge. -->
+<!-- The ¶ button, which opens `whitespaceMenu`. It is on while either kind
+     of mark is shown. -->
+{#snippet whitespaceButton()}
+  <button
+    class="tab whitespace-tab tip-end"
+    class:on={app.showWhitespace || app.showLineEndings}
+    data-tip="Spaces, tabs and line endings"
+    aria-label="Spaces, tabs and line endings"
+    aria-haspopup="menu"
+    onclick={(event) =>
+      app.openMenuBelow(event.currentTarget, whitespaceMenu())}
+    ><Icon name="pilcrow" size={16} /></button
+  >
+{/snippet}
+
 {#snippet controls(staleWhy: string)}
   {#if artifact && app.shownVersion != null}
     {@const version = app.shownVersion}
@@ -350,6 +388,7 @@
         onclick={() => app.discussChange()}
         ><Icon name="chat" size={16} /></button
       >
+      {@render whitespaceButton()}
       {#if shown.file.file}
         {@const file = shown.file.file}
         <button
@@ -472,6 +511,7 @@
                 class="count">{bookmarks.length}</span
               >{/if}</button
           >
+          {@render whitespaceButton()}
         {/if}
         <button
           class="tab source-tab tip-end"

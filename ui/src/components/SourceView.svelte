@@ -6,6 +6,7 @@
   import { FILE_KINDS } from '$lib/artifacts';
   import { asMade, sameScope, scopeTitle, type FileScope } from '$lib/discuss';
   import { highlightLines, linesOf } from '$lib/highlight';
+  import { endingsOf, markLine, type LineEnding } from '$lib/whitespace';
   import { hasPrototypes, wordAt } from '$lib/nav';
   import {
     app,
@@ -41,6 +42,12 @@
   // The app's state (`app` in app.svelte.ts) asks the core what a name is;
   // this component only finds which name is under the pointer and draws the
   // marks.
+  //
+  // Whitespace marks. While `app.showWhitespace` is on, each space and tab
+  // in the code has a mark. While `app.showLineEndings` is on, each line has
+  // a mark for its ending: LF, CRLF or CR. The toolbar's whitespace menu
+  // turns them on and off. See $lib/whitespace for how the marks are drawn
+  // and why they are never part of copied text.
   //
   // Finding text. Command with F (Control with F outside macOS) opens a small
   // bar in the top right corner of the view. Every place the typed text
@@ -104,7 +111,7 @@
   // `--source-line-height`.
   const fontSize = $derived(codeFontSize(app.settings?.codeFontSize));
   const lineHeight = $derived(Math.round((fontSize * 20) / CODE_FONT_DEFAULT));
-  const OVERSCAN = 30;
+  const OVERSCAN = 60;
 
   let {
     relPath,
@@ -128,6 +135,8 @@
   // The lines of the file as HTML, and the same lines as plain text.
   let lines = $state<string[]>([]);
   let text: string[] = [];
+  // How each line of the file ends, in the order of `lines`.
+  let endings = $state.raw<LineEnding[]>([]);
   let truncated = $state(false);
   let problem = $state<string | null>(null);
   let loading = $state(true);
@@ -191,6 +200,7 @@
         const html = await highlightLines(content.text, content.highlighter);
         if (cancelled) return;
         text = linesOf(content.text);
+        endings = endingsOf(content.text);
         lines = html;
         truncated = content.truncated;
         // The file may have changed since its bookmarks were made.
@@ -204,6 +214,7 @@
       .catch((error) => {
         if (cancelled) return;
         text = [];
+        endings = [];
         lines = [];
         problem = error?.message ?? String(error);
         shownPath = null;
@@ -289,10 +300,10 @@
   }
 
   // The kinds of coloured code that are never a name to follow. The kind
-  // `tk-number` is not among them, because lib/highlight.ts also gives it to
-  // named constants and to the members of an enum, which are names. A number
-  // is not taken for a name either way: `wordAt` returns no word for text
-  // that starts with a digit.
+  // `tk-number` is not among them, because lib/highlight-core.ts also gives
+  // it to named constants and to the members of an enum, which are names. A
+  // number is not taken for a name either way: `wordAt` returns no word for
+  // text that starts with a digit.
   const NOT_A_NAME = '.tk-comment, .tk-string, .tk-operator';
 
   // The name under the point (x, y) of the window, as its line and columns,
@@ -661,6 +672,45 @@
     });
     return ticks;
   });
+
+  // The ticks for the uses of the selected name in this file (`uses`, which
+  // includes the selected name itself), one per line. They are drawn in a
+  // lane of their own, to the left of the ticks of the search and of the
+  // bookmarks, so no tick covers another. Lines whose ticks would be at the
+  // same height share one tick, which goes to the first of them. `selected`
+  // is true for the tick of the line the name was selected on, which is
+  // drawn in the colour of the selected name. The ticks disappear when no
+  // name is selected (`app.symbol` is null): after a click elsewhere in the
+  // code and after Escape.
+  const useTicks = $derived.by(() => {
+    const ticks: { line: number; top: number; selected: boolean }[] = [];
+    const useLines = [...new Set(uses.map((use) => use.line))].sort(
+      (a, b) => a - b,
+    );
+    for (const number of useLines) {
+      const top = tickTop(number);
+      const isSelected = selected?.line === number;
+      const last = ticks[ticks.length - 1];
+      if (last?.top === top) {
+        last.selected ||= isSelected;
+        continue;
+      }
+      ticks.push({ line: number, top, selected: isSelected });
+    }
+    return ticks;
+  });
+
+  // Scrolls so that line `number` is in view. A line outside the view is put
+  // a third of the way down it. The selected name stays selected.
+  function showLine(number: number) {
+    if (!viewport) return;
+    const top = (number - 1) * lineHeight;
+    if (
+      top < viewport.scrollTop + 2 * lineHeight ||
+      top > viewport.scrollTop + viewport.clientHeight - 2 * lineHeight
+    )
+      viewport.scrollTop = Math.max(0, top - viewport.clientHeight / 3);
+  }
 
   // Goes to the place at position `index` of `matches`.
   function goToMatch(index: number) {
@@ -1117,12 +1167,31 @@
   {:else if loading}
     <div class="source-note">Reading…</div>
   {:else}
-    {#if bookmarks.length || findTicks.length}
+    {#if bookmarks.length || findTicks.length || useTicks.length}
       <!-- The ticks stay at the right edge of the view while the code
            scrolls under them. A press on a tick is not a press in the code.
            The ticks of the search are drawn first, so that the tick of a
-           bookmark at the same height is on top. -->
+           bookmark at the same height is on top. The ticks of the uses of
+           the selected name are in their own lane and cover neither. -->
       <div class="source-ticks">
+        {#each useTicks as tick (tick.line)}
+          <button
+            class="source-tick use"
+            class:selected={tick.selected}
+            style:top="{tick.top}px"
+            aria-label="Go to the use on line {tick.line}"
+            onmousedown={(event) => {
+              // A press here is not a press in the code, so the selected
+              // name stays selected.
+              event.stopPropagation();
+              event.preventDefault();
+            }}
+            onclick={(event) => {
+              event.stopPropagation();
+              showLine(tick.line);
+            }}
+          ></button>
+        {/each}
         {#each findTicks as tick (tick.index)}
           <button
             class="source-tick found"
@@ -1197,7 +1266,12 @@
                 ></span>{/if}</span
             ><span class="source-num" style:width="{gutter + 2}ch"
               >{number}</span
-            ><span class="source-text">{@html html || ' '}</span
+            ><span class="source-text"
+              >{@html markLine(
+                html,
+                app.showWhitespace,
+                app.showLineEndings ? (endings[number - 1] ?? null) : null,
+              )}</span
             >{#if blame?.line === number && blame.found}
               {@const found = blame.found}
               <!-- The text is not part of the code: a press on it selects

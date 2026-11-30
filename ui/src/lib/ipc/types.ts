@@ -276,6 +276,14 @@ export type Layout = {
   // except a few around each change.
   diffSplit: boolean;
   diffWholeFile: boolean;
+  // With `diffIgnoreWhitespace`, the diff view counts a line whose only
+  // changes are in its spaces, tabs or line ending as unchanged.
+  diffIgnoreWhitespace: boolean;
+  // With `showWhitespace`, the source view and the diff view draw a mark on
+  // each space and tab. With `showLineEndings`, they draw a mark at the end
+  // of each line that says whether it ends with LF, CRLF or CR.
+  showWhitespace: boolean;
+  showLineEndings: boolean;
 };
 
 // An agent that could run jobs, as found on this machine.
@@ -1209,8 +1217,13 @@ export interface Api {
   // differ. With `old` null, every line of `next` counts as added. With
   // `next` null, every line of `old` counts as removed. The two are the
   // `old` and the `new` of one entry of `gitFileHistory`, or of one file of
-  // a `GitChangeSet`.
-  gitFileDiff(old: GitSide | null, next: GitSide | null): Promise<GitFileDiff>;
+  // a `GitChangeSet`. With `ignoreWhitespace` true, lines that differ only in
+  // spaces, tabs or line endings count as unchanged (`git diff -w`).
+  gitFileDiff(
+    old: GitSide | null,
+    next: GitSide | null,
+    ignoreWhitespace?: boolean,
+  ): Promise<GitFileDiff>;
   // The files the commit with the full hash `commit` changed, with its
   // author and its message.
   gitCommitChanges(commit: string): Promise<GitChangeSet>;

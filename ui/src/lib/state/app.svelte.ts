@@ -89,6 +89,9 @@ export type MenuItem =
       disabled?: boolean;
       detail?: string;
       mark?: string;
+      // Set for a command that turns a setting on and off. True draws a
+      // tick in front of the label, and false leaves room for one.
+      checked?: boolean;
     }
   | 'separator';
 // The menu on screen: its commands, and the point of the window, in pixels
@@ -898,9 +901,17 @@ class AppState {
   // How the diff view is laid out, kept with the layout of the panels (see
   // `saveLayout`). With `diffSplit`, the old version is on the left and the
   // new version on the right. With `diffWholeFile`, every line is shown and
-  // nothing is folded away.
+  // nothing is folded away. With `diffIgnoreWhitespace`, a line whose only
+  // changes are in its spaces, tabs or line ending counts as unchanged.
   diffSplit = $state(false);
   diffWholeFile = $state(false);
+  diffIgnoreWhitespace = $state(false);
+  // Whether the source view and the diff view draw a mark on each space and
+  // tab (`showWhitespace`) and at the end of each line (`showLineEndings`).
+  // The toolbar's whitespace menu changes them. They are kept with the
+  // layout of the panels.
+  showWhitespace = $state(false);
+  showLineEndings = $state(false);
 
   // Shows the changes of the file at `path`, in the Source view. `commit`
   // is the hash of the commit to start on. Without it, the view starts on
@@ -2652,6 +2663,9 @@ class AppState {
     this.sourceSwapped = !!layout.sourceSwapped;
     this.diffSplit = !!layout.diffSplit;
     this.diffWholeFile = !!layout.diffWholeFile;
+    this.diffIgnoreWhitespace = !!layout.diffIgnoreWhitespace;
+    this.showWhitespace = !!layout.showWhitespace;
+    this.showLineEndings = !!layout.showLineEndings;
   }
 
   // Writes the panels' sizes and open states to the settings, if they differ
@@ -2675,6 +2689,9 @@ class AppState {
       sourceSwapped: this.sourceSwapped,
       diffSplit: this.diffSplit,
       diffWholeFile: this.diffWholeFile,
+      diffIgnoreWhitespace: this.diffIgnoreWhitespace,
+      showWhitespace: this.showWhitespace,
+      showLineEndings: this.showLineEndings,
     };
     if (JSON.stringify(layout) === JSON.stringify(this.settings.layout)) return;
     await this.saveSettings({ ...this.settings, layout });
