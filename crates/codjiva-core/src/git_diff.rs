@@ -671,6 +671,11 @@ mod tests {
         let root = dir.path();
         fs::write(root.join("a.go"), "func A() {\n\treturn 1\n}\n").unwrap();
         run(root, &["init", "-q"]);
+        // Git for Windows sets core.autocrlf=true by default. Git then reads
+        // the CRLF on line 1 of the file on disk as LF, and line 1 would not
+        // count as changed. Turning it off here makes git compare the bytes
+        // as they are on every platform.
+        run(root, &["config", "core.autocrlf", "false"]);
         run(root, &["add", "."]);
         run(root, &["commit", "-q", "-m", "Add A"]);
         fs::write(root.join("a.go"), "func A() {\r\n    return  1\n}\n")
