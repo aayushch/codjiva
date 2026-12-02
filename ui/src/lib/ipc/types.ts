@@ -33,11 +33,15 @@ export type SessionTab = { path: string; view: string; line: number | null };
 export type Bookmark = { line: number; text: string };
 // What the app keeps about a workspace between two times the user opens it:
 // the file tabs from left to right, the `path` of the tab that was on screen,
-// and the bookmarks of each file by the file's path inside the workspace.
+// the bookmarks of each file by the file's path inside the workspace, and
+// in the same way the pinned lines of each file. A pinned line is kept like
+// a bookmark. The Trail tab of the sidebar lists the pinned lines of every
+// file together.
 export type WorkspaceSession = {
   openFiles: SessionTab[];
   selected: string | null;
   bookmarks: Record<string, Bookmark[]>;
+  pins: Record<string, Bookmark[]>;
 };
 
 // An image file for the viewer: its path inside the workspace, the image as
@@ -780,6 +784,35 @@ export type NavRefsEvent =
       exact: boolean;
       truncated: boolean;
     };
+// What the user asked to find in the files of the workspace.
+//   - `text` is the text to find, or the regular expression when `regex`
+//     is true.
+//   - With `matchCase` false, capital and small letters count as the same.
+//   - With `wholeWord` true, a match must not have a letter, a digit or an
+//     underscore directly in front of it or directly after it.
+export type TextQuery = {
+  text: string;
+  matchCase: boolean;
+  wholeWord: boolean;
+  regex: boolean;
+};
+// One place where the text of a search stands. `line`, `column` and
+// `endColumn` say where it is in the file at `path`. `text` is the line of
+// code, and `textColumn` is the column of the first character of the match
+// inside `text`. `textColumn` is the same as `column`, except for a very
+// long line, of which `text` is only a part.
+export type TextHit = NavSpan & {
+  path: string;
+  text: string;
+  textColumn: number;
+};
+// What a search for text reports while it runs: more matches, in the order
+// they are listed, and at the end how it went. `total` is the number of
+// matches and `files` the number of files they are in. `truncated` is true
+// when the search stopped at its limit.
+export type TextSearchEvent =
+  | { type: 'found'; hits: TextHit[] }
+  | { type: 'done'; total: number; files: number; truncated: boolean };
 // A kind of artifact that can be made of one file.
 export type FileKind =
   'visual' | 'film' | 'stepthrough' | 'schema' | 'lanes' | 'structure';
@@ -1236,6 +1269,10 @@ export interface Api {
   // a folder inside the repository, only the commits that changed something
   // in that folder are listed. Null when git cannot say.
   gitLog(skip: number, limit: number): Promise<GitLog | null>;
+  // The name of the branch that is checked out, or the start of the hash of
+  // the commit that is checked out when no branch is. Null when git cannot
+  // say, for example for a folder that is not inside a repository.
+  gitBranch(): Promise<string | null>;
   // Says what the name at a place of a file is and where it is defined.
   // `declaration` asks for prototypes before bodies. Returns null when there
   // is no name at that place.
@@ -1260,6 +1297,17 @@ export interface Api {
   // Asks the core to look for files that changed since navigation last read
   // them.
   navRefresh(): Promise<void>;
+  // Searches the files of the workspace for what `query` describes.
+  // `onEvent` is called as matches are found. The promise resolves when the
+  // search has ended. Starting another search, or calling
+  // `textSearchCancel`, ends a running one early. The promise is rejected
+  // with the code `bad_pattern` when the query is a regular expression that
+  // cannot be read, and the message of the error names the mistake.
+  textSearch(
+    query: TextQuery,
+    onEvent: (event: TextSearchEvent) => void,
+  ): Promise<void>;
+  textSearchCancel(): Promise<void>;
   // The kept answer to which kind of artifact suits a file, or null when the
   // agent was never asked about the file as it is now.
   suggestCached(relPath: string): Promise<ViewSuggestion | null>;

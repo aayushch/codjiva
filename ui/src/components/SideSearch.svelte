@@ -1,7 +1,7 @@
 <script lang="ts">
   // The search box of the Commits tab of the sidebar: a box for words, and
   // the number of rows the words leave. App.svelte renders it in the head
-  // of the sidebar, in place of the two tabs, while `changes.searching` is
+  // of the sidebar, in place of the tabs, while `changes.searching` is
   // true. So the list below the head stays where it is when the box
   // appears. CommitList.svelte and ChangesPanel.svelte cut their list down
   // to the rows that hold the words.

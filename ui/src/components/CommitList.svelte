@@ -39,9 +39,9 @@
   // Keys, while the list has focus. The up and down arrow keys move the
   // cursor, and Enter and Space do what a click on the row does.
   //
-  // The foot names the branch. The list is read again whenever git has
-  // been asked for the changed files again (`app.gitChecks`), which happens
-  // when the window comes to the front and when a file changes on disk.
+  // The list is read again whenever git has been asked for the changed
+  // files again (`app.gitChecks`), which happens when the window comes to
+  // the front and when a file changes on disk.
   //
   // The search box. While `changes.searching` is true, the head of the
   // sidebar holds a box for words (see App.svelte), and the list holds only
@@ -331,13 +331,5 @@
       <b>Uncommitted changes</b>
       <p class="muted">The files with changes that are not committed</p>
     {/if}
-  </div>
-{/if}
-{#if changes.branch}
-  <div class="changes-foot">
-    <span
-      class="changes-branch tip-start tip-up"
-      data-tip="The branch that is checked out">{changes.branch}</span
-    >
   </div>
 {/if}

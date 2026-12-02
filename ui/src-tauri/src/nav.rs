@@ -1,31 +1,53 @@
 //! The commands of code navigation in the source view: what a name is and
 //! where it is defined, where it is used, and which definitions have a name
-//! like the one the user typed.
+//! like the one the user typed. The command that finds text in the files of
+//! the workspace is here too.
 
 use crate::AppState;
 use codjiva_core::error::{AppError, Result};
-use codjiva_core::nav::{self, Lookup, RefsEvent, SymbolHit};
+use codjiva_core::nav::{
+    self, Lookup, RefsEvent, SymbolHit, TextEvent, TextQuery,
+};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
 
-/// What the navigation commands share: the switch that stops the search for
-/// references that is running. Only one such search runs at a time, because
-/// the interface shows the references of one name.
+/// What the navigation commands share: two switches, each of which stops a
+/// search that is running.
+///   - `search` stops the search for references. Only one such search runs
+///     at a time, because the interface shows the references of one name.
+///   - `text_search` stops the search for text in the files of the
+///     workspace. Only one such search runs at a time, because the
+///     interface shows the results of one query.
+///
+/// The two kinds of search do not stop each other.
 #[derive(Default)]
 pub struct NavState {
     search: Mutex<Arc<AtomicBool>>,
+    text_search: Mutex<Arc<AtomicBool>>,
+}
+
+/// Sets the switch in `slot` to true, which stops the search that reads it,
+/// puts a new switch in `slot` and returns it.
+fn next_switch(slot: &Mutex<Arc<AtomicBool>>) -> Arc<AtomicBool> {
+    let mut switch = slot.lock().expect("the lock is not poisoned");
+    switch.store(true, Ordering::SeqCst);
+    *switch = Arc::new(AtomicBool::new(false));
+    Arc::clone(&switch)
 }
 
 impl NavState {
-    /// Stops the running search, if there is one, and returns the switch of
-    /// a new one.
+    /// Stops the running search for references, if there is one, and
+    /// returns the switch of a new one.
     fn next_search(&self) -> Arc<AtomicBool> {
-        let mut search = self.search.lock().expect("the lock is not poisoned");
-        search.store(true, Ordering::SeqCst);
-        *search = Arc::new(AtomicBool::new(false));
-        Arc::clone(&search)
+        next_switch(&self.search)
+    }
+
+    /// Stops the running search for text, if there is one, and returns the
+    /// switch of a new one.
+    fn next_text_search(&self) -> Arc<AtomicBool> {
+        next_switch(&self.text_search)
     }
 }
 
@@ -126,4 +148,54 @@ pub fn nav_symbols(
 pub fn nav_refresh(state: State<'_, AppState>) -> Result<()> {
     state.workspace()?.start_indexing();
     Ok(())
+}
+
+/// Searches the files of the open workspace for what `query` describes, and
+/// sends the matches to `on_event` as they are found. The command returns
+/// when the search has ended. A search that is still running when this is
+/// called again, or when `text_search_cancel` is called, ends early.
+///
+/// Fails with the code `bad_pattern` when the query is a regular expression
+/// that cannot be read. The message of the error names the mistake.
+#[tauri::command]
+pub async fn text_search(
+    query: TextQuery,
+    on_event: Channel<TextEvent>,
+    app: AppHandle,
+) -> Result<()> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let workspace = state.workspace()?;
+        // A new query replaces the one that is being searched for, also when
+        // the new one cannot be read.
+        let cancel = state.nav.next_text_search();
+        let pattern = nav::text_pattern(&query).map_err(|reason| {
+            AppError::new(
+                "bad_pattern",
+                format!("That regular expression cannot be read: {reason}."),
+            )
+        })?;
+        nav::search_text(
+            workspace.nav(),
+            &workspace.indexed_files(),
+            &pattern,
+            &cancel,
+            &mut |event| {
+                // A search that was stopped has been replaced by another
+                // one, and its results must not be mixed into that one's.
+                if !cancel.load(Ordering::SeqCst) {
+                    let _ = on_event.send(event);
+                }
+            },
+        );
+        Ok(())
+    })
+    .await
+    .map_err(failed)?
+}
+
+/// Stops the running search for text, if there is one.
+#[tauri::command]
+pub fn text_search_cancel(state: State<'_, AppState>) {
+    state.nav.next_text_search();
 }

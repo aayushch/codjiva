@@ -12,6 +12,7 @@ import type {
   Changes,
   JobEvent,
   NavRefsEvent,
+  TextSearchEvent,
   ValidateRequest,
 } from './types';
 import type { Update } from '@tauri-apps/plugin-updater';
@@ -104,6 +105,7 @@ export const tauriApi: Api = {
   gitCommitChanges: (commit) => invoke('git_commit_changes', { commit }),
   gitUncommittedChanges: () => invoke('git_uncommitted_changes'),
   gitLog: (skip, limit) => invoke('git_log', { skip, limit }),
+  gitBranch: () => invoke('git_branch'),
   navLookup: (relPath, line, column, declaration) =>
     invoke('nav_lookup', { relPath, line, column, declaration }),
   async navReferences(relPath, line, column, onEvent) {
@@ -119,6 +121,12 @@ export const tauriApi: Api = {
   navCancel: () => invoke('nav_cancel'),
   navSymbols: (query, limit) => invoke('nav_symbols', { query, limit }),
   navRefresh: () => invoke('nav_refresh'),
+  async textSearch(query, onEvent) {
+    const channel = new Channel<TextSearchEvent>();
+    channel.onmessage = onEvent;
+    await invoke('text_search', { query, onEvent: channel });
+  },
+  textSearchCancel: () => invoke('text_search_cancel'),
   suggestCached: (relPath) => invoke('suggest_cached', { relPath }),
   suggestViews: (relPath) => invoke('suggest_views', { relPath }),
   threadList: () => invoke('thread_list'),

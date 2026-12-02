@@ -15,6 +15,11 @@
   // disabled while the panel has nothing to describe: no visual or film is on
   // screen, and the source view is not on screen either.
   //
+  // In a git repository, the name of the branch that is checked out
+  // (`app.gitBranch`) is shown after the name of the app. A name that is too
+  // long for the bar is cut short, and the label that appears while the
+  // pointer is over the name gives all of it.
+  //
   // The update notice is at the left of the agent status while a newer
   // version of the app waits, is being installed, is ready or failed to
   // install. Its button does the next step: install, restart, or try again.
@@ -43,6 +48,17 @@
     <span class="ws" data-tauri-drag-region>{app.workspace.name}</span><span
       data-tauri-drag-region>— Codjiva</span
     >
+    {#if app.gitBranch}
+      <span
+        class="title-branch"
+        data-tip="The branch that is checked out: {app.gitBranch}"
+        data-tauri-drag-region
+        ><Icon name="branch" size={13} /><span
+          class="name"
+          data-tauri-drag-region>{app.gitBranch}</span
+        ></span
+      >
+    {/if}
   {:else}
     <span class="ws" data-tauri-drag-region>Codjiva</span>
   {/if}

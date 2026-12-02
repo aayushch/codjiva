@@ -5,6 +5,9 @@
 //! [`references`] answers "where else is it used". [`Index::search`] answers
 //! "which definitions have a name like this", for going to a symbol by name.
 //!
+//! [`search_text`] is apart from those three. It finds text the user typed
+//! in every file of the workspace, whatever the file's language.
+//!
 //! How exact the answers are. This crate reads the code's structure with
 //! tree-sitter parsers and does not know the types of expressions. That gives
 //! three levels, and every answer says which one it is, as its [`Basis`]:
@@ -36,6 +39,7 @@ mod index;
 mod lookup;
 mod plain;
 mod refs;
+mod search;
 mod syntax;
 mod text;
 
@@ -45,4 +49,8 @@ pub use index::{
 };
 pub use lookup::{lookup, Basis, Group, Lookup, Span, Target};
 pub use refs::{references, Reference, RefsEvent};
+pub use search::{
+    search_text, text_pattern, TextEvent, TextHit, TextPattern, TextQuery,
+    MAX_TEXT_HITS,
+};
 pub use syntax::{Kind, Role};

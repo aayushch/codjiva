@@ -4,6 +4,14 @@
 // A bookmark is a line the user marked by a double click on its number. The
 // bookmarks of a file are a list ordered by line, with at most one bookmark
 // on a line.
+//
+// A pinned line is kept in the same way, in a list of its own for each
+// file. The user pins a line by a double click on its number with the Alt
+// key held. The difference is where the two are listed: the bookmarks of
+// the file on screen in the toolbar, and the pinned lines of every file
+// together in the Trail tab of the sidebar. The two lists do not depend on
+// each other, so a line can be bookmarked and pinned together. Every
+// function here works on either kind of list.
 
 import type { Bookmark } from './ipc';
 
@@ -85,4 +93,25 @@ export function reanchored(list: Bookmark[], lines: string[]): Bookmark[] {
 export function bookmarkLabel(mark: Bookmark): string {
   const code = mark.text.trim();
   return `${mark.line} · ${code.length > 60 ? code.slice(0, 59) + '…' : code}`;
+}
+
+// `list` without the bookmark on `line`. Returns `list` itself when no
+// bookmark is on that line.
+export function withoutLine(list: Bookmark[], line: number): Bookmark[] {
+  const without = list.filter((mark) => mark.line !== line);
+  return without.length === list.length ? list : without;
+}
+
+// One pinned line of the workspace: the file it is in, by its path inside
+// the workspace, and the line with its code.
+export type Pin = Bookmark & { path: string };
+
+// The pinned lines of every file as one list, for the Trail tab of the
+// sidebar. `pins` holds the list of each file by the file's path. The
+// files are in the order of their paths, and the lines of a file in the
+// order of the file.
+export function listedPins(pins: Record<string, Bookmark[]>): Pin[] {
+  return Object.keys(pins)
+    .sort()
+    .flatMap((path) => pins[path].map((mark) => ({ ...mark, path })));
 }

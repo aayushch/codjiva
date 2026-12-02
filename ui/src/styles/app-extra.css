@@ -29,6 +29,27 @@ code {
 .titlebar.mac {
   padding-left: 82px;
 }
+/* The branch that is checked out, after the name of the app in the title
+   bar. A name that is too long for the bar is cut short with an ellipsis.
+   The cut is made on the inner element `.name`. The label of `data-tip` is
+   drawn as a part of the outer element, and it would be cut off too if the
+   outer element hid what does not fit. */
+.title-branch {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  color: var(--shell-text-2);
+}
+.title-branch .ico {
+  flex: none;
+}
+.title-branch .name {
+  max-width: 32ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .tb-btn {
   width: 26px;
   height: 24px;
@@ -2839,6 +2860,30 @@ iframe {
   background: var(--main);
   clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 70%, 0 100%);
 }
+/* A pinned line has the number, the ribbon and the tick of a bookmarked
+   line in cyan, the other colour of the palette. */
+.source-line.pinned .source-num {
+  color: var(--accent);
+}
+.bookmark-mark.pin,
+.source-tick.pin {
+  background: var(--accent);
+}
+/* A line that is bookmarked and pinned together. Its number has the colour
+   of a bookmark. Its ribbon is one ribbon in both colours, the colour of a
+   bookmark above and the colour of a pinned line below. Its tick is one
+   tick in both colours, the colour of a bookmark on the left and the colour
+   of a pinned line on the right. The tick of the pin lies over the tick of
+   the bookmark, which is at the same place. */
+.source-line.bookmarked.pinned .source-num {
+  color: var(--main);
+}
+.bookmark-mark.pin.both {
+  background: linear-gradient(var(--main) 50%, var(--accent) 50%);
+}
+.source-tick.pin.both {
+  background: linear-gradient(90deg, var(--main) 50%, var(--accent) 50%);
+}
 /* The ticks of the bookmarks. The holder has no height and stays at the top
    left corner of the view while the code scrolls, and is as wide as the
    view. Each tick is placed from that corner: at the right edge, and as far
@@ -3780,12 +3825,6 @@ button.diff-hash:hover {
 .changes-count {
   flex: none;
 }
-/* The name of the branch, in the foot of the list of commits. It is as wide
-   as its words, so that its label (`data-tip`) starts at its left edge. */
-.changes-branch {
-  max-width: 100%;
-  white-space: nowrap;
-}
 /* The box with everything about the commit, shown above the foot while the
    pointer is over the foot. ChangesPanel.svelte gives it its place in the
    window. It does not take the pointer. */
@@ -3837,22 +3876,24 @@ button.diff-hash:hover {
   font-size: calc(11px * var(--ui-scale));
 }
 
-/* ---------- the two tabs of the sidebar (App.svelte) ----------
-   They are in the head of the sidebar, in place of its title. */
+/* ---------- the tabs of the sidebar (App.svelte) ----------
+   They are in the head of the sidebar. Each tab is an icon. Its name is in
+   the label of `data-tip`. */
 .side-tabs {
   display: flex;
   gap: 2px;
   margin-left: -6px;
 }
 .side-tab {
-  padding: 4px 8px;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 24px;
+  padding: 0;
   border: 0;
   border-radius: 6px;
   background: none;
   color: var(--shell-text-2);
-  font: inherit;
-  letter-spacing: inherit;
-  text-transform: inherit;
   cursor: pointer;
 }
 .side-tab:hover {
@@ -3948,4 +3989,169 @@ button.diff-hash:hover {
   border-radius: 8px;
   font-size: calc(10px * var(--ui-scale));
   color: var(--shell-text-2);
+}
+
+/* ---------- finding text in the files (SearchPanel.svelte) ----------
+   The Search tab of the sidebar: the box with its three options, one
+   sentence about the search, and the matches. Only the matches scroll. */
+.search-panel {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.search-box {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 8px 0 12px;
+}
+.search-box .input {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  margin-right: 4px;
+  padding: 0 8px;
+  font-size: calc(12px * var(--ui-scale));
+}
+/* An option of the search is a button with one or two characters on it. */
+.search-option {
+  flex: none;
+  font-size: calc(12px * var(--ui-scale));
+}
+/* The letters of the option "Match whole word" stand on a line, as a word
+   that is marked from its first letter to its last. */
+.search-option .whole-word {
+  border-bottom: 1.5px solid currentColor;
+  line-height: 1.1;
+}
+.search-note {
+  flex: none;
+  margin: 8px 12px 0;
+  font-size: calc(12px * var(--ui-scale));
+  color: var(--muted);
+}
+.search-note.problem {
+  color: var(--main);
+  overflow-wrap: anywhere;
+}
+.search-results {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 0 6px 12px;
+}
+
+/* ---------- the code trail and the pinned lines (TrailPanel.svelte) ----------
+   The Trail tab of the sidebar: a heading and a list for the trail, and
+   below them a heading and a list for the pinned lines. Each list scrolls
+   by itself. The trail takes the room the pinned lines leave, and the
+   pinned lines take at most two fifths of the height. */
+.trail-panel {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.trail-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 8px 0 12px;
+  font-size: calc(11px * var(--ui-scale));
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--shell-text-2);
+}
+.trail-list {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: auto;
+  padding: 0 6px 8px;
+}
+.trail-list.pins {
+  flex: 0 1 auto;
+  max-height: 40%;
+  padding-bottom: 12px;
+}
+.trail-note {
+  margin: 2px 6px 0;
+  font-size: calc(12px * var(--ui-scale));
+  color: var(--muted);
+}
+/* One stop of the trail, or one pinned line. The row holds the button that
+   goes there, which takes all the room, and a small button at its end. A
+   stop is set in by one step for each stop above it (`--depth`). */
+.trail-row {
+  display: flex;
+  align-items: center;
+  border-radius: var(--radius-s);
+  padding-left: calc(var(--depth, 0) * 12px);
+}
+.trail-row:hover,
+.trail-row.on {
+  background: color-mix(in srgb, var(--main) 12%, transparent);
+}
+.trail-row.on {
+  box-shadow: inset 2px 0 0 var(--main);
+}
+.trail-go {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 4px 6px;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  font-size: calc(12px * var(--ui-scale));
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.trail-go .name {
+  flex: 0 1 auto;
+  min-width: 2ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--second);
+}
+.trail-go .where {
+  flex: 0 2 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--muted);
+}
+.trail-go .nav-code {
+  flex: 1;
+  min-width: 0;
+}
+/* The ribbon in front of a pinned line, as the source view draws it. */
+.trail-go .bookmark-mark {
+  flex: none;
+  align-self: center;
+  margin: 0;
+}
+/* The button at the end of a row. It is drawn only while the pointer is
+   over the row or the keyboard focus is in it, so that the list is not a
+   column of buttons. The pin button of a line that is pinned is always
+   drawn, in the colour of a pinned line. */
+.trail-act {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  opacity: 0;
+}
+.trail-row:hover .trail-act,
+.trail-row:focus-within .trail-act,
+.trail-act.pinned {
+  opacity: 1;
+}
+.trail-act.pinned {
+  color: var(--accent);
 }

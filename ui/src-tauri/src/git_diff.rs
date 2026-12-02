@@ -107,3 +107,17 @@ pub async fn git_log(
     .await
     .map_err(stopped)?
 }
+
+/// The name of the branch that is checked out in the repository of the open
+/// workspace, or the start of the hash of the commit that is checked out
+/// when no branch is. Returns nothing when git cannot say, for example for
+/// a folder that is not inside a repository.
+#[tauri::command]
+pub async fn git_branch(app: AppHandle) -> Result<Option<String>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let workspace = app.state::<AppState>().workspace()?;
+        Ok(git_changes::branch(&workspace))
+    })
+    .await
+    .map_err(stopped)?
+}

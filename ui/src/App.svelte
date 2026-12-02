@@ -3,7 +3,9 @@
   import { api, inDesktopApp } from '$lib/ipc';
   import { applyTheme, onSystemThemeChange } from '$lib/theme';
   import { matchingCommits, matchingFiles } from '$lib/changes';
-  import { changes } from '$lib/state/changes.svelte';
+  import { searchSeed } from '$lib/search';
+  import { changes, type SideTab } from '$lib/state/changes.svelte';
+  import { search } from '$lib/state/search.svelte';
   import { discuss } from '$lib/state/discuss.svelte';
   import { updater } from '$lib/state/updater.svelte';
   import {
@@ -38,11 +40,13 @@
   import OutlineDialog from './components/OutlineDialog.svelte';
   import Validator from './components/Validator.svelte';
   import QuickOpen from './components/QuickOpen.svelte';
+  import SearchPanel from './components/SearchPanel.svelte';
   import Settings from './components/Settings.svelte';
   import SourcePanel from './components/SourcePanel.svelte';
   import SourceView from './components/SourceView.svelte';
   import Splitter from './components/Splitter.svelte';
   import TitleBar from './components/TitleBar.svelte';
+  import TrailPanel from './components/TrailPanel.svelte';
   import Toasts from './components/Toasts.svelte';
   import Toolbar from './components/Toolbar.svelte';
   import DiffView from './components/DiffView.svelte';
@@ -112,9 +116,16 @@
   // the sidebar and without EDITOR_MIN pixels that are kept for the code.
   const hasSidebar = $derived(!!app.workspace && !app.theater);
   const showSidebar = $derived(hasSidebar && app.sidebarOpen);
-  // True while the Commits tab of the sidebar is open. Outside a git
-  // repository the sidebar has no tabs and shows the file tree.
-  const commitsOpen = $derived(app.gitRepo && changes.tab === 'commits');
+  // The tab of the sidebar that is open. Outside a git repository the
+  // sidebar has no Commits tab, and shows the file tree in its place.
+  const sideTab = $derived<SideTab>(
+    changes.tab === 'commits' && !app.gitRepo ? 'files' : changes.tab,
+  );
+  const commitsOpen = $derived(sideTab === 'commits');
+  // The modifier keys as each system writes them, for the labels of the
+  // tabs.
+  const cmd = $derived(app.info?.platform === 'macos' ? '⌘' : 'Ctrl+');
+  const shift = $derived(app.info?.platform === 'macos' ? '⇧' : 'Shift+');
   // How many rows the words of the search leave in the list of the Commits
   // tab that is on screen, as text for the search box. It is an empty text
   // while the box is empty.
@@ -285,17 +296,32 @@
     // Back and Forward. Command with [ and ] on macOS, Alt with the left and
     // right arrows elsewhere. The arrows are left alone in a text field, where
     // Alt with an arrow moves the caret by a word.
+    //
+    // The same keys with one more key held move in the code trail (see
+    // `trailBack` and `trailForward` in lib/state/app.svelte.ts). The extra
+    // key is Option on macOS and Shift elsewhere. On macOS the two keys are
+    // told by their place on the keyboard (`event.code`), because Option
+    // changes the character they type.
     if (app.workspace && !app.dialog) {
       const mac = app.info?.platform === 'macos';
       const inText = !!(event.target as HTMLElement).closest(
         'input, textarea, select',
       );
+      const inTrail = mac ? event.altKey : event.shiftKey;
       const back = mac
-        ? event.metaKey && event.key === '['
+        ? event.metaKey &&
+          (inTrail ? event.code === 'BracketLeft' : event.key === '[')
         : event.altKey && event.key === 'ArrowLeft' && !inText;
       const forward = mac
-        ? event.metaKey && event.key === ']'
+        ? event.metaKey &&
+          (inTrail ? event.code === 'BracketRight' : event.key === ']')
         : event.altKey && event.key === 'ArrowRight' && !inText;
+      if ((back || forward) && inTrail) {
+        event.preventDefault();
+        if (back) app.trailBack();
+        else app.trailForward();
+        return;
+      }
       if (back || forward) {
         event.preventDefault();
         if (back) app.goBack();
@@ -337,6 +363,24 @@
     if (app.workspace && !app.dialog && key === 'y' && event.shiftKey) {
       event.preventDefault();
       app.dockOpen = !app.dockOpen;
+      return;
+    }
+    // The key with Shift and F finds text in the files. It opens the
+    // sidebar on its Search tab and puts the keyboard focus in the box. Text
+    // that is selected in the window, when it is a part of one line, is
+    // searched for at once. In full screen the sidebar is hidden, so the
+    // key does nothing there.
+    if (
+      app.workspace &&
+      !app.dialog &&
+      !app.theater &&
+      key === 'f' &&
+      event.shiftKey &&
+      !event.altKey
+    ) {
+      event.preventDefault();
+      app.sidebarOpen = true;
+      search.open(searchSeed(window.getSelection()?.toString() ?? ''));
       return;
     }
     // The key with P goes to a file by name, and the key with T to a
@@ -385,11 +429,15 @@
 
   {#if showSidebar}
     <aside class="sidebar">
-      <!-- The head of the sidebar. In a git repository it holds the two
-           tabs of the sidebar: "Files" with the file tree, and "Commits"
-           with the commits of the branch (see lib/state/changes.svelte.ts).
-           Outside a repository there are no commits, so it holds the word
-           "Explorer". While the search of the Commits tab is open, the box
+      <!-- The head of the sidebar. It holds the tabs of the sidebar, each
+           drawn as an icon: "Files" with the file tree, "Search", which
+           finds text in the files (SearchPanel.svelte), "Trail" with the
+           code trail and the pinned lines (TrailPanel.svelte), and
+           "Commits" with the commits of the branch (see
+           lib/state/changes.svelte.ts). The
+           Commits tab is there only in a git repository. It is the last
+           tab, so the other tabs do not move when git has answered and it
+           appears. While the search of the Commits tab is open, the box
            for its words and a button that closes it take the place of the
            tabs and of the other buttons, so the head keeps its height and
            the list below it does not move. -->
@@ -419,26 +467,50 @@
             onclick={() => changes.toggleSearch()}><Icon name="close" /></button
           >
         {:else}
-          {#if app.gitRepo}
-            <div class="side-tabs" role="tablist" aria-label="Sidebar">
+          <div class="side-tabs" role="tablist" aria-label="Sidebar">
+            <button
+              class="side-tab tip-start"
+              class:on={sideTab === 'files'}
+              role="tab"
+              aria-selected={sideTab === 'files'}
+              aria-label="Files"
+              data-tip="Files"
+              onclick={() => (changes.tab = 'files')}
+              ><Icon name="files" size={15} /></button
+            >
+            <button
+              class="side-tab tip-start"
+              class:on={sideTab === 'search'}
+              role="tab"
+              aria-selected={sideTab === 'search'}
+              aria-label="Search"
+              data-tip="Find in files ({shift}{cmd}F)"
+              onclick={() => (changes.tab = 'search')}
+              ><Icon name="search-text" size={15} /></button
+            >
+            <button
+              class="side-tab tip-start"
+              class:on={sideTab === 'trail'}
+              role="tab"
+              aria-selected={sideTab === 'trail'}
+              aria-label="Trail"
+              data-tip="Code trail and pinned lines"
+              onclick={() => (changes.tab = 'trail')}
+              ><Icon name="trail" size={15} /></button
+            >
+            {#if app.gitRepo}
               <button
-                class="side-tab"
-                class:on={!commitsOpen}
-                role="tab"
-                aria-selected={!commitsOpen}
-                onclick={() => (changes.tab = 'files')}>Files</button
-              >
-              <button
-                class="side-tab"
+                class="side-tab tip-start"
                 class:on={commitsOpen}
                 role="tab"
                 aria-selected={commitsOpen}
-                onclick={() => (changes.tab = 'commits')}>Commits</button
+                aria-label="Commits"
+                data-tip="Commits"
+                onclick={() => (changes.tab = 'commits')}
+                ><Icon name="commit" size={15} /></button
               >
-            </div>
-          {:else}
-            <span>Explorer</span>
-          {/if}
+            {/if}
+          </div>
           <span class="grow"></span>
           {#if commitsOpen}
             <button
@@ -460,7 +532,7 @@
               aria-label="Back to the commits"
               onclick={() => changes.hide()}><Icon name="back" /></button
             >
-          {:else if !commitsOpen}
+          {:else if sideTab === 'files'}
             <button
               class="tb-btn tip-end"
               data-tip="Go to file ({app.info?.platform === 'macos'
@@ -476,6 +548,10 @@
         <ChangesPanel />
       {:else if commitsOpen}
         <CommitList />
+      {:else if sideTab === 'search'}
+        <SearchPanel />
+      {:else if sideTab === 'trail'}
+        <TrailPanel />
       {:else}
         <FileTree />
       {/if}

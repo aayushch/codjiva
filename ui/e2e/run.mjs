@@ -3713,8 +3713,8 @@ const commands = (await page.locator('.menu button').allTextContents()).filter(
   (command) => command !== 'Copy',
 );
 check(
-  commands.join('|') === 'Go to definition|Find references',
-  'a right-click on a name offers to go to its definition and to find its references',
+  commands.join('|') === 'Go to definition|Find references|Pin this line',
+  'a right-click on a name offers to go to its definition, to find its references and to pin its line',
   commands.join('|'),
 );
 await page.locator('.menu button', { hasText: 'Find references' }).click();
@@ -5396,11 +5396,9 @@ check(
       (await logRows.nth(1).locator('.log-detail').innerText())
         .replace(/\s+/g, ' ')
         .trim() === 'c300000 · Bo Reader · 2 days ago' &&
-      (await page.locator('.changes-foot').innerText()).trim() === 'main' &&
-      (await page.locator('.changes-branch').getAttribute('title')) === null &&
       (await sidebarTop('.commit-log')) === topOfTree,
     'the Commits tab lists what is not committed and then the commits of the branch',
-    `${await logTitles()} / ${await page.locator('.changes-foot').innerText()}`,
+    await logTitles(),
   );
   await shot('12v-commits-tab');
   // The box about a commit is the app's own, so it appears at once.
@@ -5782,10 +5780,8 @@ check(
       inPage < 60 &&
       (await merged.getAttribute('class')).includes('merge') &&
       (await merged.locator('.log-merge').innerText()).trim() === 'merge' &&
-      (await logRows.locator('.log-merge').count()) === 1 &&
-      (await page.locator('.changes-foot').innerText()).trim() ===
-        'feature/winter-prices',
-    'a merge commit is marked, the foot names the branch, and only the rows in view are in the page',
+      (await logRows.locator('.log-merge').count()) === 1,
+    'a merge commit is marked, and only the rows in view are in the page',
     `${firstPart} rows read, ${inPage} in the page`,
   );
   const scrollLog = () =>
@@ -7148,6 +7144,439 @@ const words = async (locator) =>
   check(
     (await page.locator('.tree .row').count()) === 0,
     'the app starts on the welcome screen when no folder was open',
+  );
+}
+
+// ---- the branch in the title bar
+// The name of the branch that is checked out is shown after the name of the
+// app, whichever tab of the sidebar is open. It is read from git again
+// when the window comes to the front. A long name is cut short, and its
+// label gives all of it.
+{
+  await page.locator('.recent', { hasText: 'shop' }).click();
+  await row('internal').waitFor();
+  const branch = page.locator('.titlebar .title-branch');
+  await branch.locator('.name', { hasText: 'main' }).waitFor();
+  check(
+    (await page
+      .getByRole('tab', { name: 'Files', exact: true })
+      .getAttribute('aria-selected')) === 'true' &&
+      (await branch.getAttribute('data-tip')) ===
+        'The branch that is checked out: main',
+    'the title bar names the branch while the Files tab of the sidebar is open',
+    String(await branch.getAttribute('data-tip')),
+  );
+  const long =
+    'feature/a-branch-with-a-name-that-is-too-long-for-the-title-bar';
+  await page.evaluate((name) => {
+    window.__mockGitBranch = name;
+    window.dispatchEvent(new Event('focus'));
+  }, long);
+  await branch.locator('.name', { hasText: 'feature/' }).waitFor();
+  check(
+    (await branch
+      .locator('.name')
+      .evaluate((name) => name.scrollWidth > name.clientWidth)) &&
+      (await branch.getAttribute('data-tip')).endsWith(long),
+    'a long branch name is cut short in the title bar, and its label gives all of it',
+  );
+  await page.evaluate(() => {
+    delete window.__mockGitBranch;
+    window.dispatchEvent(new Event('focus'));
+  });
+  await branch.locator('.name', { hasText: 'main' }).waitFor();
+}
+
+// ---- finding text in the files
+// The key with Shift and F opens the Search tab of the sidebar. The text is
+// searched for in every file as it is typed, the results are grouped by
+// file, and a click on one shows it in the source view. The three buttons
+// beside the box match the case, whole words and a regular expression.
+{
+  const tab = (name) => page.getByRole('tab', { name, exact: true });
+  const box = page.getByLabel('Find in files');
+  const note = page.locator('.search-note');
+  const groups = page.locator('.search-results .nav-file');
+  const hits = page.locator('.search-results .nav-row');
+  const option = (name) => page.getByRole('button', { name, exact: true });
+  const says = (text) => note.filter({ hasText: text }).waitFor();
+  await row('internal').click();
+  await row('orders').click();
+  await row('handler.go').click();
+  await page.locator('.tab.source-tab').click();
+  await page.locator('.source-line').first().waitFor();
+  check(
+    (await page.locator('.side-tabs .side-tab').count()) === 4 &&
+      (await page.locator('.side-tabs .side-tab .ico').count()) === 4 &&
+      (await page.locator('.side-tabs').innerText()).trim() === '',
+    'the tabs of the sidebar are four icons: files, search, trail and commits',
+  );
+
+  await page.keyboard.press(`${mod}+Shift+f`);
+  await box.waitFor();
+  check(
+    (await tab('Search').getAttribute('aria-selected')) === 'true' &&
+      (await box.evaluate((input) => input === document.activeElement)) &&
+      (await page.locator('.source-find').count()) === 0,
+    'the key with Shift and F opens the Search tab with the keyboard in its box, and not the search of the file',
+  );
+  await page.keyboard.type('batch');
+  await says('9 results in 2 files.');
+  const heads = (await groups.allInnerTexts()).map((text) =>
+    text.replace(/\s+/g, ' ').trim(),
+  );
+  check(
+    (await hits.count()) === 9 &&
+      heads.join(' | ') ===
+        '▾ handler.go internal/orders 7 | ▾ store.go internal/orders 2',
+    'the text is searched for in every file as it is typed, and the results are grouped by file',
+    heads.join(' | '),
+  );
+  await shot('22-search');
+
+  // A click on a result goes to its line, with the found text marked.
+  await hits.nth(3).click();
+  await page.locator('.source-line.ref[data-line="28"]').waitFor();
+  check(
+    (await page.evaluate(
+      () => CSS.highlights?.get('nav-target')?.size ?? 0,
+    )) === 1 &&
+      (await hits.nth(3).getAttribute('class')).includes('on') &&
+      (await hits.nth(3).locator('mark').innerText()) === 'Batch',
+    'a click on a result shows its line in the source view with the found text marked',
+  );
+  await hits.nth(7).click();
+  await page.locator('.toolbar .crumb', { hasText: 'store.go' }).waitFor();
+  await page.locator('.source-line.ref[data-line="6"]').waitFor();
+  check(
+    (await hits.count()) === 9,
+    'a result in another file opens that file, and the list of results stays',
+  );
+
+  // The files of a result can be closed to their heading.
+  await groups.first().click();
+  check(
+    (await hits.count()) === 2 &&
+      (await groups.first().getAttribute('aria-expanded')) === 'false',
+    'a click on the heading of a file closes the results of that file',
+    String(await hits.count()),
+  );
+  await groups.first().click();
+
+  // The three options.
+  await box.fill('Batch');
+  await option('Match case').click();
+  await says('5 results in 2 files.');
+  await option('Match case').click();
+  await box.fill('batch');
+  await option('Match whole word').click();
+  await says('4 results in 2 files.');
+  await option('Match whole word').click();
+  await says('9 results in 2 files.');
+  check(
+    true,
+    'matching the case and matching whole words each leave fewer results',
+  );
+  await option('Use a regular expression').click();
+  await box.fill('max\\w+ =');
+  await says('1 result in 1 file.');
+  const found = await hits.first().locator('mark').innerText();
+  await box.fill('(batch');
+  await says('That regular expression cannot be read');
+  check(
+    found === 'maxBatch =' &&
+      (await hits.count()) === 0 &&
+      (await note.getAttribute('class')).includes('problem'),
+    'a regular expression is searched for, and one that cannot be read is explained in place of the results',
+    found,
+  );
+  await shot('22b-search-problem');
+  // The same text is fine when it is not a regular expression.
+  await option('Use a regular expression').click();
+  await says('No results.');
+
+  // Text that is selected in the code is searched for when the key is
+  // pressed.
+  await page.locator('.file-tab', { hasText: 'handler.go' }).click();
+  await page.locator('.toolbar .crumb', { hasText: 'handler.go' }).waitFor();
+  await page.locator('.source-line[data-line="15"] .source-text').waitFor();
+  const word = await pointOf(15, 'Limiter');
+  await page.mouse.dblclick(word.x, word.y);
+  await page.keyboard.press(`${mod}+Shift+f`);
+  await says('results in');
+  check(
+    (await box.inputValue()) === 'Limiter' &&
+      (await box.evaluate((input) => input === document.activeElement)),
+    'the key searches for the text that is selected in the code',
+    await box.inputValue(),
+  );
+  await tab('Files').click();
+  await row('go.mod').waitFor();
+  check(
+    (await page.locator('.search-panel').count()) === 0,
+    'the Files tab shows the file tree again',
+  );
+}
+
+// ---- the code trail and the pinned lines
+// The Trail tab of the sidebar lists how the user went through the code. A
+// file the user opened is a row, and a name the user followed is a row
+// under the row it was followed from. A click on Back or Forward with the
+// Alt key held moves in the trail. A click without the key goes to the
+// place the user looked at before or after this one, and leaves the trail
+// as it is. A double click on a line number with the Alt key held pins the
+// line, and the tab lists the pinned lines of every file.
+{
+  const tab = (name) => page.getByRole('tab', { name, exact: true });
+  const trail = page.locator('.trail-list').first();
+  const pins = page.locator('.trail-list.pins .trail-row');
+  const back = page.locator('.toolbar [aria-label="Back"]');
+  const forward = page.locator('.toolbar [aria-label="Forward"]');
+  const crumb = (name) =>
+    page.locator('.toolbar .crumb', { hasText: name }).waitFor();
+  const atLine = (line) =>
+    page.locator(`.source-line.ref[data-line="${line}"]`).waitFor();
+  const numberOf = (line) =>
+    page.locator(`.source-line[data-line="${line}"] .source-num`);
+  // Each stop of the trail as its depth, a star when it is the current
+  // stop, and its text.
+  const stops = async () =>
+    (
+      await trail
+        .locator('.trail-row')
+        .evaluateAll((rows) =>
+          rows.map(
+            (row) =>
+              (row.style.getPropertyValue('--depth') || '0') +
+              (row.classList.contains('on') ? '*' : '') +
+              ' ' +
+              row.querySelector('.trail-go').innerText,
+          ),
+        )
+    ).map((text) => text.replace(/\s+/g, ' ').trim());
+  const pinned = async () =>
+    (await pins.locator('.trail-go').allInnerTexts()).map((text) =>
+      text.replace(/\s+/g, ' ').trim(),
+    );
+
+  await tab('Trail').click();
+  await page.getByRole('button', { name: 'Clear the trail' }).click();
+  await trail.locator('.trail-note').waitFor();
+  check(
+    (await stops()).length === 0 && (await pins.count()) === 0,
+    'the button in the heading of the trail empties it',
+  );
+
+  // A name is followed into another file.
+  await followClick(await pointOf(24, 'Allow'));
+  await crumb('limiter.go');
+  await trail.locator('.trail-row').nth(1).waitFor();
+  check(
+    (await stops()).join(' | ') ===
+      '0 handler.go internal/orders | 1* Allow limiter.go:5',
+    'following a name adds a stop under the file it was followed from',
+    (await stops()).join(' | '),
+  );
+
+  // Back with the Alt key goes to the stop the name was followed from, at
+  // the line it was followed on.
+  await back.click({ modifiers: ['Alt'] });
+  await crumb('handler.go');
+  await atLine(24);
+  check(
+    (await stops()).join(' | ') ===
+      '0* handler.go internal/orders | 1 Allow limiter.go:5' &&
+      (await forward.isEnabled()),
+    'Back with the Alt key held goes to the line the name was followed on, and adds no stop',
+    (await stops()).join(' | '),
+  );
+
+  // A definition in the same file is a stop too, beside the first one.
+  await followClick(await pointOf(29, 'Flush'));
+  await atLine(34);
+  const withTwo =
+    '0 handler.go internal/orders | 1 Allow limiter.go:5 | ' +
+    '1* Flush handler.go:34';
+  check(
+    (await stops()).join(' | ') === withTwo,
+    'going back and following another name keeps the first stop and adds a second one beside it',
+    (await stops()).join(' | '),
+  );
+  await shot('23-trail');
+
+  // Back without the key goes to the place the user looked at before this
+  // one, which is the line the name was followed on.
+  await back.click();
+  await atLine(24);
+  check(
+    (await stops()).length === 3,
+    'Back without the Alt key goes to the place before and adds no stop',
+    (await stops()).join(' | '),
+  );
+  await forward.click({ modifiers: ['Alt'] });
+  await atLine(34);
+  check(
+    (await stops()).join(' | ') === withTwo,
+    'Forward with the Alt key held goes to the stop under the current one that was visited last',
+    (await stops()).join(' | '),
+  );
+
+  // The keys for Back and Forward with Shift held move in the trail too.
+  await page.keyboard.press('Alt+Shift+ArrowLeft');
+  await atLine(29);
+  const afterBackKey = (await stops()).join(' | ');
+  await page.keyboard.press('Alt+Shift+ArrowRight');
+  await atLine(34);
+  check(
+    afterBackKey ===
+      '0* handler.go internal/orders | 1 Allow limiter.go:5 | ' +
+        '1 Flush handler.go:34' && (await stops()).join(' | ') === withTwo,
+    'the keys for Back and Forward with Shift held go back and forward in the trail',
+    afterBackKey,
+  );
+
+  // A click on a stop goes there.
+  await trail.locator('.trail-go', { hasText: 'Allow' }).click();
+  await crumb('limiter.go');
+  await atLine(5);
+  check(
+    (await stops())[1] === '1* Allow limiter.go:5',
+    'a click on a stop of the trail goes to its line and makes it the current stop',
+    (await stops()).join(' | '),
+  );
+
+  // A double click on a line number with the Alt key held pins the line.
+  await numberOf(5).dblclick({ modifiers: ['Alt'] });
+  await page.locator('.source-line.pinned[data-line="5"]').waitFor();
+  await numberOf(3).dblclick();
+  await page.locator('.source-line.bookmarked[data-line="3"]').waitFor();
+  const colours = await page.evaluate(() =>
+    [5, 3, 1].map(
+      (line) =>
+        getComputedStyle(
+          document.querySelector(
+            `.source-line[data-line="${line}"] .source-num`,
+          ),
+        ).color,
+    ),
+  );
+  check(
+    new Set(colours).size === 3 &&
+      (await page.locator('.source .bookmark-mark.pin').count()) === 1 &&
+      (await page.locator('.source-tick.pin').count()) === 1 &&
+      (await page.locator('.bookmarks-tab .count').textContent()) === '1',
+    'a pinned line has its own colour, ribbon and tick, and is not counted with the bookmarks of the file',
+    colours.join(' | '),
+  );
+  check(
+    (await pinned()).join(' | ') ===
+      'limiter.go:5 func (l *Limiter) Allow(customer string) bool { return true }' &&
+      (await trail
+        .locator('.trail-row', { hasText: 'Allow' })
+        .locator('.trail-act')
+        .getAttribute('aria-pressed')) === 'true',
+    'the Trail tab lists the pinned line, and the stop of that line shows that it is pinned',
+    (await pinned()).join(' | '),
+  );
+
+  // A line can be bookmarked and pinned together. It then has one ribbon
+  // and one tick in both colours, and the number of a bookmarked line.
+  await numberOf(5).dblclick();
+  await page.locator('.source-line.bookmarked.pinned[data-line="5"]').waitFor();
+  const together = await page.evaluate(() => {
+    const style = (selector) =>
+      getComputedStyle(document.querySelector(selector));
+    return {
+      ribbons: document.querySelectorAll(
+        '.source-line[data-line="5"] .bookmark-mark',
+      ).length,
+      ribbon: style('.source-line[data-line="5"] .bookmark-mark.both')
+        .backgroundImage,
+      tick: style('.source-tick.pin.both').backgroundImage,
+      number: style('.source-line[data-line="5"] .source-num').color,
+      bookmarkNumber: style('.source-line[data-line="3"] .source-num').color,
+      width: document
+        .querySelector('.source-line[data-line="5"] .source-mark')
+        .getBoundingClientRect().width,
+      plainWidth: document
+        .querySelector('.source-line[data-line="1"] .source-mark')
+        .getBoundingClientRect().width,
+    };
+  });
+  check(
+    together.ribbons === 1 &&
+      together.ribbon.includes('gradient') &&
+      together.tick.includes('gradient') &&
+      together.number === together.bookmarkNumber &&
+      together.width === together.plainWidth &&
+      (await page.locator('.bookmarks-tab .count').textContent()) === '2' &&
+      (await pins.count()) === 1,
+    'a line that is bookmarked and pinned has one ribbon and one tick in both colours, in the room one ribbon has',
+    JSON.stringify(together),
+  );
+  await shot('23c-bookmark-and-pin');
+  // Each of the two is removed by its own double click, and the other one
+  // stays.
+  await numberOf(5).dblclick({ modifiers: ['Alt'] });
+  await page
+    .locator('.source-line.bookmarked:not(.pinned)[data-line="5"]')
+    .waitFor();
+  const pinsWithout = await pins.count();
+  await numberOf(5).dblclick({ modifiers: ['Alt'] });
+  await page.locator('.source-line.bookmarked.pinned[data-line="5"]').waitFor();
+  await numberOf(5).dblclick();
+  await page
+    .locator('.source-line.pinned:not(.bookmarked)[data-line="5"]')
+    .waitFor();
+  check(
+    pinsWithout === 0 &&
+      (await pins.count()) === 1 &&
+      (await page.locator('.source-line.bookmarked').count()) === 1,
+    'removing the pin of such a line leaves its bookmark, and removing the bookmark leaves its pin',
+  );
+
+  // A stop is pinned with the button of its row.
+  const flush = trail.locator('.trail-row', { hasText: 'Flush' });
+  await flush.hover();
+  await flush.getByRole('button', { name: 'Pin this line' }).click();
+  await pins.nth(1).waitFor();
+  check(
+    (await pinned())[0] ===
+      'handler.go:34 func (h *Handler) Flush(ctx context.Context) error {',
+    'the pin button of a stop pins its line, and the pinned lines are in the order of their files',
+    (await pinned()).join(' | '),
+  );
+  await pins.first().locator('.trail-go').click();
+  await crumb('handler.go');
+  await atLine(34);
+  check(
+    (await page.locator('.source-line.pinned[data-line="34"]').count()) === 1,
+    'a click on a pinned line goes to it',
+  );
+  await shot('23b-trail-pins');
+
+  // The pinned lines are kept with the folder. The trail is not.
+  await page.keyboard.press(`${mod}+o`);
+  await page.locator('.file-tab.on', { hasText: 'handler.go' }).waitFor();
+  await tab('Trail').click();
+  await pins.nth(1).waitFor();
+  check(
+    (await pinned()).length === 2 &&
+      (await stops()).join(' | ') === '0* handler.go internal/orders',
+    'the pinned lines are there again when the folder is opened again, and the trail starts again',
+    (await stops()).join(' | '),
+  );
+  await pins.first().hover();
+  await pins
+    .first()
+    .getByRole('button', { name: /^Remove the pin from/ })
+    .click();
+  await pins.nth(1).waitFor({ state: 'detached' });
+  check(
+    (await pinned()).join(' | ').startsWith('limiter.go:5 ') &&
+      (await page.locator('.source-line.pinned').count()) === 0,
+    'the button of a pinned line in the list removes the pin',
+    (await pinned()).join(' | '),
   );
 }
 

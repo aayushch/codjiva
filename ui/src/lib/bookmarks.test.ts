@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { bookmarkLabel, nextBookmark, reanchored, toggled } from './bookmarks';
+import {
+  bookmarkLabel,
+  listedPins,
+  nextBookmark,
+  reanchored,
+  toggled,
+  withoutLine,
+} from './bookmarks';
 
 const at = (line: number, text = `line ${line}`) => ({ line, text });
 
@@ -69,5 +76,28 @@ describe('bookmarkLabel', () => {
   it('shows the line number and the code without its indentation', () => {
     expect(bookmarkLabel(at(12, '\treturn nil'))).toBe('12 · return nil');
     expect(bookmarkLabel(at(1, 'x'.repeat(80)))).toBe(`1 · ${'x'.repeat(59)}…`);
+  });
+});
+
+describe('withoutLine', () => {
+  it('removes the bookmark of a line and keeps a list without one as it is', () => {
+    const list = [at(3), at(8)];
+    expect(withoutLine(list, 8)).toEqual([at(3)]);
+    expect(withoutLine(list, 5)).toBe(list);
+  });
+});
+
+describe('listedPins', () => {
+  it('lists the pinned lines of every file in the order of the paths', () => {
+    expect(
+      listedPins({
+        'web/src/cart.ts': [at(4), at(9)],
+        'internal/orders/store.go': [at(6)],
+      }),
+    ).toEqual([
+      { path: 'internal/orders/store.go', ...at(6) },
+      { path: 'web/src/cart.ts', ...at(4) },
+      { path: 'web/src/cart.ts', ...at(9) },
+    ]);
   });
 });

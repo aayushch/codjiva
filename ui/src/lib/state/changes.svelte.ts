@@ -2,8 +2,10 @@
 // instance, `changes`, is shared by the components that need it. The Rust
 // side is `git_changes.rs`.
 //
-// The sidebar has two tabs, and `tab` says which is open. "Files" holds the
-// file tree. "Commits" holds one of two lists.
+// `tab` says which tab of the sidebar is open. "Files" holds the file tree,
+// "Search" finds text in the files (lib/state/search.svelte.ts), "Trail"
+// holds the code trail and the pinned lines (TrailPanel.svelte), and
+// "Commits" holds one of two lists.
 //   - While `listed` is null, it is the list of the commits of the current
 //     branch (CommitList.svelte): `commits`, read from git in parts of
 //     `LOG_PAGE` commits as the user scrolls down.
@@ -18,17 +20,19 @@
 import { api, type GitChangeSet, type GitLogEntry } from '$lib/ipc';
 import type { ChangeTab } from '$lib/changes';
 
+// The tabs of the sidebar.
+export type SideTab = 'files' | 'search' | 'trail' | 'commits';
+
 // How many commits are read from git at a time.
 export const LOG_PAGE = 200;
 
 class ChangesState {
-  // Which tab of the sidebar is open.
-  tab = $state<'files' | 'commits'>('files');
+  // Which tab of the sidebar is open. The Commits tab exists only in a git
+  // repository. App.svelte shows the file tree when `tab` is `commits` and
+  // the open folder is not inside one.
+  tab = $state<SideTab>('files');
   // The commits of the current branch that were read so far, newest first.
   commits = $state.raw<GitLogEntry[]>([]);
-  // The name of the branch that is checked out, or the start of the hash
-  // of the commit that is, when no branch is.
-  branch = $state('');
   // True when the branch has older commits than the last one of `commits`.
   moreCommits = $state(false);
   // True while a part of the list of commits is being read.
@@ -47,7 +51,7 @@ class ChangesState {
   private logAsked = 0;
 
   // True while the search box of the Commits tab is open. The box takes the
-  // place of the two tabs in the head of the sidebar, and holds
+  // place of the tabs in the head of the sidebar, and holds
   // `commitQuery` for the list of commits and `fileQuery` for the list of
   // the files of a change.
   searching = $state(false);
@@ -89,7 +93,6 @@ class ChangesState {
     try {
       const log = await api.gitLog(0, LOG_PAGE);
       if (ticket !== this.logAsked) return;
-      this.branch = log?.branch ?? '';
       const first = log?.commits ?? [];
       const same =
         first.length > 0 &&
@@ -189,7 +192,6 @@ class ChangesState {
     this.tab = 'files';
     this.logAsked++;
     this.commits = [];
-    this.branch = '';
     this.moreCommits = false;
     this.readingCommits = false;
     this.commitsLoaded = false;

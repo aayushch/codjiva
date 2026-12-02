@@ -186,6 +186,17 @@
   // The keys for Back and Forward, as the buttons' labels show them. App.svelte
   // handles the keys.
   const mac = $derived(app.info?.platform === 'macos');
+  // Back and Forward. A click goes through the places the user has been,
+  // one at a time. A click with the Alt key held (Option on a Mac) moves in
+  // the code trail instead (see lib/trail.ts). Back then goes to the stop
+  // the current stop was reached from, at the line where the user followed
+  // the name. Forward goes to the stop under the current stop that the
+  // user was at last. Each button is disabled only when neither kind of
+  // click has somewhere to go.
+  const altClick = $derived(mac ? '⌥-click' : 'Alt+click');
+  // The keys that move in the code trail, which App.svelte handles.
+  const trailBackKey = $derived(mac ? '⌥⌘[' : 'Alt+Shift+←');
+  const trailForwardKey = $derived(mac ? '⌥⌘]' : 'Alt+Shift+→');
   const shown = $derived(
     artifact?.versions.find((v) => v.version === app.shownVersion) ?? null,
   );
@@ -332,17 +343,23 @@
   <span class="history">
     <button
       class="tb-btn tip-start"
-      data-tip="Back ({mac ? '⌘[' : 'Alt+←'})"
+      data-tip="Back ({mac
+        ? '⌘['
+        : 'Alt+←'}) · Back in the trail ({trailBackKey} or {altClick})"
       aria-label="Back"
-      disabled={!app.canGoBack}
-      onclick={() => app.goBack()}><Icon name="back" size={16} /></button
+      disabled={!app.canGoBack && !app.canTrailBack}
+      onclick={(event) => (event.altKey ? app.trailBack() : app.goBack())}
+      ><Icon name="back" size={16} /></button
     >
     <button
       class="tb-btn tip-start"
-      data-tip="Forward ({mac ? '⌘]' : 'Alt+→'})"
+      data-tip="Forward ({mac
+        ? '⌘]'
+        : 'Alt+→'}) · Forward in the trail ({trailForwardKey} or {altClick})"
       aria-label="Forward"
-      disabled={!app.canGoForward}
-      onclick={() => app.goForward()}><Icon name="forward" size={16} /></button
+      disabled={!app.canGoForward && !app.canTrailForward}
+      onclick={(event) => (event.altKey ? app.trailForward() : app.goForward())}
+      ><Icon name="forward" size={16} /></button
     >
   </span>
   {#if app.selectedPipelineId}

@@ -28,6 +28,7 @@ import type {
   GitLogEntry,
   GitSide,
   GitStatus,
+  TextHit,
   FileInfo,
   FileKind,
   JobEvent,
@@ -821,6 +822,7 @@ export const mockApi: Api = {
         openFiles: [],
         selected: null,
         bookmarks: {},
+        pins: {},
       }
     );
   },
@@ -1091,6 +1093,11 @@ export const mockApi: Api = {
       more: commits.length > skip + limit,
     };
   },
+  // The branch of the mock workspace is `main`, unless the end-to-end test
+  // has put another name in `window.__mockGitBranch`.
+  async gitBranch() {
+    return (window as any).__mockGitBranch ?? 'main';
+  },
   async gitBlame(relPath, line) {
     if (!(relPath in FILES) || relPath.startsWith('nav/')) return null;
     return {
@@ -1165,6 +1172,59 @@ export const mockApi: Api = {
       .slice(0, limit);
   },
   async navRefresh() {},
+  // Searches every file of the mock workspace, in the order of their paths,
+  // one line at a time, as the core does. The answer comes a moment later.
+  // The search stops at 2000 matches.
+  async textSearch(query, onEvent) {
+    const source = query.regex
+      ? query.text
+      : query.text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    let pattern: RegExp;
+    try {
+      pattern = new RegExp(
+        query.wholeWord ? `\\b(?:${source})\\b` : source,
+        query.matchCase ? 'g' : 'gi',
+      );
+    } catch (error: any) {
+      // The browser's message ends with the mistake, after the last colon.
+      const reason = String(error?.message ?? error)
+        .split(': ')
+        .pop();
+      throw fail(
+        'bad_pattern',
+        `That regular expression cannot be read: ${reason}.`,
+      );
+    }
+    const limit = 2000;
+    const hits: TextHit[] = [];
+    let files = 0;
+    for (const path of Object.keys(FILES).sort()) {
+      const before = hits.length;
+      fileLines(path).forEach((text, index) => {
+        for (const match of text.matchAll(pattern)) {
+          if (!match[0] || hits.length >= limit) continue;
+          hits.push({
+            path,
+            line: index + 1,
+            column: match.index,
+            endColumn: match.index + match[0].length,
+            text,
+            textColumn: match.index,
+          });
+        }
+      });
+      if (hits.length > before) files++;
+    }
+    await sleep(30);
+    if (hits.length) onEvent({ type: 'found', hits });
+    onEvent({
+      type: 'done',
+      total: hits.length,
+      files,
+      truncated: hits.length >= limit,
+    });
+  },
+  async textSearchCancel() {},
   async suggestCached(relPath) {
     return suggestions.get(relPath) ?? null;
   },

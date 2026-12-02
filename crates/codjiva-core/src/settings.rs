@@ -360,16 +360,22 @@ pub struct Bookmark {
 }
 
 /// What the app keeps about a workspace between two times the user opens
-/// it: the file tabs from left to right, the `path` of the tab that was on
-/// screen, and the bookmarks of each file by the file's path inside the
-/// workspace. The interface shows them again when the user opens the same
+/// it. The interface shows all of it again when the user opens the same
 /// folder.
+///   - `open_files` are the file tabs from left to right.
+///   - `selected` is the `path` of the tab that was on screen.
+///   - `bookmarks` are the bookmarks of each file, by the file's path inside
+///     the workspace.
+///   - `pins` are the pinned lines of each file, by the file's path inside
+///     the workspace. A pinned line is kept like a bookmark. The interface
+///     lists the pinned lines of every file together.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct WorkspaceSession {
     pub open_files: Vec<SessionTab>,
     pub selected: Option<String>,
     pub bookmarks: BTreeMap<String, Vec<Bookmark>>,
+    pub pins: BTreeMap<String, Vec<Bookmark>>,
 }
 
 /// The sessions of all workspaces, by the path of the workspace folder, as
@@ -443,6 +449,13 @@ mod tests {
                     text: "func (h *Handler) Submit() {".to_string(),
                 }],
             )]),
+            pins: BTreeMap::from([(
+                "internal/orders/store.go".to_string(),
+                vec![Bookmark {
+                    line: 6,
+                    text: "func (s *Store) WriteBatch() error {".to_string(),
+                }],
+            )]),
         };
         let of_b = WorkspaceSession {
             open_files: vec![SessionTab {
@@ -452,6 +465,7 @@ mod tests {
             }],
             selected: Some("README.md".into()),
             bookmarks: BTreeMap::new(),
+            pins: BTreeMap::new(),
         };
         remember_workspace(config.path(), &pa, "a").unwrap();
         remember_session(config.path(), &pa, &of_a).unwrap();

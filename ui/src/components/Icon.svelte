@@ -40,7 +40,13 @@
     | 'one-column'
     | 'two-columns'
     | 'pilcrow'
-    | 'ignore-space';
+    | 'ignore-space'
+    | 'branch'
+    | 'files'
+    | 'search-text'
+    | 'commit'
+    | 'trail'
+    | 'pin';
 
   let { name, size = 14 }: { name: Name; size?: number } = $props();
 
@@ -111,6 +117,26 @@
     // The sign for a space (an open box) with a line through it: ignore
     // changes to spaces.
     'ignore-space': 'M2.5 8v3.5h11V8 M4.5 2.5l7 7',
+    // Two pages, one behind the other, each with a folded corner: the files
+    // of the folder.
+    files: 'M6 4.5h4.5l3 3v7H6z M10.5 4.5v3h3 M6 11.5H2.5v-10H7l2 2',
+    // Lines of text with a magnifying glass over their end: find text in
+    // the files.
+    'search-text':
+      'M1.5 3.5h7 M1.5 7h3.5 M1.5 10.5h3.5 M12.5 9a3 3 0 1 1-6 0 3 3 0 0 1 6 0z M11.7 11.2 14 13.5',
+    // A dot on a line: one commit in the history of a branch.
+    commit: 'M1.5 8H5 M11 8h3.5 M11 8a3 3 0 1 1-6 0 3 3 0 0 1 6 0z',
+    // Three dots, each joined to the next by a line that goes down and then
+    // right: the stops of the code trail.
+    trail:
+      'M5 3.5a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0z M10 8a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0z M14 12.5a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0z M3.5 5v3H7 M8.5 9.5v3H11',
+    // A pin with its head at the top right and its point at the bottom
+    // left: pin a line.
+    pin: 'M9.5 2 14 6.5 M10.5 3 6.5 7 3.5 7 9 12.5 9 9.5 13 5.5 M6.2 9.8 2.5 13.5',
+    // A line between two dots, and a third dot on a line that leaves it: a
+    // branch of a git repository.
+    branch:
+      'M6 4a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0z M6 12a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0z M13 5.5a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0z M4.5 5.5v5 M11.5 7c0 2.5-7 1-7 3.5',
   };
 </script>
 

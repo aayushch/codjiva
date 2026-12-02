@@ -24,7 +24,10 @@
   // its type when the code writes one, and the places that use the name,
   // grouped by file. A click on a place shows it in the source view. The
   // name stays selected while the user goes through the places, also into
-  // other files.
+  // other files. In the code trail, each place the user opens from here
+  // becomes a stop under the stop the name was selected at
+  // (`app.followSymbol`). A definition of the name's type is listed there
+  // under the name of the type.
   //
   // How exact the lists are depends on `lookup.basis`.
   //   - `scope`: the name is a parameter or a local variable. Both lists are
@@ -132,12 +135,17 @@
   >
 {/snippet}
 
-{#snippet place(target: NavTarget)}
+{#snippet place(target: NavTarget, name?: string)}
   <button
     class="nav-row"
     class:on={isShown(target)}
     title="{target.path}:{target.line}"
-    onclick={() => app.openSpan(target)}
+    onclick={() =>
+      app.followSymbol(
+        target,
+        target.declaration ? 'declaration' : 'definition',
+        name,
+      )}
   >
     <span class="nav-where"
       >{splitPath(target.path).name}:{target.line}
@@ -195,7 +203,7 @@
     {#if lookup.typeName}
       <div class="kicker">Type · {lookup.typeName}</div>
       {#each lookup.types as target (`${target.path}:${target.line}:${target.column}`)}
-        {@render place(target)}
+        {@render place(target, lookup.typeName)}
       {/each}
     {/if}
 
@@ -246,7 +254,7 @@
           <button
             class="nav-row ref-row"
             class:on={isShown(reference)}
-            onclick={() => app.openSpan(reference)}
+            onclick={() => app.followSymbol(reference, 'reference')}
           >
             <span class="nav-num">{reference.line}</span>
             {@render code(reference.text, reference)}

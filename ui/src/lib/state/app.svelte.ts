@@ -35,7 +35,21 @@ import {
   type WorkspaceInfo,
 } from '$lib/ipc';
 import { FILE_KINDS, isView, PIPELINE_PREFIX, showsFilm } from '$lib/artifacts';
-import { toggled } from '$lib/bookmarks';
+import { listedPins, toggled, withoutLine } from '$lib/bookmarks';
+import {
+  currentStop,
+  emptyTrail,
+  followed,
+  opened,
+  removed,
+  stopBack,
+  stopById,
+  stopForward,
+  visited,
+  type Followed,
+  type Trail,
+  type TrailStop,
+} from '$lib/trail';
 import { isPicture, previewKindOf, type PreviewKind } from '$lib/preview';
 import { gitMarks, NO_MARKS } from '$lib/gitStatus';
 import {
@@ -47,6 +61,7 @@ import {
 } from '$lib/changes';
 import { changes } from './changes.svelte';
 import { diffs } from './diffs.svelte';
+import { search } from './search.svelte';
 import {
   newJob,
   reduceJob,
@@ -205,14 +220,30 @@ export type FilmMoment = {
 // selected and the tab. For the source view it also holds `line`, the line
 // that was marked there, and `top`, the first line that was in view when the
 // user left, so that Back shows the file scrolled as it was. For a film it
-// holds how far the film had played when the user left.
+// holds how far the film had played when the user left. `stop` is the `id`
+// of the stop of the code trail that was current at this place, or null
+// when the trail was empty (see lib/trail.ts).
 export type Place = {
   selected: string;
   tab: ViewTab;
   line: number | null;
   top: number | null;
   filmTime: number | null;
+  stop: number | null;
 };
+
+// Why a change of place happens, for the code trail (see lib/trail.ts).
+// `selectFile` and `openSpan` take one. A change of place without one
+// counts as opening a file.
+//   - `follow`: the user followed a name. `to` is the place the name led
+//     to, which becomes a stop of the trail. `from` is the path of the file
+//     the name was followed in. `parent` is the `id` of the stop the name
+//     was followed from, when the caller knows it. Without `parent`, the
+//     name was followed from the current stop.
+//   - `stop`: the user goes to the stop `id`, which the trail already has.
+export type TrailVia =
+  | { kind: 'follow'; from: string; to: Followed; parent?: number | null }
+  | { kind: 'stop'; id: number };
 
 // The name the user selected in the source view, with what navigation knows
 // about it.
@@ -646,6 +677,23 @@ class AppState {
   // opening an artifact selects its file and then switches the tab. The place
   // is recorded once, when the outermost change has finished.
   private moves = 0;
+  // Why the outermost change of place that is under way happens, for the
+  // code trail. Null when it counts as opening a file.
+  private moveVia: TrailVia | null = null;
+
+  // The code trail of this workspace: how the user went from one place in
+  // the code to another (see lib/trail.ts). The Trail tab of the sidebar
+  // lists it. It is not kept between runs of the app.
+  trail = $state.raw<Trail>(emptyTrail());
+  // The `id` of the stop of the trail that was current when the selected
+  // name (`symbol`) was selected, or null. The places the user opens from
+  // the lists of that name become stops under this stop, also after the
+  // user has gone through some of them.
+  private symbolStop: number | null = null;
+  // Whether the trail has a stop for the toolbar's "back in the trail" and
+  // "forward in the trail" to go to.
+  canTrailBack = $derived(stopBack(this.trail) != null);
+  canTrailForward = $derived(stopForward(this.trail) != null);
 
   sidebarWidth = $state(280);
   // Whether the user has the sidebar and the inspector showing. Each can be
@@ -798,12 +846,15 @@ class AppState {
   }
 
   // Runs a change of what is on screen, and records the place it leads to for
-  // the Back and Forward buttons. Every method that selects something or
-  // switches the tab goes through here.
-  private async move(change: () => Promise<void>) {
+  // the Back and Forward buttons and for the code trail. Every method that
+  // selects something or switches the tab goes through here. `via` says why
+  // the place changes, for the trail. It counts only on the outermost
+  // change, when a change is made of others.
+  private async move(change: () => Promise<void>, via: TrailVia | null = null) {
     if (this.moves === 0) {
       this.leavePlace();
       this.cameFrom = this.selected;
+      this.moveVia = via;
       // Going anywhere else ends the showing of a visual of a part of a file
       // in the editor area.
       this.spotlight = null;
@@ -814,11 +865,110 @@ class AppState {
     } finally {
       this.moves--;
       if (this.moves === 0) {
+        // The trail comes first, because the place that is recorded holds
+        // the stop that is current now.
+        this.noteTrail(this.moveVia);
         this.recordPlace();
         this.noteOpenFile();
         this.saveSession();
       }
     }
+  }
+
+  // Brings the code trail in line with what is on screen. It is called at
+  // the end of every change of place, and `via` says why the place changed.
+  // The trail holds files only, so nothing changes while a folder, a
+  // pipeline or a change tab is selected.
+  //   - `via` names a stop, and the file of that stop is on screen. That
+  //     stop becomes the current one.
+  //   - `via` says the user followed a name to its definition or its
+  //     declaration. The place becomes a stop under the stop the name was
+  //     followed from.
+  //   - `via` says the user followed a name to one of its references. The
+  //     same happens, unless the reference is in the file that was on
+  //     screen already. Such a move inside a file adds no stop.
+  //   - Otherwise the user opened a file. If the current stop is in that
+  //     file, nothing changes. If not, the stop of that file becomes the
+  //     current one, and the file gets a stop if it has none.
+  private noteTrail(via: TrailVia | null) {
+    const path = this.selected;
+    if (!path || path.endsWith('/')) return;
+    if (path.startsWith(PIPELINE_PREFIX) || isChangeTab(path)) return;
+    if (via?.kind === 'stop' && stopById(this.trail, via.id)?.path === path) {
+      this.trail = visited(this.trail, via.id);
+      return;
+    }
+    if (via?.kind === 'follow' && via.to.path === path) {
+      if (via.to.how === 'reference' && this.cameFrom === path) return;
+      // The place the name was followed at is no new stop either. It is
+      // listed among the definitions of a name that was selected at its
+      // own definition.
+      if (via.from === path && via.to.line === via.to.fromLine) return;
+      // The stop the name was followed from. When the trail has no stop in
+      // the file the name was followed in, that file gets one first.
+      let trail = this.trail;
+      let parent = stopById(trail, via.parent ?? null) ?? currentStop(trail);
+      if (!parent || parent.path !== via.from) {
+        trail = opened(trail, via.from);
+        parent = currentStop(trail);
+      }
+      if (parent) this.trail = followed(trail, parent.id, via.to);
+      return;
+    }
+    if (currentStop(this.trail)?.path !== path)
+      this.trail = opened(this.trail, path);
+  }
+
+  // Goes to the stop `id` of the code trail and makes it the current stop.
+  //   - A stop the user came to by following a name is shown at its line.
+  //     With `line`, that line of the stop's file is shown in its place.
+  //   - A file the user opened is shown in the source view, at the line its
+  //     file tab was at when it has one.
+  // A stop whose file is no longer there is taken out of the trail, and the
+  // user is told.
+  async goToStop(id: number, line?: number | null) {
+    const stop = stopById(this.trail, id);
+    if (!stop) return;
+    if (!(await this.fileOrPipelineExists(stop.path))) {
+      this.trail = removed(this.trail, id);
+      this.notify(`${stop.path} is no longer there.`);
+      return;
+    }
+    const via: TrailVia = { kind: 'stop', id };
+    const at = line ?? stop.line;
+    if (at != null) return this.selectFile(stop.path, at, undefined, via);
+    await this.move(async () => {
+      if (this.selected !== stop.path) {
+        const tab = this.openFiles.find((one) => one.path === stop.path);
+        await this.selectFileAgain(
+          stop.path,
+          tab?.view === 'source' && tab.line != null ? tab.line : undefined,
+        );
+      }
+      if (this.tab !== 'source') await this.setTab('source');
+    }, via);
+  }
+
+  // Goes to the stop the current stop was reached from, at the line on
+  // which the user followed the name. Does nothing when the current stop is
+  // a file the user opened.
+  async trailBack() {
+    const here = currentStop(this.trail);
+    const back = stopBack(this.trail);
+    if (here && back) await this.goToStop(back.id, here.fromLine);
+  }
+
+  // Goes to the stop under the current stop that the user was at last. Does
+  // nothing when the current stop has no stop under it.
+  async trailForward() {
+    const next = stopForward(this.trail);
+    if (next) await this.goToStop(next.id);
+  }
+
+  // Empties the code trail.
+  clearTrail() {
+    this.trail = emptyTrail();
+    this.symbolStop = null;
   }
 
   // Keeps the file tabs of the open workspace, and which of them is on
@@ -840,6 +990,7 @@ class AppState {
           .filter((file) => !isChangeTab(file.path)),
         selected: selected && isChangeTab(selected) ? null : selected,
         bookmarks: $state.snapshot(this.bookmarks),
+        pins: $state.snapshot(this.pins),
       })
       .catch(() => {});
   }
@@ -1014,12 +1165,66 @@ class AppState {
   }
 
   // Adds a bookmark on `line` of the file at `path`, or removes the one that
-  // is there. `text` is the code of that line.
+  // is there. `text` is the code of that line. A pin on the same line is
+  // left as it is, because a line can be bookmarked and pinned together.
   toggleBookmark(path: string, line: number, text: string) {
     const before = this.bookmarksOf(path);
     const after = toggled(before, line, text);
     this.setBookmarks(path, after);
     if (after.length < before.length) this.unmarkLine(path, [line]);
+  }
+
+  // The pinned lines of the open workspace: for each file that has any, by
+  // its path inside the workspace, the lines the user pinned in the source
+  // view, ordered by line. A pinned line is kept like a bookmark (see
+  // lib/bookmarks.ts) and has its own colour in the source view. The Trail
+  // tab of the sidebar lists the pinned lines of every file together
+  // (`allPins`). They are kept with the file tabs on this computer, and
+  // are not written into the workspace.
+  pins = $state<Record<string, Bookmark[]>>({});
+  allPins = $derived(listedPins(this.pins));
+
+  // The pinned lines of the file at `path`. A file without any gives the
+  // same empty list every time.
+  pinsOf(path: string): Bookmark[] {
+    return this.pins[path] ?? NO_BOOKMARKS;
+  }
+
+  // Makes `list` the pinned lines of the file at `path` and keeps them for
+  // the next time the folder is opened. An empty list removes the file's
+  // entry. Nothing happens when `list` is the list the file already has.
+  setPins(path: string, list: Bookmark[]) {
+    if (list === this.pinsOf(path)) return;
+    if (list.length) this.pins[path] = list;
+    else delete this.pins[path];
+    this.saveSession();
+  }
+
+  // Pins `line` of the file at `path`, or removes the pin that is there.
+  // `text` is the code of that line. A bookmark on the same line is left as
+  // it is, because a line can be bookmarked and pinned together.
+  togglePin(path: string, line: number, text: string) {
+    const before = this.pinsOf(path);
+    const after = toggled(before, line, text);
+    this.setPins(path, after);
+    if (after.length < before.length) this.unmarkLine(path, [line]);
+  }
+
+  // Removes the pin on `line` of the file at `path`, if there is one.
+  removePin(path: string, line: number) {
+    const before = this.pinsOf(path);
+    const after = withoutLine(before, line);
+    if (after === before) return;
+    this.setPins(path, after);
+    this.unmarkLine(path, [line]);
+  }
+
+  // Pins the line of a stop of the code trail. Does nothing for a file the
+  // user opened, which has no line, and for a line that is pinned already.
+  pinStop(stop: TrailStop) {
+    if (stop.line == null) return;
+    if (this.pinsOf(stop.path).some((pin) => pin.line === stop.line)) return;
+    this.togglePin(stop.path, stop.line, stop.text);
   }
 
   // Removes every bookmark of the file at `path`.
@@ -1029,10 +1234,10 @@ class AppState {
     this.unmarkLine(path, lines);
   }
 
-  // Going to a bookmark highlights its line in the source view, as every
-  // jump to a line does (`sourceLine`). When the bookmark is removed, that
-  // highlight is removed with it. `lines` are the lines of the file at
-  // `path` whose bookmarks were removed. The highlight stays when it is on
+  // Going to a bookmark or to a pinned line highlights its line in the source
+  // view, as every jump to a line does (`sourceLine`). When the bookmark or the
+  // pin is removed, that highlight is removed with it. `lines` are the lines of
+  // the file at `path` that lost theirs. The highlight stays when it is on
   // another line or the file is not the one on screen.
   private unmarkLine(path: string, lines: number[]) {
     if (path !== this.selected || this.sourceLine == null) return;
@@ -1057,6 +1262,7 @@ class AppState {
       remembered = tabsOfSession(session.openFiles);
       selected = session.selected;
       this.bookmarks = session.bookmarks ?? {};
+      this.pins = session.pins ?? {};
     } catch {
       return;
     }
@@ -1399,6 +1605,7 @@ class AppState {
       line: this.tab === 'source' ? this.sourceLine : null,
       top: null,
       filmTime: null,
+      stop: this.trail.current,
     };
     const here = this.places[this.placeIndex];
     if (
@@ -1406,8 +1613,10 @@ class AppState {
       here.selected === place.selected &&
       here.tab === place.tab &&
       here.line === place.line
-    )
+    ) {
+      here.stop = place.stop;
       return;
+    }
     this.places = [...this.places.slice(0, this.placeIndex + 1), place].slice(
       -PLACES_KEPT,
     );
@@ -1498,6 +1707,11 @@ class AppState {
     } finally {
       this.moves--;
       this.noteOpenFile();
+      // The stop of the code trail that was current at this place becomes
+      // the current one again, when the trail still has it.
+      this.noteTrail(
+        place.stop == null ? null : { kind: 'stop', id: place.stop },
+      );
     }
   }
 
@@ -2035,6 +2249,10 @@ class AppState {
   // True when the open workspace is inside a git repository, which is known
   // once git has answered for the first time.
   gitRepo = $state(false);
+  // The name of the branch that is checked out in that repository, which
+  // the title bar shows. When no branch is checked out, it is the start of
+  // the hash of the commit that is. It is empty when git cannot say.
+  gitBranch = $state('');
   gitMarks = $derived(
     this.gitEntries.length ? gitMarks(this.gitEntries) : NO_MARKS,
   );
@@ -2049,10 +2267,11 @@ class AppState {
   // have changed after git read them.
   private gitAskAgain = false;
 
-  // Asks git for the changed files of the workspace and keeps the answer in
-  // `gitEntries`. It is called when a folder is opened, when a watched
-  // folder changes on disk, and when the window comes to the front. Git is
-  // asked by one call at a time.
+  // Asks git for the changed files of the workspace and for the branch that
+  // is checked out, and keeps the answers in `gitEntries` and `gitBranch`.
+  // It is called when a folder is opened, when a watched folder changes on
+  // disk, and when the window comes to the front. Git is asked by one call
+  // at a time.
   async refreshGit() {
     if (!this.workspace) return;
     if (this.gitAsking) {
@@ -2062,11 +2281,17 @@ class AppState {
     this.gitAsking = true;
     const root = this.workspace.root;
     try {
-      const entries = await api.gitStatus();
+      // A failure to read the branch leaves the title bar without one. The
+      // changed files are still shown.
+      const [entries, branch] = await Promise.all([
+        api.gitStatus(),
+        api.gitBranch().catch(() => null),
+      ]);
       // The answer is dropped when another folder was opened meanwhile.
       if (this.workspace?.root === root) {
         this.gitEntries = entries ?? [];
         this.gitRepo = entries != null;
+        this.gitBranch = branch ?? '';
         this.gitChecks++;
       }
     } catch {
@@ -2108,11 +2333,15 @@ class AppState {
       this.fileInfo = null;
       this.openFiles = [];
       this.bookmarks = {};
+      this.pins = {};
+      this.clearTrail();
       this.gitEntries = [];
       this.gitRepo = false;
+      this.gitBranch = '';
       this.diffs = {};
       diffs.reset();
       changes.reset();
+      search.reset();
       this.menu = null;
       this.tab = 'visual';
       this.workspace = info;
@@ -2150,11 +2379,15 @@ class AppState {
     this.fileInfo = null;
     this.openFiles = [];
     this.bookmarks = {};
+    this.pins = {};
+    this.clearTrail();
     this.gitEntries = [];
     this.gitRepo = false;
+    this.gitBranch = '';
     this.diffs = {};
     diffs.reset();
     changes.reset();
+    search.reset();
     this.menu = null;
     this.places = [];
     this.placeIndex = -1;
@@ -2243,6 +2476,8 @@ class AppState {
       return;
     }
     if (now?.search === 'running') api.navCancel().catch(() => {});
+    const here = currentStop(this.trail);
+    this.symbolStop = here?.path === path ? here.id : null;
     this.symbol = {
       path,
       lookup,
@@ -2324,7 +2559,19 @@ class AppState {
       target.path === path &&
       target.line === lookup.line &&
       target.column === lookup.column;
-    if (target && lookup.certain && !isHere) return this.openSpan(target);
+    if (target && lookup.certain && !isHere)
+      return this.openSpan(target, {
+        kind: 'follow',
+        from: path,
+        to: {
+          path: target.path,
+          line: target.line,
+          text: target.text,
+          name: lookup.name,
+          how: target.declaration ? 'declaration' : 'definition',
+          fromLine: line,
+        },
+      });
     this.setSymbol(path, lookup);
     this.inspectorOpen = true;
     if (!target)
@@ -2338,12 +2585,46 @@ class AppState {
   }
 
   // Shows a place in the source viewer: the file at `path`, scrolled to the
-  // line of `span`, with the characters of `span` marked.
-  openSpan(place: NavSpan & { path: string }): Promise<void> {
-    return this.selectFile(place.path, place.line, {
-      line: place.line,
-      column: place.column,
-      endColumn: place.endColumn,
+  // line of `span`, with the characters of `span` marked. `via` says why,
+  // for the code trail (see `TrailVia`).
+  openSpan(place: NavSpan & { path: string }, via?: TrailVia): Promise<void> {
+    return this.selectFile(
+      place.path,
+      place.line,
+      {
+        line: place.line,
+        column: place.column,
+        endColumn: place.endColumn,
+      },
+      via,
+    );
+  }
+
+  // Shows a place from the lists of the selected name (`symbol`): one of
+  // its definitions, or with `how` set to `reference` one of the places
+  // that use it. `text` of the place is its line of code. `name` is the
+  // name the place belongs to, when it is not the selected name itself, as
+  // for a definition of the selected name's type. In the code trail, the
+  // place becomes a stop under the stop the name was selected at.
+  followSymbol(
+    place: NavSpan & { path: string; text: string },
+    how: 'definition' | 'declaration' | 'reference',
+    name?: string,
+  ): Promise<void> {
+    const symbol = this.symbol;
+    if (!symbol) return this.openSpan(place);
+    return this.openSpan(place, {
+      kind: 'follow',
+      from: symbol.path,
+      parent: this.symbolStop,
+      to: {
+        path: place.path,
+        line: place.line,
+        text: place.text,
+        name: name ?? symbol.lookup.name,
+        how,
+        fromLine: symbol.lookup.line,
+      },
     });
   }
 
@@ -2367,10 +2648,16 @@ class AppState {
 
   // Selects a file, expanding the folders above it so its row is visible.
   // `line` scrolls the source viewer to that line and switches to it. `span`
-  // names the characters of that line to mark.
-  async selectFile(relPath: string, line?: number, span?: NavSpan) {
+  // names the characters of that line to mark. `via` says why the file is
+  // selected, for the code trail (see `TrailVia`).
+  async selectFile(
+    relPath: string,
+    line?: number,
+    span?: NavSpan,
+    via?: TrailVia,
+  ) {
     if (relPath.endsWith('/')) return this.selectFolder(relPath);
-    await this.move(() => this.showFile(relPath, line, span));
+    await this.move(() => this.showFile(relPath, line, span), via);
   }
 
   // Selects a file the user was on before, through its file tab or with

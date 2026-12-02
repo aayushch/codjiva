@@ -71,6 +71,19 @@
   // changed each one is put on the line that has its code now (`reanchored`
   // in lib/bookmarks.ts).
   //
+  // Pinned lines. A double click on a line number with the Alt key held
+  // (Option on a Mac) pins that line, and a second one removes the pin. The
+  // menu of a right-click on a name has a command for the same. A pinned
+  // line has a cyan number, a cyan ribbon in front of it and a cyan tick on
+  // the right edge of the view. A line can be bookmarked and pinned
+  // together. Such a line has an amber number, one ribbon that is amber
+  // above and cyan below, and one tick that is amber on the left and cyan
+  // on the right. The pinned lines of all files are listed
+  // together in the Trail tab of the sidebar (TrailPanel.svelte). The app
+  // keeps them between runs (`app.pins`) and puts them on the right line
+  // after the file changed, as it does for bookmarks. F2 and the bookmark
+  // button of the toolbar leave them out.
+  //
   // The last change of a line. A click on a line asks git who changed that
   // line last, and the answer is written after the code of the line in a
   // muted colour: the author, how long ago, and the first line of the commit
@@ -203,10 +216,12 @@
         endings = endingsOf(content.text);
         lines = html;
         truncated = content.truncated;
-        // The file may have changed since its bookmarks were made.
+        // The file may have changed since its bookmarks and its pinned
+        // lines were made.
         const marks = app.bookmarksOf(path);
         const now = reanchored(marks, text);
         if (now !== marks) app.setBookmarks(path, now);
+        app.setPins(path, reanchored(app.pinsOf(path), text));
         problem = null;
         shownPath = path;
         loading = false;
@@ -622,15 +637,22 @@
   const bookmarks = $derived(app.bookmarksOf(relPath));
   const bookmarked = $derived(new Set(bookmarks.map((mark) => mark.line)));
 
+  // The pinned lines of the file on screen, and the lines they are on.
+  const pins = $derived(app.pinsOf(relPath));
+  const pinned = $derived(new Set(pins.map((pin) => pin.line)));
+
   // A double click on a line number adds a bookmark to its line, or removes
-  // the one that is there.
+  // the one that is there. With the Alt key held it pins the line, or
+  // removes the pin that is there.
   function onDoubleClick(event: MouseEvent) {
     const row = (event.target as Element)
       .closest('.source-num')
       ?.closest<HTMLElement>('.source-line');
     if (!row) return;
     const number = Number(row.dataset.line);
-    app.toggleBookmark(relPath, number, text[number - 1] ?? '');
+    const code = text[number - 1] ?? '';
+    if (event.altKey) app.togglePin(relPath, number, code);
+    else app.toggleBookmark(relPath, number, code);
   }
 
   // Goes to the next bookmark of the file, or with `forward` false to the
@@ -765,6 +787,12 @@
       items.push({
         label: 'Find references',
         action: () => app.findReferences(relPath, line, column),
+      });
+      items.push({
+        label: pinned.has(line)
+          ? 'Remove the pin from this line'
+          : 'Pin this line',
+        action: () => app.togglePin(relPath, line, text[line - 1] ?? ''),
       });
     }
     if (scope) {
@@ -940,7 +968,14 @@
     // of the search itself. Command and Control both count, as for the
     // app's other keys in App.svelte.
     const command = event.metaKey || event.ctrlKey;
-    if (command && !event.altKey && event.key.toLowerCase() === 'f') {
+    // With Shift as well, the key finds text in every file. App.svelte
+    // handles that.
+    if (
+      command &&
+      !event.altKey &&
+      !event.shiftKey &&
+      event.key.toLowerCase() === 'f'
+    ) {
       event.preventDefault();
       openFind();
       return;
@@ -1167,7 +1202,7 @@
   {:else if loading}
     <div class="source-note">Reading…</div>
   {:else}
-    {#if bookmarks.length || findTicks.length || useTicks.length}
+    {#if bookmarks.length || pins.length || findTicks.length || useTicks.length}
       <!-- The ticks stay at the right edge of the view while the code
            scrolls under them. A press on a tick is not a press in the code.
            The ticks of the search are drawn first, so that the tick of a
@@ -1222,6 +1257,20 @@
             }}
           ></button>
         {/each}
+        {#each pins as pin (pin.line)}
+          <button
+            class="source-tick pin"
+            class:both={bookmarked.has(pin.line)}
+            style:top="{tickTop(pin.line)}px"
+            title="Pinned line {pin.line}"
+            aria-label="Go to the pinned line {pin.line}"
+            onmousedown={(event) => event.stopPropagation()}
+            onclick={(event) => {
+              event.stopPropagation();
+              app.selectFile(relPath, pin.line);
+            }}
+          ></button>
+        {/each}
       </div>
     {/if}
     <div
@@ -1240,6 +1289,7 @@
             class="source-line"
             class:ref={number === line}
             class:bookmarked={bookmarked.has(number)}
+            class:pinned={pinned.has(number)}
             class:found={!canMark && matches[findIndex]?.line === number}
             class:in-scope={!!openNow &&
               number >= openNow.startLine &&
@@ -1261,7 +1311,10 @@
                   )}"
                   onmousedown={(event) => event.stopPropagation()}
                   onclick={(event) => openMark(event, found)}
-                ></button>{:else if bookmarked.has(number)}<span
+                ></button>{:else if pinned.has(number)}<span
+                  class="bookmark-mark pin"
+                  class:both={bookmarked.has(number)}
+                ></span>{:else if bookmarked.has(number)}<span
                   class="bookmark-mark"
                 ></span>{/if}</span
             ><span class="source-num" style:width="{gutter + 2}ch"

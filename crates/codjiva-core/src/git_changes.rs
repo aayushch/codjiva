@@ -438,6 +438,20 @@ pub fn log(ws: &Workspace, skip: usize, limit: usize) -> Option<Log> {
     let mut commits = parse_log(&git(ws, &args).unwrap_or_default());
     let more = commits.len() > limit;
     commits.truncate(limit);
+    Some(Log {
+        branch: branch(ws).unwrap_or_default(),
+        commits,
+        more,
+    })
+}
+
+/// The name of the branch that is checked out in the repository of the
+/// workspace. When no branch is checked out, it is the start of the hash of
+/// the commit that is checked out.
+///
+/// Returns `None` when git cannot say: git is not installed, the workspace
+/// folder is not inside a repository, or the repository has no commit yet.
+pub fn branch(ws: &Workspace) -> Option<String> {
     let name = git(ws, &["rev-parse", "--abbrev-ref", "HEAD"])
         .map(|name| name.trim().to_string())
         .unwrap_or_default();
@@ -449,11 +463,7 @@ pub fn log(ws: &Workspace, skip: usize, limit: usize) -> Option<Log> {
     } else {
         name
     };
-    Some(Log {
-        branch,
-        commits,
-        more,
-    })
+    (!branch.is_empty()).then_some(branch)
 }
 
 #[cfg(test)]
@@ -704,6 +714,7 @@ mod tests {
         let ws = Workspace::open(root).unwrap();
         let all = log(&ws, 0, 50).expect("a repository");
         assert_eq!(all.branch, "main");
+        assert_eq!(branch(&ws).as_deref(), Some("main"));
         assert!(!all.more);
         // The two commits in the middle were made within one second, so
         // git may list them in either order.
@@ -745,6 +756,11 @@ mod tests {
         let detached = log(&ws, 0, 1).unwrap();
         assert!(all.commits[0].commit.starts_with(&detached.branch));
         assert!(detached.branch.len() >= 7);
+        assert_eq!(branch(&ws), Some(detached.branch));
+
+        // A folder outside a repository has no branch.
+        let plain = tempfile::tempdir().unwrap();
+        assert_eq!(branch(&Workspace::open(plain.path()).unwrap()), None);
     }
 
     #[test]
