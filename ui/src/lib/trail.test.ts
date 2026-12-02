@@ -33,13 +33,17 @@ const definition = (
   fromLine,
 });
 
-// The list as text, one stop on a line, indented by its depth, with a star
-// on the current stop.
-const drawn = (trail: Trail) =>
-  trailRows(trail).map(
-    ({ stop, depth }) =>
-      '  '.repeat(depth) +
+// The list as text, one stop on a line, with a star on the current stop. A
+// row is indented by its level. A row that starts a branch has a dot in
+// front of its name, and a row that continues from the row above has a
+// bar. A file that has stops under it has their number after its name.
+const drawn = (trail: Trail, closed?: ReadonlySet<number>) =>
+  trailRows(trail, closed).map(
+    ({ stop, level, start, under }) =>
+      '  '.repeat(level) +
+      (stop.parent == null ? '' : start ? '• ' : '| ') +
       (stop.name ?? stop.path) +
+      (under ? ` (${under})` : '') +
       (stop.id === trail.current ? ' *' : ''),
   );
 
@@ -60,10 +64,62 @@ function investigation(): Trail {
 describe('the code trail', () => {
   it('puts a followed name under the stop it was followed from', () => {
     expect(drawn(investigation())).toEqual([
-      HANDLER,
-      '  Allow',
-      '    refill',
-      '  WriteBatch *',
+      `${HANDLER} (3)`,
+      '  • Allow',
+      '  | refill',
+      '  • WriteBatch *',
+    ]);
+  });
+
+  it('sets a row in only where a stop has several stops under it', () => {
+    // Four names are followed one after the other.
+    let trail = opened(emptyTrail(), HANDLER);
+    for (const name of ['Allow', 'refill', 'clock', 'now'])
+      trail = followed(
+        trail,
+        trail.current!,
+        definition(LIMITER, name.length * 7, name, 3),
+      );
+    expect(drawn(trail)).toEqual([
+      `${HANDLER} (4)`,
+      '  • Allow',
+      '  | refill',
+      '  | clock',
+      '  | now *',
+    ]);
+    expect(trailRows(trail).map((row) => row.more)).toEqual([
+      true,
+      true,
+      true,
+      true,
+      false,
+    ]);
+    // A second name is followed from `refill`, so the two stops under it
+    // each start a branch.
+    const refill = trail.stops.find((stop) => stop.name === 'refill')!;
+    trail = followed(trail, refill.id, definition(STORE, 6, 'WriteBatch', 9));
+    expect(drawn(trail)).toEqual([
+      `${HANDLER} (5)`,
+      '  • Allow',
+      '  | refill',
+      '    • clock',
+      '    | now',
+      '    • WriteBatch *',
+    ]);
+  });
+
+  it('leaves out the stops under a file that is closed', () => {
+    let trail = investigation();
+    trail = opened(trail, 'README.md');
+    const handler = trail.stops.find((stop) => stop.path === HANDLER)!;
+    const rows = trailRows(trail, new Set([handler.id]));
+    expect(drawn(trail, new Set([handler.id]))).toEqual([
+      `${HANDLER} (3)`,
+      'README.md *',
+    ]);
+    expect(rows.map((row) => [row.open, row.more])).toEqual([
+      [false, false],
+      [true, false],
     ]);
   });
 
@@ -72,10 +128,10 @@ describe('the code trail', () => {
     trail = opened(trail, 'README.md');
     trail = opened(trail, HANDLER);
     expect(drawn(trail)).toEqual([
-      HANDLER + ' *',
-      '  Allow',
-      '    refill',
-      '  WriteBatch',
+      `${HANDLER} (3) *`,
+      '  • Allow',
+      '  | refill',
+      '  • WriteBatch',
       'README.md',
     ]);
   });
@@ -113,7 +169,11 @@ describe('the code trail', () => {
     let trail = investigation();
     const allow = trail.stops.find((stop) => stop.name === 'Allow')!;
     trail = removed(visited(trail, allow.id), allow.id);
-    expect(drawn(trail)).toEqual([HANDLER + ' *', '  refill', '  WriteBatch']);
+    expect(drawn(trail)).toEqual([
+      `${HANDLER} (2) *`,
+      '  • refill',
+      '  • WriteBatch',
+    ]);
     // Without the file, the stops under it are files the user opened.
     trail = removed(trail, trail.current!);
     expect(drawn(trail)).toEqual(['refill', 'WriteBatch']);

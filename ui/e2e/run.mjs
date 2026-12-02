@@ -7338,8 +7338,8 @@ const words = async (locator) =>
     page.locator(`.source-line.ref[data-line="${line}"]`).waitFor();
   const numberOf = (line) =>
     page.locator(`.source-line[data-line="${line}"] .source-num`);
-  // Each stop of the trail as its depth, a star when it is the current
-  // stop, and its text.
+  // Each row of the trail as its level, a star when it is drawn as chosen,
+  // and its text.
   const stops = async () =>
     (
       await trail
@@ -7347,7 +7347,7 @@ const words = async (locator) =>
         .evaluateAll((rows) =>
           rows.map(
             (row) =>
-              (row.style.getPropertyValue('--depth') || '0') +
+              row.dataset.level +
               (row.classList.contains('on') ? '*' : '') +
               ' ' +
               row.querySelector('.trail-go').innerText,
@@ -7577,6 +7577,126 @@ const words = async (locator) =>
       (await page.locator('.source-line.pinned').count()) === 0,
     'the button of a pinned line in the list removes the pin',
     (await pinned()).join(' | '),
+  );
+
+  // Names that are followed one after the other stay in one column, and a
+  // row is set in only under a stop that has several stops under it. The
+  // file has four functions: One calls Two, and Two calls Three and Four.
+  await followClick(await pointOf(24, 'Allow'));
+  await crumb('limiter.go');
+  await page.evaluate(() =>
+    window.__mockSetFile(
+      'nav/chain.go',
+      [
+        'package nav',
+        '',
+        'func One() int {',
+        '\treturn Two()',
+        '}',
+        '',
+        'func Two() int {',
+        '\treturn Three() + Four()',
+        '}',
+        '',
+        'func Three() int {',
+        '\treturn 3',
+        '}',
+        '',
+        'func Four() int {',
+        '\treturn 4',
+        '}',
+        '',
+      ].join('\n'),
+    ),
+  );
+  await page.keyboard.press(`${mod}+KeyP`);
+  await page.locator('.dialog.quick .input').fill('nav/chain');
+  await page.locator('.quick-row').first().waitFor();
+  await page.keyboard.press('Enter');
+  await crumb('chain.go');
+  await page.locator('.tab.source-tab').click();
+  await page.locator('.source-line[data-line="4"] .source-text').waitFor();
+  // How each row under a file is drawn: a dot for a row that starts a
+  // branch, and a bar for a row that continues from the row above it.
+  const drawn = () =>
+    trail
+      .locator('.trail-row:not(.file)')
+      .evaluateAll((rows) =>
+        rows
+          .map(
+            (row) =>
+              (row.querySelector('.trail-rail:last-child.start') ? '•' : '|') +
+              row.querySelector('.trail-go .name').innerText,
+          )
+          .join(' '),
+      );
+  const foldOf = (name) =>
+    trail.locator('.trail-row.file', { hasText: name }).locator('.trail-fold');
+  check(
+    (await stops()).join(' | ') ===
+      '0 handler.go internal/orders | 0* chain.go nav' &&
+      (await foldOf('handler.go').getAttribute('aria-expanded')) === 'false' &&
+      (await trail
+        .locator('.trail-row.file', { hasText: 'handler.go' })
+        .locator('.trail-count')
+        .innerText()) === '1' &&
+      (await foldOf('chain.go').getAttribute('aria-expanded')) === null,
+    'a file that does not hold the current stop is one row with the number of its stops',
+    (await stops()).join(' | '),
+  );
+  await followClick(await pointOf(4, 'Two'));
+  await atLine(7);
+  await followClick(await pointOf(8, 'Three'));
+  await atLine(11);
+  const inOneColumn =
+    '0 handler.go internal/orders | 0 chain.go nav | ' +
+    '1 Two chain.go:7 | 1* Three chain.go:11';
+  const chain = `${(await stops()).join(' | ')} / ${await drawn()}`;
+  check(
+    chain === `${inOneColumn} / •Two |Three`,
+    'names followed one after the other are rows in one column, joined by a line',
+    chain,
+  );
+  await page.keyboard.press('Alt+Shift+ArrowLeft');
+  await atLine(8);
+  await followClick(await pointOf(8, 'Four'));
+  await atLine(15);
+  const fork = `${(await stops()).join(' | ')} / ${await drawn()}`;
+  check(
+    fork ===
+      '0 handler.go internal/orders | 0 chain.go nav | 1 Two chain.go:7 | ' +
+        '2 Three chain.go:11 | 2* Four chain.go:15 / •Two •Three •Four',
+    'a second name followed from the same stop sets both rows in by one step, each with a dot',
+    fork,
+  );
+  await shot('23d-trail-columns');
+
+  // The arrow of a file hides its stops and shows them.
+  await foldOf('handler.go').click();
+  const bothOpen = (await stops()).length;
+  await foldOf('chain.go').click();
+  const hidden = (await stops()).join(' | ');
+  check(
+    bothOpen === 6 &&
+      hidden ===
+        '0 handler.go internal/orders | 1 Allow limiter.go:5 | 0* chain.go nav' &&
+      (await trail
+        .locator('.trail-row.file', { hasText: 'chain.go' })
+        .locator('.trail-count')
+        .innerText()) === '3',
+    'the arrow of a file shows its stops and hides them, and a file that hides the current stop is drawn as chosen',
+    hidden,
+  );
+  // Another current stop in a file shows the stops of that file again.
+  await page.keyboard.press('Alt+Shift+ArrowLeft');
+  await atLine(8);
+  check(
+    (await stops()).join(' | ') ===
+      '0 handler.go internal/orders | 1 Allow limiter.go:5 | ' +
+        '0 chain.go nav | 1* Two chain.go:7 | 2 Three chain.go:11 | ' +
+        '2 Four chain.go:15',
+    'when another stop of a file becomes the current one, the file shows its stops again',
+    (await stops()).join(' | '),
   );
 }
 

@@ -82,7 +82,7 @@ export const currentStop = (trail: Trail): TrailStop | null =>
   stopById(trail, trail.current);
 
 // The stop without a parent that is at the top of the tree `stop` is in.
-function rootOf(trail: Trail, stop: TrailStop): TrailStop {
+export function rootOf(trail: Trail, stop: TrailStop): TrailStop {
   let at = stop;
   for (;;) {
     const parent = stopById(trail, at.parent);
@@ -202,25 +202,87 @@ export function stopForward(trail: Trail): TrailStop | null {
   return last;
 }
 
-// The stops in the order the list shows them, each with how deep it is in
-// its tree. A file the user opened has depth 0. A stop is followed by the
-// stops under it, and stops with the same parent are in the order they
-// were added.
-export function trailRows(trail: Trail): { stop: TrailStop; depth: number }[] {
+// One row of the list of the trail.
+export type TrailRow = {
+  stop: TrailStop;
+  // How many steps the row is set in from the left edge. See `trailRows`.
+  level: number;
+  // True when the row is the first row of a branch, which the list draws
+  // with a dot. False for a file the user opened, and for a stop that
+  // continues from the row directly above it, which the list draws with a
+  // line.
+  start: boolean;
+  // True when the list has a row for a stop under this one.
+  more: boolean;
+  // For a file the user opened, how many stops are under it, at any depth.
+  // 0 for every other stop.
+  under: number;
+  // For a file the user opened, whether the stops under it are listed.
+  // True for every other stop.
+  open: boolean;
+};
+
+// The rows of the list, from top to bottom. A stop is followed by the stops
+// under it, and stops with the same parent are in the order they were
+// added. `closed` holds the `id` of each file the user opened whose stops
+// are left out, so that the file is one row.
+//
+// A row is set in only where the user had a choice of ways, so that a long
+// run of names followed one after the other stays in one column.
+//   - A file the user opened has level 0.
+//   - A stop under a file has level 1 and starts a branch.
+//   - A stop that is the only stop under its parent has the level of its
+//     parent. It continues the branch of its parent and is the row
+//     directly below it.
+//   - A stop whose parent has several stops under it has one level more
+//     than its parent, and starts a branch.
+// So the parent of a row that starts a branch is the nearest row above it
+// that has one level less.
+export function trailRows(
+  trail: Trail,
+  closed: ReadonlySet<number> = new Set(),
+): TrailRow[] {
   const under = new Map<number | null, TrailStop[]>();
   for (const stop of trail.stops) {
     const list = under.get(stop.parent);
     if (list) list.push(stop);
     else under.set(stop.parent, [stop]);
   }
-  const rows: { stop: TrailStop; depth: number }[] = [];
-  const walk = (parent: number | null, depth: number) => {
-    for (const stop of under.get(parent) ?? []) {
-      rows.push({ stop, depth });
-      walk(stop.id, depth + 1);
+  const rows: TrailRow[] = [];
+  // Adds the rows of the stops under `parent`, which has the level `level`,
+  // and returns how many stops are under it at any depth.
+  const walk = (parent: TrailStop, level: number, listed: boolean): number => {
+    const stops = under.get(parent.id) ?? [];
+    const start = parent.parent == null || stops.length > 1;
+    let count = stops.length;
+    for (const stop of stops) {
+      const row: TrailRow = {
+        stop,
+        level: start ? level + 1 : level,
+        start,
+        more: under.has(stop.id),
+        under: 0,
+        open: true,
+      };
+      if (listed) rows.push(row);
+      count += walk(stop, row.level, listed);
     }
+    return count;
   };
-  walk(null, 0);
+  for (const file of under.get(null) ?? []) {
+    const open = !closed.has(file.id);
+    const row: TrailRow = {
+      stop: file,
+      level: 0,
+      start: false,
+      more: false,
+      under: 0,
+      open,
+    };
+    rows.push(row);
+    row.under = walk(file, 0, open);
+    row.more = open && row.under > 0;
+  }
   return rows;
 }
 

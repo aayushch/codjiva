@@ -1,8 +1,11 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import type { Pin } from '$lib/bookmarks';
   import { splitPath } from '$lib/nav';
   import {
+    currentStop,
     howTag,
+    rootOf,
     stopById,
     stopLabel,
     trailRows,
@@ -16,22 +19,73 @@
   // The code trail (`app.trail`, see lib/trail.ts) shows how the user went
   // from one place in the code to another.
   //   - A file the user opened is a row at the left edge.
-  //   - A place the user came to by following a name is a row under the
-  //     row it was followed from, set in by one step. It shows the name,
-  //     and the file and the line the name led to.
+  //   - A place the user came to by following a name is a row below the
+  //     row it was followed from. It shows the name, and the file and the
+  //     line the name led to.
   // The row of the stop the user is at is drawn as chosen. A click on a row
   // goes to that stop. A row with a line has a pin button, which pins that
   // line, or removes the pin when the line is pinned. The button in the
   // heading empties the trail.
   //
+  // How the rows under a file are drawn (`trailRows` in lib/trail.ts gives
+  // each row its level).
+  //   - Names the user followed one after the other are rows in one column,
+  //     joined by a line in front of them. Each was followed from the row
+  //     directly above it.
+  //   - A row with a dot in front of it starts a branch. It was followed
+  //     from the nearest row above it that is one step further left. A
+  //     stop has several such rows under it when the user went back to it
+  //     and followed another name.
+  //   - A row inside a branch has a line for each branch it is in, at the
+  //     level where that branch started. Such a line ends at the middle of
+  //     the row when the next row is not further right than the line
+  //     (`levelBelow`), because the branch has no more rows there.
+  //
+  // Files that are open and closed. A file with stops under it has an arrow
+  // in front of its name and the number of those stops at its end. A click
+  // on the arrow hides the stops of the file or shows them. Until the user
+  // clicks an arrow, only the file that holds the current stop shows its
+  // stops. When another stop becomes the current one, the file that holds
+  // it shows its stops again. A file that hides the current stop is drawn
+  // as chosen.
+  //
   // The pinned lines (`app.allPins`) are the lines the user pinned in any
   // file of the workspace, in the order of the files. A click on a row goes
   // to the line, and the button at the end of the row removes the pin.
-  const rows = $derived(trailRows(app.trail));
 
-  // A row of the trail is set in by this many steps at most, so that a long
-  // chain of names still has room for its text in a narrow sidebar.
-  const MAX_INDENT = 10;
+  // The `id` of the file the user opened that holds the current stop, or
+  // null when the trail is empty.
+  const currentFile = $derived.by(() => {
+    const current = currentStop(app.trail);
+    return current ? rootOf(app.trail, current).id : null;
+  });
+
+  // What the user chose with the arrow of a file, by the `id` of the file:
+  // true to show its stops and false to hide them. A file that is not in
+  // here shows its stops only when it holds the current stop.
+  let chosen = $state<Record<number, boolean>>({});
+  // When another stop becomes the current one, the file that holds it
+  // loses a choice to hide its stops.
+  $effect(() => {
+    void app.trail.current;
+    const file = currentFile;
+    if (file != null && untrack(() => chosen[file]) === false)
+      delete chosen[file];
+  });
+
+  const isOpen = (file: number) => chosen[file] ?? file === currentFile;
+  const closed = $derived(
+    new Set(
+      app.trail.stops
+        .filter((stop) => stop.parent == null && !isOpen(stop.id))
+        .map((stop) => stop.id),
+    ),
+  );
+  const rows = $derived(trailRows(app.trail, closed));
+
+  // A row of the trail is set in by this many steps at most, so that its
+  // text still has room in a narrow sidebar.
+  const MAX_LEVEL = 10;
 
   const isPinned = (stop: TrailStop) =>
     app.pinsOf(stop.path).some((pin) => pin.line === stop.line);
@@ -61,15 +115,40 @@
     {/if}
   </div>
   <div class="trail-list" aria-label="Code trail">
-    {#each rows as { stop, depth } (stop.id)}
+    {#each rows as { stop, level, start, more, under, open }, index (stop.id)}
       {@const label = stopLabel(stop, stopById(app.trail, stop.parent))}
       {@const tag = howTag(stop.how)}
       {@const pinned = isPinned(stop)}
+      {@const isFile = stop.parent == null}
+      {@const levelBelow = rows[index + 1]?.level ?? 0}
       <div
         class="trail-row"
-        class:on={stop.id === app.trail.current}
-        style:--depth={Math.min(depth, MAX_INDENT)}
+        class:file={isFile}
+        class:on={stop.id === app.trail.current ||
+          (!open && stop.id === currentFile)}
+        data-level={level}
       >
+        {#if isFile}
+          {#if under}
+            <button
+              class="trail-fold"
+              aria-expanded={open}
+              aria-label="{open ? 'Hide' : 'Show'} the stops of {label.title}"
+              onclick={() => (chosen[stop.id] = !open)}
+              >{open ? '▾' : '▸'}</button
+            >
+          {:else}
+            <span class="trail-fold"></span>
+          {/if}
+        {:else}
+          <span class="trail-rails" aria-hidden="true">
+            {#each { length: Math.min(level, MAX_LEVEL) - 1 }, at (at)}
+              <span class="trail-rail through" class:ends={levelBelow <= at + 1}
+              ></span>
+            {/each}
+            <span class="trail-rail" class:start class:more></span>
+          </span>
+        {/if}
         <button
           class="trail-go"
           title={label.hint}
@@ -80,6 +159,7 @@
           <span class="where">{label.where}</span>
           {#if tag}<span class="nav-tag">{tag}</span>{/if}
         </button>
+        {#if under}<span class="trail-count">{under}</span>{/if}
         {#if stop.line != null}
           <button
             class="tb-btn trail-act"

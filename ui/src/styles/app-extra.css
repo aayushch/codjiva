@@ -4082,13 +4082,89 @@ button.diff-hash:hover {
   color: var(--muted);
 }
 /* One stop of the trail, or one pinned line. The row holds the button that
-   goes there, which takes all the room, and a small button at its end. A
-   stop is set in by one step for each stop above it (`--depth`). */
+   goes there, which takes all the room, and a small button at its end. */
 .trail-row {
   display: flex;
   align-items: center;
   border-radius: var(--radius-s);
-  padding-left: calc(var(--depth, 0) * 12px);
+}
+/* The arrow in front of a file of the trail, which hides and shows the
+   stops under the file. A file without stops has an empty box of the same
+   width there, so that the names of all files start in one column. */
+.trail-fold {
+  flex: none;
+  width: 14px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--shell-text-2);
+  font: inherit;
+  font-size: calc(10px * var(--ui-scale));
+  text-align: center;
+  cursor: pointer;
+}
+span.trail-fold {
+  cursor: default;
+}
+/* How many stops are under a file of the trail, at the end of its row. */
+.trail-count {
+  flex: none;
+  padding: 0 8px 0 4px;
+  color: var(--muted);
+  font-size: calc(11px * var(--ui-scale));
+}
+/* What is drawn in front of a stop that is under a file: one box of 14
+   pixels for each level of the row (`level` of `trailRows` in
+   lib/trail.ts). The boxes are as tall as the row, so that the lines of
+   rows that are one above the other join.
+     - A box of a level further left than the row's own has a line from top
+       to bottom (`through`). The row belongs to a branch that started at
+       that level. The line ends at the middle of the box when no row of
+       that branch follows (`ends`).
+     - The last box is the row's own. A row that starts a branch has a dot
+       there (`start`). Every other row has a line from the top of the box
+       to its middle, which joins the row to the one above it.
+     - A row with stops under it (`more`) also has a line from the middle
+       of its own box to the bottom. */
+.trail-rails {
+  flex: none;
+  align-self: stretch;
+  display: flex;
+}
+.trail-rail {
+  position: relative;
+  width: 14px;
+}
+.trail-rail::before,
+.trail-rail::after {
+  content: '';
+  position: absolute;
+  left: 6px;
+  width: 1px;
+  background: var(--shell-border);
+}
+.trail-rail.through::before {
+  top: 0;
+  bottom: 0;
+}
+.trail-rail.through.ends::before {
+  bottom: 50%;
+}
+.trail-rail:not(.through):not(.start)::before {
+  top: 0;
+  height: 50%;
+}
+.trail-rail.more::after {
+  top: 50%;
+  bottom: 0;
+}
+.trail-rail.start::before {
+  top: calc(50% - 2.5px);
+  left: 4px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--shell-text-2);
 }
 .trail-row:hover,
 .trail-row.on {
