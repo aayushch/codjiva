@@ -680,6 +680,49 @@ pre .c {
 .footer a {
   color: var(--text-2);
 }
+/* The PeerPush badge in the footer. It follows the `.codjiva/` chip at the end
+   of the footer's sentence. `.keep` holds the chip and the badge and does not
+   break between them. On a narrow screen the sentence takes two lines, and
+   the badge then moves to the second line together with the chip. It is
+   never on a line of its own.
+
+   The picture is loaded from peerpush.com. It has dark text and purple shapes
+   on a white box. The rules below redraw it in the colours of the footer.
+   - In the dark theme, `grayscale` turns the purple into grey, and `invert`
+     makes the box black and the text white. The `screen` blend mode then
+     shows the footer wherever the picture is black.
+   - In the light theme, `grayscale` turns the purple into grey. The
+     `multiply` blend mode then shows the footer wherever the picture is
+     white.
+   `opacity` makes the text about as strong as the links of the footer. The
+   badge is drawn at full strength while the pointer is over it or it has
+   keyboard focus. `opacity` is set on the picture and not on the link. A
+   link that has an opacity is drawn on its own before it is put on the page,
+   and the picture inside it would then have no footer to blend with. */
+.footer .keep {
+  white-space: nowrap;
+}
+.footer .badge {
+  display: inline-block;
+  margin-left: 14px;
+  vertical-align: middle;
+}
+.footer .badge img {
+  display: block;
+  width: 106px;
+  height: auto;
+  opacity: 0.7;
+  filter: grayscale(1) invert(1);
+  mix-blend-mode: screen;
+}
+.footer .badge:hover img,
+.footer .badge:focus-visible img {
+  opacity: 1;
+}
+:root[data-mode='light'] .footer .badge img {
+  filter: grayscale(1);
+  mix-blend-mode: multiply;
+}
 .doc {
   max-width: 780px;
   padding: 56px 0 0;
