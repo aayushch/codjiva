@@ -4113,19 +4113,24 @@ span.trail-fold {
   color: var(--muted);
   font-size: calc(11px * var(--ui-scale));
 }
-/* What is drawn in front of a stop that is under a file: one box of 14
-   pixels for each level of the row (`level` of `trailRows` in
-   lib/trail.ts). The boxes are as tall as the row, so that the lines of
-   rows that are one above the other join.
-     - A box of a level further left than the row's own has a line from top
-       to bottom (`through`). The row belongs to a branch that started at
-       that level. The line ends at the middle of the box when no row of
-       that branch follows (`ends`).
-     - The last box is the row's own. A row that starts a branch has a dot
-       there (`start`). Every other row has a line from the top of the box
-       to its middle, which joins the row to the one above it.
-     - A row with stops under it (`more`) also has a line from the middle
-       of its own box to the bottom. */
+/* What is drawn in front of a stop that is under a file (`.trail-rails`):
+   a row of boxes, each 14 pixels wide and as tall as the row, so that the
+   lines of rows that are one above the other join. TrailPanel.svelte sets
+   the classes. Every line and every square has the same colour.
+
+   The last box is the stop's own (`stop`). It has a square in its middle.
+     - `from`: a line from the top of the box to the square. The stop was
+       followed from the row directly above.
+     - `more`: a line from the square to the bottom of the box. A row for a
+       stop under this one follows.
+
+   Each box before the last is for one level to the left of the stop.
+     - `branch`: the stop starts a branch from a stop of this level. The box
+       has a vertical line from its top to its middle, and a horizontal line
+       from there to the square in the next box.
+     - `through`: the vertical line goes to the bottom of the box, because
+       the stop of this level has another branch further down the list.
+     - A box with neither class is empty. */
 .trail-rails {
   flex: none;
   align-self: stretch;
@@ -4139,32 +4144,44 @@ span.trail-fold {
 .trail-rail::after {
   content: '';
   position: absolute;
+  background: var(--shell-border);
+}
+/* The vertical line of a box. It has no height until a class below gives
+   it a top or a bottom. */
+.trail-rail::before {
   left: 6px;
   width: 1px;
-  background: var(--shell-border);
+  top: 50%;
+  bottom: 50%;
+}
+.trail-rail.branch::before {
+  top: 0;
+  bottom: calc(50% - 1px);
 }
 .trail-rail.through::before {
   top: 0;
   bottom: 0;
 }
-.trail-rail.through.ends::before {
-  bottom: 50%;
-}
-.trail-rail:not(.through):not(.start)::before {
+.trail-rail.stop.from::before {
   top: 0;
-  height: 50%;
 }
-.trail-rail.more::after {
-  top: 50%;
+.trail-rail.stop.more::before {
   bottom: 0;
 }
-.trail-rail.start::before {
-  top: calc(50% - 2.5px);
+/* The horizontal line of a branch. It is wider than the rest of its box
+   and ends at the left edge of the square in the next box. */
+.trail-rail.branch::after {
+  left: 6px;
+  top: 50%;
+  width: 12px;
+  height: 1px;
+}
+/* The square of a stop, centred on the vertical line of its box. */
+.trail-rail.stop::after {
   left: 4px;
+  top: calc(50% - 2px);
   width: 5px;
   height: 5px;
-  border-radius: 50%;
-  background: var(--shell-text-2);
 }
 .trail-row:hover,
 .trail-row.on {

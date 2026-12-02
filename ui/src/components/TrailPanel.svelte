@@ -28,18 +28,22 @@
   // heading empties the trail.
   //
   // How the rows under a file are drawn (`trailRows` in lib/trail.ts gives
-  // each row its level).
-  //   - Names the user followed one after the other are rows in one column,
-  //     joined by a line in front of them. Each was followed from the row
-  //     directly above it.
-  //   - A row with a dot in front of it starts a branch. It was followed
-  //     from the nearest row above it that is one step further left. A
-  //     stop has several such rows under it when the user went back to it
-  //     and followed another name.
-  //   - A row inside a branch has a line for each branch it is in, at the
-  //     level where that branch started. Such a line ends at the middle of
-  //     the row when the next row is not further right than the line
-  //     (`levelBelow`), because the branch has no more rows there.
+  // each row its `level`, `start`, `more` and `lines`). Every stop under a
+  // file has a small square in front of its name, and lines join the
+  // squares as in a tree view.
+  //   - Names the user followed one after the other are rows in one column.
+  //     A vertical line joins the square of each row to the square of the
+  //     row directly above it, which is the stop it was followed from.
+  //   - A row that starts a branch (`start`) is one step further right than
+  //     the stop it was followed from. A vertical line goes down from that
+  //     stop, and a horizontal line goes from the vertical line to the
+  //     square of the row. A stop has several branches when the user went
+  //     back to it and followed another name. The vertical line ends at
+  //     the last of them.
+  //   - The stops followed from the file itself are branches of the file.
+  //     Their vertical line starts below the arrow of the file.
+  //   - A row inside a branch has the vertical line of each stop further
+  //     up the list that still has a branch below this row (`lines`).
   //
   // Files that are open and closed. A file with stops under it has an arrow
   // in front of its name and the number of those stops at its end. A click
@@ -83,8 +87,10 @@
   );
   const rows = $derived(trailRows(app.trail, closed));
 
-  // A row of the trail is set in by this many steps at most, so that its
-  // text still has room in a narrow sidebar.
+  // The square of a stop is set in by this many steps at most, so that the
+  // text of the row still has room in a narrow sidebar. A row with a
+  // greater level is drawn at this level, and the lines of the levels that
+  // are not drawn are left out.
   const MAX_LEVEL = 10;
 
   const isPinned = (stop: TrailStop) =>
@@ -115,12 +121,18 @@
     {/if}
   </div>
   <div class="trail-list" aria-label="Code trail">
-    {#each rows as { stop, level, start, more, under, open }, index (stop.id)}
+    {#each rows as { stop, level, start, more, lines, under, open }, index (stop.id)}
       {@const label = stopLabel(stop, stopById(app.trail, stop.parent))}
       {@const tag = howTag(stop.how)}
       {@const pinned = isPinned(stop)}
       {@const isFile = stop.parent == null}
-      {@const levelBelow = rows[index + 1]?.level ?? 0}
+      {@const drawnLevel = Math.min(level, MAX_LEVEL)}
+      <!-- The line from the square of this row down to the row below it. A
+           row at MAX_LEVEL or deeper leaves the line out when the row below
+           starts a branch, because that branch is drawn in the same column
+           as this row and has no line of its own to meet it. -->
+      {@const lineDown =
+        more && !(level >= MAX_LEVEL && rows[index + 1]?.start)}
       <div
         class="trail-row"
         class:file={isFile}
@@ -142,11 +154,18 @@
           {/if}
         {:else}
           <span class="trail-rails" aria-hidden="true">
-            {#each { length: Math.min(level, MAX_LEVEL) - 1 }, at (at)}
-              <span class="trail-rail through" class:ends={levelBelow <= at + 1}
+            {#each { length: drawnLevel }, at (at)}
+              <span
+                class="trail-rail"
+                class:branch={start && at === level - 1}
+                class:through={lines[at]}
               ></span>
             {/each}
-            <span class="trail-rail" class:start class:more></span>
+            <span
+              class="trail-rail stop"
+              class:from={!start}
+              class:more={lineDown}
+            ></span>
           </span>
         {/if}
         <button

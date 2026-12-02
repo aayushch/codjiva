@@ -108,6 +108,37 @@ describe('the code trail', () => {
     ]);
   });
 
+  it('says for each row which stops above it have another branch further down', () => {
+    // `Allow` and `WriteBatch` are the two branches of the file. `refill`
+    // continues from `Allow`, so it is inside the first branch.
+    expect(trailRows(investigation()).map((row) => row.lines)).toEqual([
+      [],
+      [true],
+      [true],
+      [false],
+    ]);
+    // `refill` gets two branches, `clock` and `WriteBatch`, and `now`
+    // continues from `clock`. The file has one branch, which starts at
+    // `Allow`.
+    let trail = opened(emptyTrail(), HANDLER);
+    for (const name of ['Allow', 'refill', 'clock', 'now'])
+      trail = followed(
+        trail,
+        trail.current!,
+        definition(LIMITER, name.length * 7, name, 3),
+      );
+    const refill = trail.stops.find((stop) => stop.name === 'refill')!;
+    trail = followed(trail, refill.id, definition(STORE, 6, 'WriteBatch', 9));
+    expect(trailRows(trail).map((row) => [row.stop.name, row.lines])).toEqual([
+      [null, []],
+      ['Allow', [false]],
+      ['refill', [false]],
+      ['clock', [false, true]],
+      ['now', [false, true]],
+      ['WriteBatch', [false, false]],
+    ]);
+  });
+
   it('leaves out the stops under a file that is closed', () => {
     let trail = investigation();
     trail = opened(trail, 'README.md');

@@ -214,6 +214,17 @@ export type TrailRow = {
   start: boolean;
   // True when the list has a row for a stop under this one.
   more: boolean;
+  // One entry for each level less than `level`. The list uses the entries
+  // to draw the line that joins a stop to the branches that start from it.
+  // `lines[n]` is about the nearest row above this one that has level `n`.
+  // The branches of that row are the rows below it that start a branch at
+  // level `n + 1`.
+  //   - `lines[n]` is true when that row has another branch further down
+  //     the list than this row.
+  //   - `lines[n]` is false when this row is the last branch of that row,
+  //     or is inside its last branch.
+  // Empty for a file the user opened.
+  lines: boolean[];
   // For a file the user opened, how many stops are under it, at any depth.
   // 0 for every other stop.
   under: number;
@@ -249,24 +260,35 @@ export function trailRows(
     else under.set(stop.parent, [stop]);
   }
   const rows: TrailRow[] = [];
-  // Adds the rows of the stops under `parent`, which has the level `level`,
-  // and returns how many stops are under it at any depth.
-  const walk = (parent: TrailStop, level: number, listed: boolean): number => {
+  // Adds the rows of the stops under `parent`, and returns how many stops
+  // are under it at any depth. `level` and `lines` are those of the row of
+  // `parent`.
+  const walk = (
+    parent: TrailStop,
+    level: number,
+    lines: boolean[],
+    listed: boolean,
+  ): number => {
     const stops = under.get(parent.id) ?? [];
     const start = parent.parent == null || stops.length > 1;
     let count = stops.length;
-    for (const stop of stops) {
+    stops.forEach((stop, index) => {
       const row: TrailRow = {
         stop,
         level: start ? level + 1 : level,
         start,
         more: under.has(stop.id),
+        // A row that starts a branch has one level more than `parent`, so
+        // it has one more entry: whether `parent` has another branch after
+        // this one. A row that continues from `parent` has the same levels
+        // to its left as `parent`, so it has the same entries.
+        lines: start ? [...lines, index < stops.length - 1] : lines,
         under: 0,
         open: true,
       };
       if (listed) rows.push(row);
-      count += walk(stop, row.level, listed);
-    }
+      count += walk(stop, row.level, row.lines, listed);
+    });
     return count;
   };
   for (const file of under.get(null) ?? []) {
@@ -276,11 +298,12 @@ export function trailRows(
       level: 0,
       start: false,
       more: false,
+      lines: [],
       under: 0,
       open,
     };
     rows.push(row);
-    row.under = walk(file, 0, open);
+    row.under = walk(file, 0, row.lines, open);
     row.more = open && row.under > 0;
   }
   return rows;

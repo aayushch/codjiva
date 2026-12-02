@@ -7616,8 +7616,10 @@ const words = async (locator) =>
   await crumb('chain.go');
   await page.locator('.tab.source-tab').click();
   await page.locator('.source-line[data-line="4"] .source-text').waitFor();
-  // How each row under a file is drawn: a dot for a row that starts a
-  // branch, and a bar for a row that continues from the row above it.
+  // How each row under a file is joined to the stop it was followed from.
+  // A row that starts a branch has a horizontal line into its square, and
+  // is written with a dot. A row that continues from the row above it has
+  // a vertical line down to its square, and is written with a bar.
   const drawn = () =>
     trail
       .locator('.trail-row:not(.file)')
@@ -7625,7 +7627,8 @@ const words = async (locator) =>
         rows
           .map(
             (row) =>
-              (row.querySelector('.trail-rail:last-child.start') ? '•' : '|') +
+              (row.querySelector('.trail-rail.branch') ? '•' : '') +
+              (row.querySelector('.trail-rail.stop.from') ? '|' : '') +
               row.querySelector('.trail-go .name').innerText,
           )
           .join(' '),
@@ -7666,7 +7669,7 @@ const words = async (locator) =>
     fork ===
       '0 handler.go internal/orders | 0 chain.go nav | 1 Two chain.go:7 | ' +
         '2 Three chain.go:11 | 2* Four chain.go:15 / •Two •Three •Four',
-    'a second name followed from the same stop sets both rows in by one step, each with a dot',
+    'a second name followed from the same stop sets both rows in by one step, each with a line from that stop',
     fork,
   );
   await shot('23d-trail-columns');

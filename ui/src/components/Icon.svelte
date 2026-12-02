@@ -107,7 +107,7 @@
     down: 'M8 3v10 M4 9l4 4 4-4',
     // An eye: show the file as the picture or the page it describes.
     eye: 'M1.5 8s2.5-4.5 6.5-4.5S14.5 8 14.5 8s-2.5 4.5-6.5 4.5S1.5 8 1.5 8z M10 8a2 2 0 1 1-4 0 2 2 0 0 1 4 0z',
-    diff: 'M8 1.75v7 M4.5 5.25h7 M4.5 13h7',
+    diff: 'M8 2.5v7 M4.5 6h7 M4.5 13.75h7',
     // A page with two lines of text, and a page that a line down its middle
     // divides into two columns.
     'one-column': 'M2.5 2.5h11v11h-11z M5.5 6.5h5 M5.5 9.5h5',
