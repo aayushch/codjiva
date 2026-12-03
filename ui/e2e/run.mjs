@@ -3008,11 +3008,34 @@ check(
   (await page.locator('.dialog.settings [role=tab]').allTextContents()).join(
     ', ',
   ) ===
-    'Agent, API keys, Jobs, Films, Companion files, Source code, Appearance, Updates' &&
+    'Agent, API keys, Jobs, Films, Companion files, Source code, Appearance, Keyboard shortcuts, Updates' &&
     (await page.locator('.pane h3').textContent()) === 'Agent',
   'Settings is divided into sections and opens on the first',
 );
 await shot('06-settings');
+// The Keyboard shortcuts section lists the keys of the app in groups. The
+// test runs outside macOS, so the keys are written with Ctrl and Alt.
+await section('Keyboard shortcuts').click();
+{
+  const keysOf = (does) =>
+    page
+      .locator('.keys-row', { hasText: does })
+      .locator('kbd')
+      .allTextContents();
+  const groups = await page.locator('.keys-group h4').allTextContents();
+  const trailKeys = (await keysOf('Previous and next file of the trail')).join(
+    ' ',
+  );
+  check(
+    groups[0] === 'Go to' &&
+      groups.includes('Source view') &&
+      (await keysOf('Go to a file by its name')).join(' ') === 'Ctrl+P' &&
+      trailKeys === 'Alt+Shift+↑ Alt+Shift+↓',
+    'the Keyboard shortcuts section of Settings lists the keys in groups',
+    `${groups.join(', ')} / ${trailKeys}`,
+  );
+  await shot('06b-settings-shortcuts');
+}
 await section('Jobs').click();
 await page.locator('#set-fix').fill('5');
 await page.locator('#set-fix').blur();
@@ -7626,15 +7649,36 @@ const words = async (locator) =>
   );
   await shot('23b-trail-pins');
 
-  // The pinned lines are kept with the folder. The trail is not.
-  await page.keyboard.press(`${mod}+o`);
-  await page.locator('.file-tab.on', { hasText: 'handler.go' }).waitFor();
-  await tab('Trail').click();
+  // The pinned lines and the trail are kept with the folder. Opening the
+  // folder shows the Files tab of the sidebar and then the file tabs it
+  // had, so the test waits for both before it looks at the Trail tab.
+  const openAgain = async () => {
+    await page.keyboard.press(`${mod}+o`);
+    await page.locator('.side-tab.on[aria-label="Files"]').waitFor();
+    await page.locator('.file-tab.on', { hasText: 'handler.go' }).waitFor();
+    await tab('Trail').click();
+    await trail.locator('.trail-row').first().waitFor();
+  };
+  const beforeOpening = (await stops()).join(' | ');
+  await openAgain();
   await pins.nth(1).waitFor();
   check(
     (await pinned()).length === 2 &&
-      (await stops()).join(' | ') === '0* handler.go internal/orders',
-    'the pinned lines are there again when the folder is opened again, and the trail starts again',
+      beforeOpening ===
+        '0* handler.go internal/orders | 1 Allow limiter.go:5 | ' +
+          '1 Flush handler.go:34' &&
+      (await stops()).join(' | ') === beforeOpening,
+    'the pinned lines and the trail are there again when the folder is opened again',
+    `${beforeOpening} / ${(await stops()).join(' | ')}`,
+  );
+  // A trail that was emptied is empty when the folder is opened again. The
+  // file tab that is shown then becomes its first stop.
+  await page.getByRole('button', { name: 'Clear the trail' }).click();
+  await trail.locator('.trail-note').waitFor();
+  await openAgain();
+  check(
+    (await stops()).join(' | ') === '0* handler.go internal/orders',
+    'a trail that was emptied starts again when the folder is opened again',
     (await stops()).join(' | '),
   );
   await pins.first().hover();
@@ -7771,6 +7815,122 @@ const words = async (locator) =>
         '2 Four chain.go:15',
     'when another stop of a file becomes the current one, the file shows its stops again',
     (await stops()).join(' | '),
+  );
+
+  // The up and down arrows with Alt and Shift held go to the file the list
+  // shows above and below the file that holds the current stop.
+  await page.keyboard.press('Alt+Shift+ArrowUp');
+  await crumb('handler.go');
+  const fileAbove = (await stops()).join(' | ');
+  // handler.go is the first file of the list, so the key does nothing now.
+  await page.keyboard.press('Alt+Shift+ArrowUp');
+  await page.keyboard.press('Alt+Shift+ArrowDown');
+  await crumb('chain.go');
+  check(
+    fileAbove ===
+      '0* handler.go internal/orders | 1 Allow limiter.go:5 | ' +
+        '0 chain.go nav' &&
+      (await stops()).join(' | ') ===
+        '0 handler.go internal/orders | 1 Allow limiter.go:5 | ' +
+          '0* chain.go nav | 1 Two chain.go:7 | 2 Three chain.go:11 | ' +
+          '2 Four chain.go:15',
+    'the up and down arrows with Alt and Shift held go to the previous and the next file of the trail',
+    `${fileAbove} / ${(await stops()).join(' | ')}`,
+  );
+
+  // The key with E lists the trail in a dialog. The text box of the dialog
+  // has the keyboard focus, and the arrow keys choose a row.
+  const pick = page.locator('.trail-pick');
+  const box = page.locator('.dialog.quick .input');
+  // Each row of the dialog as its name, with `>` in front of the chosen
+  // row, a star in front of the row of the current stop, and `~` in front
+  // of a row that is listed only because a row under it matches.
+  const picks = async () =>
+    (
+      await pick
+        .locator('.trail-row')
+        .evaluateAll((rows) =>
+          rows.map(
+            (row) =>
+              (row.classList.contains('on') ? '>' : '') +
+              (row.classList.contains('here') ? '*' : '') +
+              (row.classList.contains('above') ? '~' : '') +
+              row.querySelector('.trail-go .name').innerText,
+          ),
+        )
+    ).join(' ');
+  const boxHasFocus = () =>
+    box.evaluate((input) => document.activeElement === input);
+  await page.keyboard.press(`${mod}+KeyE`);
+  await pick.waitFor();
+  const opened = `${await picks()} / ${await boxHasFocus()}`;
+  check(
+    opened === 'handler.go >*chain.go Two Three Four / true',
+    'the key with E lists the trail in a dialog, with the current stop as the chosen row and the keyboard in the text box',
+    opened,
+  );
+  await shot('23e-trail-dialog');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowDown');
+  const moved = await picks();
+  await page.keyboard.press('Enter');
+  await pick.waitFor({ state: 'detached' });
+  await atLine(11);
+  check(
+    moved === 'handler.go *chain.go Two >Three Four' &&
+      (await stops()).at(-2) === '2* Three chain.go:11',
+    'the arrow keys choose a row of the dialog, and Enter goes to its stop and closes the dialog',
+    `${moved} / ${(await stops()).join(' | ')}`,
+  );
+
+  // Text in the box leaves the stops that match it, under the stops they
+  // were followed from. A click on a row goes to its stop.
+  await page.keyboard.press(`${mod}+KeyE`);
+  await pick.waitFor();
+  await page.keyboard.type('limiter');
+  const searched = `${await picks()} / ${await boxHasFocus()}`;
+  await shot('23f-trail-dialog-search');
+  await page.keyboard.press('Backspace');
+  await page.keyboard.type('rx');
+  const none = await pick.locator('.trail-note').innerText();
+  await box.fill('limiter');
+  await pick.locator('.trail-go', { hasText: 'Allow' }).click();
+  await pick.waitFor({ state: 'detached' });
+  await crumb('limiter.go');
+  await atLine(5);
+  check(
+    searched === '~handler.go >Allow / true' &&
+      none.includes('No stop of the trail') &&
+      (await stops())[1] === '1* Allow limiter.go:5',
+    'text in the box of the dialog leaves the stops that match, and a click on a row goes to its stop',
+    `${searched} / ${none} / ${(await stops()).join(' | ')}`,
+  );
+
+  // With an empty box, the left and right arrows hide and show the stops
+  // of a file, and the left arrow on a stop chooses the row of its file.
+  // The key with E closes the dialog.
+  await page.keyboard.press(`${mod}+KeyE`);
+  await pick.waitFor();
+  const before = await picks();
+  await page.keyboard.press('ArrowLeft');
+  const onFile = await picks();
+  await page.keyboard.press('ArrowLeft');
+  const hiddenInDialog = await picks();
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowRight');
+  const shown = await picks();
+  await pick.locator('.trail-fold[aria-expanded="true"]').click();
+  const byClick = `${await picks()} / ${await boxHasFocus()}`;
+  await page.keyboard.press(`${mod}+KeyE`);
+  await pick.waitFor({ state: 'detached' });
+  const folds = [before, onFile, hiddenInDialog, shown, byClick].join(' | ');
+  check(
+    folds ===
+      'handler.go >*Allow chain.go | >handler.go *Allow chain.go | ' +
+        '>*handler.go chain.go | *handler.go >chain.go Two Three Four | ' +
+        '*handler.go >chain.go / true',
+    'the left and right arrows and a click on the arrow of a file hide and show its stops in the dialog, and the key with E closes the dialog',
+    folds,
   );
 }
 

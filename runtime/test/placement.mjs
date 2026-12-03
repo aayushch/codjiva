@@ -6,7 +6,9 @@
 // covers four pages:
 //
 //   1. The reference film, whose bubbles use `about`. Every bubble must lie
-//      next to its subject, not on it, and inside the view.
+//      next to its subject, not on it, and inside the view. A tail on a
+//      bubble's top edge must not lie on the bubble's rationale chip. The
+//      shapes that cast a bubble's glow must be hidden under the bubble.
 //   2. The same film with positions written into the page, as the builder
 //      does. The page must show the bubbles at exactly those positions.
 //   3. A film whose bubbles give `x` and `y`. The runtime must leave them
@@ -54,6 +56,18 @@ const check = (ok, name, detail) => {
 //     `about` is not the id of a plant node.
 //   - `left`, `top`: the bubble's position in world pixels.
 //   - `opacity`: the bubble's opacity.
+//   - `chip`: the box of the bubble's rationale chip in page pixels, or null
+//     for a bubble without a rationale.
+//   - `chipLeft`: true when the chip is at the left end of the top edge.
+//   - `topTail`: for a bubble with its tail on its top edge, the page
+//     position of the tail's centre along that edge. Null for other bubbles.
+//   - `glow`: the box of the bubble's first element in page pixels when that
+//     element is `.cj-bub-glow`, the element that casts the bubble's glow.
+//     Null otherwise.
+//   - `glowChip`: the width and height, in world pixels, of the shape that
+//     casts the glow around the rationale chip, or null for a bubble without
+//     a rationale.
+//   - `chipSize`: the width and height of the chip in world pixels, or null.
 const measureBubbles = (page) =>
   page.evaluate(() => {
     const rect = (r) => [r.left, r.top, r.width, r.height];
@@ -82,10 +96,40 @@ const measureBubbles = (page) =>
             subject = [left, top, right - left, bottom - top];
           }
         }
+        const chip = el.querySelector(':scope > .cj-why-chip');
+        // The tail is the bubble's `::after` box, turned by 45 degrees around
+        // its centre. Its `left` is measured from the inside of the bubble's
+        // border.
+        let topTail = null;
+        if (el.classList.contains('tail-u')) {
+          const box = el.getBoundingClientRect();
+          const tail = getComputedStyle(el, '::after');
+          const width =
+            parseFloat(tail.width) +
+            parseFloat(tail.borderLeftWidth) +
+            parseFloat(tail.borderRightWidth);
+          topTail =
+            box.left +
+            ((el.clientLeft + parseFloat(tail.left) + width / 2) * box.width) /
+              el.offsetWidth;
+        }
+        const first = el.firstElementChild;
+        const glow =
+          first && first.classList.contains('cj-bub-glow') ? first : null;
+        const glowChip =
+          glow && chip ? getComputedStyle(glow, '::before') : null;
         found.push({
           scene: scene.meta.id,
           index,
           about: bubble.about == null ? null : bubble.about,
+          glow: glow ? rect(glow.getBoundingClientRect()) : null,
+          glowChip: glowChip
+            ? [parseFloat(glowChip.width), parseFloat(glowChip.height)]
+            : null,
+          chipSize: chip ? [chip.offsetWidth, chip.offsetHeight] : null,
+          chip: chip ? rect(chip.getBoundingClientRect()) : null,
+          chipLeft: el.classList.contains('cj-why-left'),
+          topTail,
           bubble: rect(el.getBoundingClientRect()),
           view: rect(scene.box.querySelector('.view').getBoundingClientRect()),
           subject,
@@ -206,6 +250,83 @@ for (const [name, engine] of [
       'every bubble is next to what it explains',
       JSON.stringify(far),
     );
+    // The tail is about 28 px wide where it leaves the bubble, so its centre
+    // must be more than 14 px from the chip.
+    const tailAndChip = measured.filter(
+      (one) => one.chip && one.topTail != null,
+    );
+    const onChip = tailAndChip.filter(
+      (one) =>
+        one.topTail > one.chip[0] - 18 &&
+        one.topTail < one.chip[0] + one.chip[2] + 18,
+    );
+    check(
+      tailAndChip.length >= 1 && !onChip.length,
+      'no tail lies on a rationale chip',
+      JSON.stringify(tailAndChip),
+    );
+    const chipInside = measured.filter(
+      (one) =>
+        one.chip &&
+        (one.chip[0] < one.bubble[0] ||
+          one.chip[0] + one.chip[2] > one.bubble[0] + one.bubble[2]),
+    );
+    check(
+      !chipInside.length,
+      'every rationale chip is within the width of its bubble',
+      JSON.stringify(chipInside),
+    );
+    // The first bubble of `flush` is below its subject, with its right end
+    // under it, so its tail is where the chip usually is.
+    const moved = measured.find(
+      (one) => one.scene === 'flush' && one.index === 0,
+    );
+    check(
+      moved &&
+        moved.chipLeft &&
+        reported.flush[0].chip === 'l' &&
+        moved.chip[0] - moved.bubble[0] < 30,
+      'a chip that the tail would lie on is at the left end of the bubble',
+      JSON.stringify([moved, reported.flush[0]]),
+    );
+    const usual = measured.filter((one) => one.chip && !one.chipLeft);
+    check(
+      usual.length >= 1 &&
+        usual.every(
+          (one) =>
+            one.bubble[0] + one.bubble[2] - (one.chip[0] + one.chip[2]) < 30,
+        ),
+      'every other chip is at the right end of its bubble',
+      JSON.stringify(usual),
+    );
+    // The glow is the shadow of shapes that lie under the bubble's box and
+    // under its chip. A shape that is larger than what lies over it would be
+    // seen.
+    const glowOutside = measured.filter(
+      (one) =>
+        !one.glow ||
+        one.glow[0] <= one.bubble[0] ||
+        one.glow[1] <= one.bubble[1] ||
+        one.glow[0] + one.glow[2] >= one.bubble[0] + one.bubble[2] ||
+        one.glow[1] + one.glow[3] >= one.bubble[1] + one.bubble[3],
+    );
+    check(
+      !glowOutside.length,
+      'the shape that casts the glow of a bubble is inside the bubble',
+      JSON.stringify(glowOutside),
+    );
+    const withChip = measured.filter((one) => one.chip);
+    const chipShapeOff = withChip.filter(
+      (one) =>
+        !one.glowChip ||
+        Math.abs(one.chipSize[0] - 2 - one.glowChip[0]) > 0.6 ||
+        Math.abs(one.chipSize[1] - 2 - one.glowChip[1]) > 0.6,
+    );
+    check(
+      withChip.length >= 2 && !chipShapeOff.length,
+      'the shape that casts the glow of a chip is 1 px smaller than the chip',
+      JSON.stringify(chipShapeOff),
+    );
     check(!errors.length, 'the page logs no error', errors.join('\n'));
     await page.close();
   }
@@ -255,6 +376,14 @@ for (const [name, engine] of [
     check(
       JSON.stringify(kept.budget) === JSON.stringify(reported.budget),
       'the other stored positions are unchanged',
+    );
+    const chipAtLeft = measured.find(
+      (one) => one.scene === 'flush' && one.index === 0,
+    );
+    check(
+      stored.flush[0].chip === 'l' && chipAtLeft && chipAtLeft.chipLeft,
+      'a stored position keeps the chip at the left end',
+      JSON.stringify([stored.flush[0], chipAtLeft]),
     );
     check(!errors.length, 'the page logs no error', errors.join('\n'));
     await page.close();

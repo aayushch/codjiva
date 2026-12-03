@@ -13,6 +13,7 @@
   } from '$lib/trail';
   import { app } from '$lib/state/app.svelte';
   import Icon from './Icon.svelte';
+  import TrailRails from './TrailRails.svelte';
 
   // The Trail tab of the sidebar. It has two lists, one above the other.
   //
@@ -28,9 +29,9 @@
   // heading empties the trail.
   //
   // How the rows under a file are drawn (`trailRows` in lib/trail.ts gives
-  // each row its `level`, `start`, `more` and `lines`). Every stop under a
-  // file has a small square in front of its name, and lines join the
-  // squares as in a tree view.
+  // each row its `level`, `start`, `more` and `lines`, and TrailRails.svelte
+  // draws them). Every stop under a file has a small square in front of
+  // its name, and lines join the squares as in a tree view.
   //   - Names the user followed one after the other are rows in one column.
   //     A vertical line joins the square of each row to the square of the
   //     row directly above it, which is the stop it was followed from.
@@ -87,12 +88,6 @@
   );
   const rows = $derived(trailRows(app.trail, closed));
 
-  // The square of a stop is set in by this many steps at most, so that the
-  // text of the row still has room in a narrow sidebar. A row with a
-  // greater level is drawn at this level, and the lines of the levels that
-  // are not drawn are left out.
-  const MAX_LEVEL = 10;
-
   const isPinned = (stop: TrailStop) =>
     app.pinsOf(stop.path).some((pin) => pin.line === stop.line);
 
@@ -121,18 +116,11 @@
     {/if}
   </div>
   <div class="trail-list" aria-label="Code trail">
-    {#each rows as { stop, level, start, more, lines, under, open }, index (stop.id)}
+    {#each rows as { stop, level, under, open }, index (stop.id)}
       {@const label = stopLabel(stop, stopById(app.trail, stop.parent))}
       {@const tag = howTag(stop.how)}
       {@const pinned = isPinned(stop)}
       {@const isFile = stop.parent == null}
-      {@const drawnLevel = Math.min(level, MAX_LEVEL)}
-      <!-- The line from the square of this row down to the row below it. A
-           row at MAX_LEVEL or deeper leaves the line out when the row below
-           starts a branch, because that branch is drawn in the same column
-           as this row and has no line of its own to meet it. -->
-      {@const lineDown =
-        more && !(level >= MAX_LEVEL && rows[index + 1]?.start)}
       <div
         class="trail-row"
         class:file={isFile}
@@ -153,20 +141,7 @@
             <span class="trail-fold"></span>
           {/if}
         {:else}
-          <span class="trail-rails" aria-hidden="true">
-            {#each { length: drawnLevel }, at (at)}
-              <span
-                class="trail-rail"
-                class:branch={start && at === level - 1}
-                class:through={lines[at]}
-              ></span>
-            {/each}
-            <span
-              class="trail-rail stop"
-              class:from={!start}
-              class:more={lineDown}
-            ></span>
-          </span>
+          <TrailRails row={rows[index]} below={rows[index + 1]} />
         {/if}
         <button
           class="trail-go"

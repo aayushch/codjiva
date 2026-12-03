@@ -4133,7 +4133,7 @@ span.trail-fold {
 }
 /* What is drawn in front of a stop that is under a file (`.trail-rails`):
    a row of boxes, each 14 pixels wide and as tall as the row, so that the
-   lines of rows that are one above the other join. TrailPanel.svelte sets
+   lines of rows that are one above the other join. TrailRails.svelte sets
    the classes. Every line and every square has the same colour.
 
    The last box is the stop's own (`stop`). It has a square in its middle.
@@ -4265,4 +4265,36 @@ span.trail-fold {
 }
 .trail-act.pinned {
   color: var(--accent);
+}
+
+/* ---------- the dialog of the code trail (TrailDialog.svelte) ----------
+   The dialog has the text box and the list of the dialog that goes to a
+   file by name (`.dialog.quick`). The rows of its list (`.trail-pick`) are
+   drawn as the rows of the Trail tab, with larger text and these changes.
+     - `on`: the row the arrow keys chose. It has the tinted background. A
+       row under the pointer gets no background of its own, because moving
+       the pointer makes that row the chosen row.
+     - `here`: the row of the current stop. It has the bar at its left edge.
+     - `above`: a row that does not match the text in the box and is listed
+       because a row under it matches. Its text is fainter. */
+.trail-pick .trail-go {
+  padding: 6px;
+  font-size: calc(13px * var(--ui-scale));
+}
+.trail-pick .trail-row:hover {
+  background: none;
+}
+.trail-pick .trail-row.on {
+  background: color-mix(in srgb, var(--main) 12%, transparent);
+  box-shadow: none;
+}
+.trail-pick .trail-row.here {
+  box-shadow: inset 2px 0 0 var(--main);
+}
+.trail-pick .trail-row.above .trail-go {
+  opacity: 0.55;
+}
+.trail-pick .trail-note {
+  margin: 0;
+  padding: 14px 10px;
 }

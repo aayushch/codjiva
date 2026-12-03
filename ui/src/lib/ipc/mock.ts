@@ -877,6 +877,7 @@ export const mockApi: Api = {
         selected: null,
         bookmarks: {},
         pins: {},
+        trail: null,
       }
     );
   },

@@ -237,6 +237,123 @@ test('a bubble larger than the view is still given a position', () => {
   assert.deepEqual([p.x, p.y, p.tail], [0, 0, null]);
 });
 
+// A subject at the top of the view, with something moving on each side of it.
+// A bubble about it can only go below it, with its tail on its top edge.
+const TOP_SUBJECT = [800, 10, 200, 60];
+const besideTopSubject = () => {
+  const obstacles = empty();
+  obstacles.moving = [
+    [0, 0, 780, 80],
+    [1020, 0, 900, 80],
+  ];
+  return obstacles;
+};
+
+// The width of the rationale chip, and the distance from the tail's centre to
+// the left edge of the bubble.
+const CHIP = 109;
+const tailFromLeft = (p) => p.tx + 11;
+// The chip's span along the top edge of a bubble that is `w` wide, as
+// distances from the bubble's left edge.
+const chipSpan = (w, end) =>
+  end === 'l' ? [16, 16 + CHIP] : [w - 16 - CHIP, w - 16];
+// True when the tail of `p` and the chip are at least 20 px apart.
+const tailClearOfChip = (p) => {
+  const span = chipSpan(p.w, p.chip === 'l' ? 'l' : 'r');
+  const centre = tailFromLeft(p);
+  return centre <= span[0] - 20 || centre >= span[1] + 20;
+};
+
+test('the rationale chip stays at the right end when the tail is clear of it', () => {
+  const p = placeBubble({
+    view: VIEW,
+    subject: { box: TOP_SUBJECT, parts: [TOP_SUBJECT] },
+    sizes: [SIZE],
+    obstacles: besideTopSubject(),
+    chip: CHIP,
+  });
+  // The bubble is centred below its subject, so its tail is in the middle of
+  // its top edge.
+  assert.equal(p.tail, 'u');
+  assert.ok(Math.abs(p.x + p.w / 2 - 900) <= 4);
+  assert.equal(p.chip, undefined);
+  assert.ok(tailClearOfChip(p));
+});
+
+test('the rationale chip goes to the left end when the tail is at the right end', () => {
+  // Something moves below the subject and to the right of its middle, so the
+  // right end of the bubble is under the subject.
+  const obstacles = besideTopSubject();
+  obstacles.moving.push([1000, 80, 920, 400]);
+  const input = {
+    view: VIEW,
+    subject: { box: TOP_SUBJECT, parts: [TOP_SUBJECT] },
+    sizes: [SIZE],
+    obstacles,
+  };
+  const without = placeBubble(input);
+  assert.equal(without.tail, 'u');
+  assert.equal(without.chip, undefined);
+  const span = chipSpan(without.w, 'r');
+  const centre = tailFromLeft(without);
+  assert.ok(
+    centre > span[0] && centre < span[1],
+    'the tail is where the chip is',
+  );
+
+  const p = placeBubble(Object.assign({ chip: CHIP }, input));
+  assert.equal(p.chip, 'l');
+  assert.ok(tailClearOfChip(p));
+  // The bubble and its tail are where they are without a chip.
+  assert.deepEqual(
+    [p.x, p.y, p.tail, p.tx],
+    [without.x, without.y, without.tail, without.tx],
+  );
+});
+
+test('on a narrow bubble the tail moves to leave room for the chip', () => {
+  // The bubble is too narrow for the chip to be clear of a tail in the middle
+  // of its top edge, at either end.
+  const narrow = { maxWidth: 224, w: 260, h: 143 };
+  const input = {
+    view: VIEW,
+    subject: { box: TOP_SUBJECT, parts: [TOP_SUBJECT] },
+    sizes: [narrow],
+    obstacles: besideTopSubject(),
+  };
+  const without = placeBubble(input);
+  assert.equal(without.tail, 'u');
+  assert.ok(Math.abs(tailFromLeft(without) - 130) <= 4);
+
+  const p = placeBubble(Object.assign({ chip: CHIP }, input));
+  assert.equal(p.tail, 'u');
+  assert.equal(p.beside, true);
+  assert.ok(tailClearOfChip(p));
+  const tip = p.x + tailFromLeft(p);
+  assert.ok(
+    tip >= 800 && tip <= 1000,
+    'the tail still points into the subject',
+  );
+});
+
+test('a bubble with no room for tail and chip on its top edge goes elsewhere', () => {
+  const tiny = { maxWidth: 124, w: 160, h: 143 };
+  const subject = [800, 10, 200, 60];
+  const p = placeBubble({
+    view: VIEW,
+    subject: { box: subject, parts: [subject] },
+    sizes: [tiny],
+    obstacles: empty(),
+    chip: CHIP,
+  });
+  assert.equal(p.beside, true);
+  assert.ok(
+    p.tail === 'l' || p.tail === 'r',
+    'the bubble is beside its subject',
+  );
+  assert.equal(p.chip, undefined);
+});
+
 test('only a complete position counts as a stored position', () => {
   assert.equal(
     isPlacement({ x: 1, y: 2, w: 3, h: 4, tail: 'd', tx: 20 }),
@@ -247,4 +364,12 @@ test('only a complete position counts as a stored position', () => {
   assert.equal(isPlacement({ x: 1, y: 2 }), false);
   assert.equal(isPlacement({ x: 1, y: 2, w: 3, h: 'tall' }), false);
   assert.equal(isPlacement({ x: 1, y: 2, w: 3, h: 4, tail: 'x' }), false);
+  assert.equal(
+    isPlacement({ x: 1, y: 2, w: 3, h: 4, tail: 'u', tx: 20, chip: 'l' }),
+    true,
+  );
+  assert.equal(
+    isPlacement({ x: 1, y: 2, w: 3, h: 4, tail: 'u', tx: 20, chip: 'x' }),
+    false,
+  );
 });

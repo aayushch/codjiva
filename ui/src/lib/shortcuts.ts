@@ -1,0 +1,180 @@
+// The keys of the app, as the Keyboard shortcuts section of the Settings
+// dialog lists them (Settings.svelte).
+//
+// This file is a list for reading only. It does not make any key work. The
+// components that handle the keys are named at each group below. When one
+// of them gets a new key, or a key changes, the list here has to be changed
+// by hand as well.
+
+// One line of the list: what the keys do, and the keys.
+export type Shortcut = {
+  does: string;
+  // The keys on macOS. Each entry is one combination of keys, such as `⌘P`,
+  // and is drawn as one key cap. A line with two entries has one for each
+  // of the two things `does` names, in the same order.
+  mac: string[];
+  // The keys on Windows and Linux, in the same form.
+  other: string[];
+};
+
+// A group of lines with a heading. `note` is a sentence under the heading
+// that says when the keys of the group work, for a group whose keys do not
+// work everywhere.
+export type ShortcutGroup = {
+  title: string;
+  note?: string;
+  shortcuts: Shortcut[];
+};
+
+// A line whose keys are Command with `keys` on macOS and Control with
+// `keys` elsewhere. Each entry of `keys` is the rest of one combination: a
+// letter, or a letter with `⇧` or `⌥` in front of it. `⇧` is written as
+// `Shift+` and `⌥` as `Alt+` outside macOS.
+function command(does: string, ...keys: string[]): Shortcut {
+  const spelled = (key: string) =>
+    key.replace('⇧', 'Shift+').replace('⌥', 'Alt+');
+  return {
+    does,
+    mac: keys.map((key) => {
+      const letter = key.replace(/[⇧⌥]/g, '');
+      return `${key.slice(0, key.length - letter.length)}⌘${letter}`;
+    }),
+    other: keys.map((key) => `Ctrl+${spelled(key)}`),
+  };
+}
+
+// A line whose keys are the same on every system.
+const same = (does: string, ...keys: string[]): Shortcut => ({
+  does,
+  mac: keys,
+  other: keys,
+});
+
+export const SHORTCUT_GROUPS: ShortcutGroup[] = [
+  {
+    // App.svelte handles these keys.
+    title: 'Go to',
+    shortcuts: [
+      command('Go to a file by its name', 'P'),
+      command('Go to a definition by its name', 'T'),
+      command('Find in files', '⇧F'),
+      command('Open a folder', 'O'),
+      command('Settings', ','),
+    ],
+  },
+  {
+    // App.svelte handles the keys, and Toolbar.svelte the clicks.
+    title: 'Back, forward and the trail',
+    shortcuts: [
+      {
+        does: 'Back and forward',
+        mac: ['⌘[', '⌘]'],
+        other: ['Alt+←', 'Alt+→'],
+      },
+      {
+        does: 'Back and forward in the trail',
+        mac: ['⌥⌘[', '⌥⌘]'],
+        other: ['Alt+Shift+←', 'Alt+Shift+→'],
+      },
+      {
+        does: 'The same, with the Back and Forward buttons',
+        mac: ['⌥ click'],
+        other: ['Alt+click'],
+      },
+      {
+        does: 'Previous and next file of the trail',
+        mac: ['⌥⌘↑', '⌥⌘↓'],
+        other: ['Alt+Shift+↑', 'Alt+Shift+↓'],
+      },
+      command('List the trail and search it', 'E'),
+    ],
+  },
+  {
+    // App.svelte handles these keys.
+    title: 'Panels',
+    shortcuts: [
+      command('Show or hide the sidebar', '0'),
+      command('Show or hide the inspector', '⌥0'),
+      command('Show or hide the job panel', '⇧Y'),
+    ],
+  },
+  {
+    // SourceView.svelte handles these keys and clicks.
+    title: 'Source view',
+    shortcuts: [
+      command('Find in the file', 'F'),
+      command('Next and previous match, while the search is open', 'G', '⇧G'),
+      command('Select all the code', 'A'),
+      {
+        does: 'Go to the definition of a name',
+        mac: ['⌘ click'],
+        other: ['Ctrl+click'],
+      },
+      {
+        does: 'Go to the declaration of a name',
+        mac: ['⌥⌘ click'],
+        other: ['Ctrl+Alt+click'],
+      },
+      same('Go to the definition of the selected name', 'F12'),
+      same('List the uses of the selected name', 'Shift+F12'),
+      same('Next and previous bookmark', 'F2', 'Shift+F2'),
+      same('Bookmark a line', 'Double click on its number'),
+      {
+        does: 'Pin a line',
+        mac: ['⌥ double click on its number'],
+        other: ['Alt+double click on its number'],
+      },
+      same('Close the search, or select no name', 'Esc'),
+    ],
+  },
+  {
+    // DiffView.svelte handles these keys.
+    title: 'Changes of a file',
+    shortcuts: [same('Next and previous change', 'F7', 'Shift+F7')],
+  },
+  {
+    // FilmPlayer.svelte handles these keys.
+    title: 'Films',
+    shortcuts: [
+      same('Play or pause', 'Space'),
+      same('Five seconds back and forward', '←', '→'),
+      same('Previous and next chapter', 'Page Up', 'Page Down'),
+      same('Sound on or off', 'M'),
+      same('Full screen', 'F'),
+      same('Leave full screen', 'Esc'),
+    ],
+  },
+  {
+    // The step-through handles these keys itself, in the frame it is shown
+    // in (runtime/src/75-stepper.js).
+    title: 'Step-throughs',
+    note: 'These keys work after a click in the step-through.',
+    shortcuts: [
+      same('Previous and next step', '←', '→'),
+      same('First and last step', 'Home', 'End'),
+      same('Play or pause', 'Space'),
+    ],
+  },
+  {
+    // FileTree.svelte, ChangesPanel.svelte and CommitList.svelte handle
+    // these keys.
+    title: 'Lists of the sidebar',
+    note: 'The file tree, the commits and the files of a change.',
+    shortcuts: [
+      same('Row above and row below', '↑', '↓'),
+      same('First and last row', 'Home', 'End'),
+      same('Open the row', 'Enter', 'Space'),
+      same('Close and open a folder', '←', '→'),
+    ],
+  },
+  {
+    // AskPanel.svelte, FeedbackBox.svelte, InstructionsDialog.svelte and
+    // AnimateDialog.svelte handle the key that sends. App.svelte handles
+    // Escape.
+    title: 'Dialogs and text boxes',
+    shortcuts: [
+      command('Send the text of a box, or start the job of a dialog', 'Enter'),
+      same('Close a dialog', 'Esc'),
+    ],
+  },
+];

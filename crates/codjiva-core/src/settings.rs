@@ -369,6 +369,11 @@ pub struct Bookmark {
 ///   - `pins` are the pinned lines of each file, by the file's path inside
 ///     the workspace. A pinned line is kept like a bookmark. The interface
 ///     lists the pinned lines of every file together.
+///   - `trail` is the code trail: the record of how the user went from one
+///     place in the code to another. It is `null` for a workspace that has
+///     none. Only the interface reads what is in it (see
+///     `ui/src/lib/trail.ts`), so it is kept here as the JSON the interface
+///     gave, whatever its form.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct WorkspaceSession {
@@ -376,6 +381,7 @@ pub struct WorkspaceSession {
     pub selected: Option<String>,
     pub bookmarks: BTreeMap<String, Vec<Bookmark>>,
     pub pins: BTreeMap<String, Vec<Bookmark>>,
+    pub trail: serde_json::Value,
 }
 
 /// The sessions of all workspaces, by the path of the workspace folder, as
@@ -456,6 +462,10 @@ mod tests {
                     text: "func (s *Store) WriteBatch() error {".to_string(),
                 }],
             )]),
+            trail: serde_json::json!({
+                "stops": [{ "id": 1, "path": "internal/orders/handler.go" }],
+                "current": 1,
+            }),
         };
         let of_b = WorkspaceSession {
             open_files: vec![SessionTab {
@@ -466,6 +476,7 @@ mod tests {
             selected: Some("README.md".into()),
             bookmarks: BTreeMap::new(),
             pins: BTreeMap::new(),
+            trail: serde_json::Value::Null,
         };
         remember_workspace(config.path(), &pa, "a").unwrap();
         remember_session(config.path(), &pa, &of_a).unwrap();

@@ -341,10 +341,15 @@ const rationaleSource = (rationale) => {
   return basis + ' · ' + String(ref.path).split('/').pop() + ':' + ref.line;
 };
 
+// The words on the chip that opens a bubble's rationale.
+const RATIONALE_CHIP = 'rationale';
+
 // The part of a film bubble that holds its rationale: the chip that opens
 // it, and the reason itself, which is hidden until the chip is clicked.
 const rationaleMarkup = (rationale) =>
-  '<button type="button" class="cj-why-chip">rationale</button>' +
+  '<button type="button" class="cj-why-chip">' +
+  RATIONALE_CHIP +
+  '</button>' +
   '<div class="cj-why-text"><span class="k">RATIONALE</span>' +
   rationaleHtml(rationale) +
   '<span class="cj-why-source">' +
@@ -360,8 +365,14 @@ const hasFixedPlace = (bubble) =>
 // A bubble without a fixed place is written at the corner of the world and
 // without a tail. It is transparent there. It gets its place and its tail
 // before it is first shown.
+//
+// The first element in a bubble is `.cj-bub-glow`, which draws the glow
+// around the bubble (see "bubbles" in runtime.css). In a bubble with a
+// rationale it has the words of the rationale chip in `data-chip`, and the
+// styles use them to give the glow the width of the chip.
 const bubbleMarkup = (bubble, cls) => {
   const fixed = hasFixedPlace(bubble);
+  const hasRationale = !!(bubble.rationale && bubble.rationale.text);
   let style = fixed
     ? 'left:' + bubble.x + 'px;top:' + bubble.y + 'px'
     : 'left:0px;top:0px';
@@ -377,13 +388,14 @@ const bubbleMarkup = (bubble, cls) => {
     '" style="' +
     style +
     '">' +
+    '<span class="cj-bub-glow"' +
+    (hasRationale ? ' data-chip="' + RATIONALE_CHIP + '"' : '') +
+    '></span>' +
     '<span class="k">' +
     CJ.esc(bubble.kicker) +
     '</span>' +
     cleanInline(bubble.html) +
-    (bubble.rationale && bubble.rationale.text
-      ? rationaleMarkup(bubble.rationale)
-      : '') +
+    (hasRationale ? rationaleMarkup(bubble.rationale) : '') +
     '</div>'
   );
 };
@@ -662,9 +674,14 @@ const clampBubble = (el, size, framing) => {
 // A bubble can be taller or wider than it was when its place was chosen: its
 // rationale is opened, or another browser breaks its lines differently. It
 // then grows away from its subject and its tail still points at it.
+//
+// The rationale chip of a bubble is at the right end of the bubble's top
+// edge. When `placement.chip` is `l`, the tail is at that end, and the class
+// `cj-why-left` moves the chip to the left end.
 const applyPlacement = (el, placement) => {
   ['u', 'd', 'l', 'r'].forEach((side) => el.classList.remove('tail-' + side));
   if (placement.tail) el.classList.add('tail-' + placement.tail);
+  el.classList.toggle('cj-why-left', placement.chip === 'l');
   const style = el.style;
   if (placement.maxWidth != null) style.maxWidth = placement.maxWidth + 'px';
   if (placement.tx != null) style.setProperty('--tx', placement.tx + 'px');
@@ -1153,12 +1170,14 @@ const buildFilm = (film, stage, onError, stored) => {
         problem = { kind: 'outside', names: about.names };
       scene.bubbleProblems[i] = problem;
 
+      const chip = el.querySelector(':scope > .cj-why-chip');
       const placement = placeBubble({
         view,
         subject,
         sizes,
         obstacles,
         previous: sameAsBefore ? scene.placements[i - 1] : null,
+        chip: chip ? chip.offsetWidth : 0,
       });
       applyPlacement(el, placement);
       scene.placements[i] = placement;

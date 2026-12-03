@@ -494,7 +494,26 @@ html.embed #app {
 }
 
 /* ---------- bubbles (the runtime sets opacity and the clamping transform)
-   ---------- */
+   ----------
+   A bubble has a soft glow in the colour of its border. The glow follows the
+   whole outline of the bubble: its box, its tail and its rationale chip.
+
+   The glow is the shadow of the element `.cj-bub-glow`, which the runtime
+   puts into every bubble. That element and its two pseudo-elements have the
+   shapes of the box, the tail and the chip, each 1 px smaller on every outer
+   side. A `drop-shadow` filter draws one shadow around the three shapes
+   together.
+
+   The filter is on `.cj-bub-glow` and not on the bubble, because WebKit draws
+   everything inside a filtered element at the element's own size and then
+   scales the picture. When the camera zooms in, the words of a bubble with a
+   filter are blurred.
+
+   The three shapes themselves must not be seen. The bubble's `::before`
+   draws the bubble's box a second time, above the glow, and the tail and the
+   chip are drawn above the glow as well. So the layers of a bubble are, from
+   the bottom: the bubble's own box, the glow, the second box, and then the
+   words, the chip and the tail. */
 .bub {
   position: absolute;
   width: max-content;
@@ -506,11 +525,99 @@ html.embed #app {
   background: var(--ground);
   border: 2px solid var(--accent);
   border-radius: var(--radius-l);
-  box-shadow:
-    0 0 0 7px color-mix(in srgb, var(--accent) 22%, transparent),
-    0 12px 30px var(--drop);
+  box-shadow: 0 12px 30px var(--drop);
   opacity: 0;
   white-space: normal;
+  /* Keeps the layers with a negative z-index inside the bubble. */
+  isolation: isolate;
+}
+.bub::before {
+  content: '';
+  position: absolute;
+  inset: -2px;
+  z-index: -1;
+  box-sizing: border-box;
+  background: var(--ground);
+  border: 2px solid var(--accent);
+  border-radius: var(--radius-l);
+}
+.bub.alarm::before {
+  border-color: var(--main);
+}
+/* The shape of the box. `inset: -1px` is measured from the inside of the
+   bubble's 2 px border, so the shape ends 1 px inside the bubble's outer
+   edge. */
+.cj-bub-glow {
+  position: absolute;
+  inset: -1px;
+  z-index: -2;
+  background: var(--accent);
+  border-radius: calc(var(--radius-l) - 1px);
+  filter: drop-shadow(
+    0 0 6px color-mix(in srgb, var(--accent) 60%, transparent)
+  );
+  pointer-events: none;
+}
+.bub.alarm .cj-bub-glow {
+  filter: drop-shadow(0 0 6px color-mix(in srgb, var(--main) 65%, transparent));
+}
+/* The shape of the tail: the tail's square (see `.bub::after`), 1 px shorter
+   on its two outer sides. `transform-origin` is the centre of the tail's
+   square, so the shape turns around the same point as the tail. */
+.cj-bub-glow::after {
+  content: '';
+  position: absolute;
+  width: 19px;
+  height: 19px;
+  background: var(--accent);
+  transform: rotate(45deg);
+}
+.bub:not(.tail-u):not(.tail-d):not(.tail-l):not(.tail-r) .cj-bub-glow::after {
+  display: none;
+}
+.tail-d .cj-bub-glow::after {
+  left: calc(var(--tx, 40px) + 1px);
+  bottom: -9px;
+  transform-origin: 10px 10px;
+}
+.tail-u .cj-bub-glow::after {
+  left: calc(var(--tx, 40px) + 2px);
+  top: -9px;
+  transform-origin: 9px 9px;
+}
+.tail-l .cj-bub-glow::after {
+  left: -9px;
+  top: calc(var(--ty, 26px) + 1px);
+  transform-origin: 9px 10px;
+}
+.tail-r .cj-bub-glow::after {
+  right: -9px;
+  top: calc(var(--ty, 26px) + 2px);
+  transform-origin: 10px 9px;
+}
+/* The shape of the rationale chip (see `.cj-why-chip`), 1 px smaller on
+   every side. Only a bubble with a rationale has the attribute `data-chip`,
+   which holds the chip's words. The shape holds the same words in the same
+   type, in a transparent colour, so it is as wide as the chip. */
+.cj-bub-glow[data-chip]::before {
+  content: attr(data-chip);
+  position: absolute;
+  top: -13px;
+  right: 16px;
+  box-sizing: border-box;
+  height: 24px;
+  padding: 0 12px;
+  font-size: 14px;
+  line-height: 24px;
+  letter-spacing: 0.06em;
+  white-space: nowrap;
+  color: transparent;
+  background: var(--accent);
+  border-radius: 12px;
+}
+.cj-why-left .cj-bub-glow[data-chip]::before {
+  right: auto;
+  left: 16px;
 }
 .bub .k {
   display: block;
@@ -521,9 +628,6 @@ html.embed #app {
 }
 .bub.alarm {
   border-color: var(--main);
-  box-shadow:
-    0 0 0 7px color-mix(in srgb, var(--main) 26%, transparent),
-    0 12px 30px var(--drop);
 }
 .bub.alarm .k {
   color: var(--main);
@@ -687,6 +791,12 @@ html.embed #app {
   border: 2px solid var(--accent);
   border-radius: 13px;
   cursor: pointer;
+}
+/* The runtime gives a bubble the class `cj-why-left` when the bubble's tail
+   is on the top edge at the place where the chip usually is. */
+.bub.cj-why-left .cj-why-chip {
+  right: auto;
+  left: 14px;
 }
 .bub.alarm .cj-why-chip {
   color: var(--main);

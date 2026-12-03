@@ -270,11 +270,17 @@ const selfTest = async (env, opts) => {
   // text itself.
   const range = document.createRange();
   //
+  // A bubble starts with the element that draws its glow, which is as large
+  // as the bubble and holds no words. The words of a bubble are measured from
+  // the end of that element.
+  //
   // A bubble with a rationale ends with a chip, which lies on the bubble's top
   // edge on purpose, and with the rationale itself, which is hidden. The words
   // of such a bubble are measured up to the chip.
   const textBoxOf = (el) => {
     range.selectNodeContents(el);
+    const glow = el.querySelector(':scope > .cj-bub-glow');
+    if (glow) range.setStartAfter(glow);
     const chip = el.querySelector(':scope > .cj-why-chip');
     if (chip) range.setEndBefore(chip);
     const r = range.getBoundingClientRect();

@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   currentStop,
   emptyTrail,
+  fileAfter,
+  fileBefore,
   followed,
   opened,
   removed,
@@ -9,6 +11,8 @@ import {
   stopForward,
   stopLabel,
   TRAIL_LIMIT,
+  trailFound,
+  trailFromSaved,
   trailRows,
   visited,
   type Followed,
@@ -256,5 +260,191 @@ describe('stopLabel', () => {
       where: 'store.go:6',
       hint: `${STORE}:6, the definition of WriteBatch, followed from handler.go:37`,
     });
+  });
+});
+
+describe('fileBefore and fileAfter', () => {
+  // Three files are opened one after the other, and a name is followed
+  // from the second one into the first one.
+  function threeFiles(): Trail {
+    let trail = opened(emptyTrail(), HANDLER);
+    trail = opened(trail, LIMITER);
+    trail = followed(
+      trail,
+      trail.current!,
+      definition(HANDLER, 24, 'Create', 12),
+    );
+    return opened(trail, STORE);
+  }
+
+  it('give the file listed above and below the file of the current stop', () => {
+    const trail = threeFiles();
+    expect(currentStop(trail)?.path).toBe(STORE);
+    expect(fileBefore(trail)?.path).toBe(LIMITER);
+    expect(fileAfter(trail)).toBeNull();
+    const first = visited(trail, fileBefore(trail)!.id);
+    expect(fileBefore(first)?.path).toBe(HANDLER);
+    expect(fileAfter(first)?.path).toBe(STORE);
+  });
+
+  it('count from the file that holds the current stop, not from the file the stop is in', () => {
+    // `Create` is in handler.go, and it is under limiter.go in the list.
+    const trail = threeFiles();
+    const create = trail.stops.find((stop) => stop.name === 'Create')!;
+    const at = visited(trail, create.id);
+    expect(fileBefore(at)?.path).toBe(HANDLER);
+    expect(fileBefore(at)?.parent).toBeNull();
+    expect(fileAfter(at)?.path).toBe(STORE);
+  });
+
+  it('give nothing for an empty trail', () => {
+    expect(fileBefore(emptyTrail())).toBeNull();
+    expect(fileAfter(emptyTrail())).toBeNull();
+  });
+});
+
+describe('trailFound', () => {
+  // The names of the stops a search keeps, in the order of the list, with
+  // a star on each stop that matches.
+  const kept = (trail: Trail, query: string) => {
+    const found = trailFound(trail, query);
+    return trailRows(found.trail).map(
+      ({ stop }) =>
+        (stop.name ?? stop.path) + (found.matches.has(stop.id) ? ' *' : ''),
+    );
+  };
+
+  it('keeps the stops in a file whose path has the text, with the stops above them', () => {
+    // `Allow` and `refill` are in limiter.go, under handler.go.
+    expect(kept(investigation(), 'limiter')).toEqual([
+      HANDLER,
+      'Allow *',
+      'refill *',
+    ]);
+    expect(kept(investigation(), 'store.go')).toEqual([
+      HANDLER,
+      'WriteBatch *',
+    ]);
+  });
+
+  it('keeps the stops whose name has the text, whatever the case of the letters', () => {
+    expect(kept(investigation(), ' REFILL ')).toEqual([
+      HANDLER,
+      'Allow',
+      'refill *',
+    ]);
+  });
+
+  it('draws a stop in the column of its parent when the search keeps no other stop under that parent', () => {
+    // `refill` has two stops under it, `clock` and `WriteBatch`, so each
+    // of them starts a branch and is set in by one step.
+    let trail = opened(emptyTrail(), HANDLER);
+    for (const name of ['Allow', 'refill', 'clock'])
+      trail = followed(
+        trail,
+        trail.current!,
+        definition(LIMITER, name.length * 7, name, 3),
+      );
+    const refill = trail.stops.find((stop) => stop.name === 'refill')!;
+    trail = followed(trail, refill.id, definition(STORE, 6, 'WriteBatch', 9));
+    expect(drawn(trail)).toEqual([
+      `${HANDLER} (4)`,
+      '  • Allow',
+      '  | refill',
+      '    • clock',
+      '    • WriteBatch *',
+    ]);
+    // The search keeps `WriteBatch` and not `clock`, so `WriteBatch` is the
+    // only stop under `refill` and continues in its column.
+    expect(drawn(trailFound(trail, 'writebatch').trail)).toEqual([
+      `${HANDLER} (3)`,
+      '  • Allow',
+      '  | refill',
+      '  | WriteBatch *',
+    ]);
+  });
+
+  it('has no current stop when the search does not keep it', () => {
+    // The current stop of the investigation is `WriteBatch`.
+    expect(trailFound(investigation(), 'refill').trail.current).toBeNull();
+    expect(currentStop(trailFound(investigation(), 'store').trail)?.name).toBe(
+      'WriteBatch',
+    );
+  });
+
+  it('keeps every stop for an empty text, and none for a text that is nowhere', () => {
+    expect(trailFound(investigation(), '  ').trail.stops).toHaveLength(4);
+    expect(trailFound(investigation(), 'zzz').trail.stops).toHaveLength(0);
+    expect(trailFound(investigation(), 'zzz').matches.size).toBe(0);
+  });
+});
+
+describe('trailFromSaved', () => {
+  // What the settings file holds for a trail: the trail as JSON text, read
+  // again.
+  const saved = (trail: Trail): any => JSON.parse(JSON.stringify(trail));
+
+  it('gives back a trail that was saved', () => {
+    const trail = investigation();
+    expect(trailFromSaved(saved(trail))).toEqual(trail);
+    expect(trailFromSaved(saved(emptyTrail()))).toEqual(emptyTrail());
+  });
+
+  it('gives an empty trail for a workspace that has none saved', () => {
+    expect(trailFromSaved(null)).toEqual(emptyTrail());
+    expect(trailFromSaved(undefined)).toEqual(emptyTrail());
+    expect(trailFromSaved('trail')).toEqual(emptyTrail());
+    expect(trailFromSaved({})).toEqual(emptyTrail());
+  });
+
+  it('works out the next id and the clock from the stops', () => {
+    const trail = investigation();
+    const from = { ...saved(trail), nextId: 1, clock: 'late' };
+    const read = trailFromSaved(from);
+    expect(read).toEqual(trail);
+    // A name followed in the trail that was read gets an id no stop has.
+    const next = followed(
+      read,
+      read.current!,
+      definition(STORE, 20, 'Ping', 8),
+    );
+    expect(new Set(next.stops.map((stop) => stop.id)).size).toBe(5);
+  });
+
+  it('leaves out fields a stop does not have', () => {
+    const from = saved(investigation());
+    from.stops[0].extra = 'x';
+    expect(trailFromSaved(from)).toEqual(investigation());
+  });
+
+  it('gives an empty trail when a stop is not a stop', () => {
+    const broken = (change: (from: any) => void) => {
+      const from = saved(investigation());
+      change(from);
+      return trailFromSaved(from);
+    };
+    expect(broken((from) => delete from.stops[1].path)).toEqual(emptyTrail());
+    expect(broken((from) => (from.stops[1].line = '12'))).toEqual(emptyTrail());
+    expect(broken((from) => (from.stops[1].how = 'guessed'))).toEqual(
+      emptyTrail(),
+    );
+    expect(broken((from) => (from.stops[2] = null))).toEqual(emptyTrail());
+    // Two stops with one id.
+    expect(broken((from) => (from.stops[2].id = from.stops[1].id))).toEqual(
+      emptyTrail(),
+    );
+    // A current stop the trail does not have.
+    expect(broken((from) => (from.current = 99))).toEqual(emptyTrail());
+  });
+
+  it('gives an empty trail when the parent of a stop is not a stop before it', () => {
+    const from = saved(investigation());
+    // The first stop under the file gets the stop under it as its parent,
+    // so each of the two would be above the other.
+    from.stops[1].parent = from.stops[2].id;
+    expect(trailFromSaved(from)).toEqual(emptyTrail());
+    const lost = saved(investigation());
+    lost.stops[3].parent = 99;
+    expect(trailFromSaved(lost)).toEqual(emptyTrail());
   });
 });

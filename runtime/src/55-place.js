@@ -45,6 +45,17 @@ const PLACE_LABEL_TOUCH = 120;
 const TAIL_CENTRE = 11;
 const TAIL_MIN = 14;
 
+// A bubble with a rationale has a chip on its top edge (`.cj-why-chip` in
+// runtime.css). The chip is at the right end of the edge, or at the left end
+// when the bubble has the class `cj-why-left`. At either end, CHIP_INSET is
+// the distance from the bubble's outer edge to the chip.
+//
+// A tail on the top edge must not lie on the chip. CHIP_CLEAR is the least
+// distance, along the edge, from the tail's centre to the chip. The tail is
+// about 28 px wide there, so at least 6 px stay free between tail and chip.
+const CHIP_INSET = 16;
+const CHIP_CLEAR = 22;
+
 // The cost added to a position on a different side of the subject than the
 // bubble before it, when both bubbles are about the same thing. It is more
 // than the cost of covering a short label and less than the cost of covering
@@ -189,6 +200,55 @@ const tailOffset = (start, length, from, span) => {
   return Math.round(centre - start - TAIL_CENTRE);
 };
 
+// The end of the top edge at which the rationale chip is clear of a tail on
+// that edge. `w` is the bubble's width, `chip` is the chip's width, and
+// `centre` is the distance from the bubble's left edge to the tail's centre.
+//   - Returns `r` when the chip is clear of the tail at the right end.
+//   - Returns `l` when the chip is clear of the tail only at the left end.
+//   - Returns null when the chip is too close to the tail at both ends.
+const chipEnd = (w, chip, centre) => {
+  if (centre + CHIP_CLEAR <= w - CHIP_INSET - chip) return 'r';
+  if (centre - CHIP_CLEAR >= CHIP_INSET + chip) return 'l';
+  return null;
+};
+
+// Makes room for the rationale chip next to a tail on the top edge of a
+// bubble. `w` is the bubble's width, `chip` is the chip's width and `offset`
+// is the `--tx` value that `tailOffset` chose. The tail must point into the
+// span that starts `from` pixels from the bubble's left edge and is `span`
+// long.
+//
+// Returns `{ offset, chip }`: the `--tx` value to use, and the end of the
+// edge the chip goes to (`r` or `l`).
+//   - When the chip is clear of the tail at one end, the tail stays where it
+//     is.
+//   - When the chip is too close to the tail at both ends, which happens on
+//     a narrow bubble, the tail is moved to the nearest place that leaves one
+//     end free.
+//   - Returns null when no such place is on the edge and inside the span.
+const tailBesideChip = (w, chip, offset, from, span) => {
+  const centre = offset + TAIL_CENTRE;
+  const end = chipEnd(w, chip, centre);
+  if (end) return { offset, chip: end };
+  const least = Math.max(TAIL_MIN + TAIL_CENTRE, from);
+  const most = Math.min(w - TAIL_MIN - TAIL_CENTRE - 7, from + span);
+  // The two places nearest to the tail that leave one end free: `before` is
+  // to the left of a chip at the right end, and `after` is to the right of a
+  // chip at the left end.
+  const before = w - CHIP_INSET - chip - CHIP_CLEAR;
+  const after = CHIP_INSET + chip + CHIP_CLEAR;
+  const options = [];
+  if (before >= least && before <= most)
+    options.push({ centre: before, chip: 'r' });
+  if (after >= least && after <= most)
+    options.push({ centre: after, chip: 'l' });
+  if (!options.length) return null;
+  options.sort(
+    (a, b) => Math.abs(a.centre - centre) - Math.abs(b.centre - centre),
+  );
+  return { offset: options[0].centre - TAIL_CENTRE, chip: options[0].chip };
+};
+
 // Chooses the position of one bubble.
 //
 // `input` holds:
@@ -203,11 +263,16 @@ const tailOffset = (start, length, from, span) => {
 //   - `obstacles`: what is drawn in the view (see `coverCost`).
 //   - `previous`: the position of the bubble before this one when that bubble
 //     is about the same thing, or null.
+//   - `chip`: the width of the bubble's rationale chip, or 0 for a bubble
+//     without a rationale.
 //
-// Returns `{ x, y, w, h, maxWidth, tail, tx, ty, beside }`.
+// Returns `{ x, y, w, h, maxWidth, tail, tx, ty, chip, beside }`.
 //   - `x`, `y`, `w`, `h` is the bubble's box.
 //   - `tail` is the edge the tail is on (`u`, `d`, `l` or `r`), or null for a
 //     bubble without a tail. `tx` or `ty` places the tail on that edge.
+//   - `chip` is `l` when the rationale chip goes to the left end of the top
+//     edge, because the tail is where the chip usually is (see
+//     `tailBesideChip`). Otherwise `chip` is left out.
 //   - `beside` is true when the bubble lies next to its subject.
 //
 // The cases, in the order they are tried:
@@ -224,6 +289,7 @@ const placeBubble = (input) => {
   const view = input.view;
   const subject = input.subject;
   const previous = input.previous || null;
+  const chip = input.chip || 0;
   const cost = coverCost(view, input.obstacles || {});
   const inView = (x, y, w, h) =>
     x >= view[0] &&
@@ -256,9 +322,18 @@ const placeBubble = (input) => {
         if (!inView(x, y, w, h) || onSubject(x, y, w, h)) return;
         const box = target.box;
         const along = tail === 'u' || tail === 'd';
-        const offset = along
+        let offset = along
           ? tailOffset(x, w, box[0], box[2])
           : tailOffset(y, h, box[1], box[3]);
+        let chipAt = null;
+        if (tail === 'u' && chip) {
+          // A position at which the tail cannot both point at the target and
+          // leave room for the chip is not used.
+          const room = tailBesideChip(w, chip, offset, box[0] - x, box[2]);
+          if (!room) return;
+          offset = room.offset;
+          chipAt = room.chip;
+        }
         const centre = (along ? x : y) + offset + TAIL_CENTRE;
         const middle = along ? x + w / 2 : y + h / 2;
         const aim = along ? box[0] + box[2] / 2 : box[1] + box[3] / 2;
@@ -292,6 +367,7 @@ const placeBubble = (input) => {
           tail,
           tx: along ? offset : null,
           ty: along ? null : offset,
+          chip: chipAt,
           beside: true,
           cost: total,
         });
@@ -335,6 +411,7 @@ const placeBubble = (input) => {
       let total = cost(x, y, first.w, first.h);
       let tail = null;
       let offset = null;
+      let chipAt = null;
       if (subject) {
         const box = subject.box;
         const lying = rectsTouch(here, box);
@@ -345,6 +422,17 @@ const placeBubble = (input) => {
           if (dy >= dx) {
             tail = box[1] >= y + first.h ? 'd' : 'u';
             offset = tailOffset(x, first.w, box[0], box[2]);
+            if (tail === 'u' && chip) {
+              // The bubble is not next to its subject here, so the tail may
+              // be anywhere on the edge. On a bubble too narrow for the tail
+              // and the chip side by side, the tail stays where it is and
+              // lies on the chip.
+              const room = tailBesideChip(first.w, chip, offset, 0, first.w);
+              if (room) {
+                offset = room.offset;
+                chipAt = room.chip;
+              }
+            }
           } else {
             tail = box[0] >= x + first.w ? 'r' : 'l';
             offset = tailOffset(y, first.h, box[1], box[3]);
@@ -364,6 +452,7 @@ const placeBubble = (input) => {
         tail,
         tx: tail && along ? offset : null,
         ty: tail && !along ? offset : null,
+        chip: chipAt,
         beside: false,
         cost: total,
       });
@@ -401,17 +490,20 @@ const finishPlacement = (chosen) => {
   };
   if (chosen.tx != null) out.tx = chosen.tx;
   if (chosen.ty != null) out.ty = chosen.ty;
+  if (chosen.chip === 'l') out.chip = 'l';
   return out;
 };
 
 // True when `value` can be used as the position of a bubble: an object with
-// a box of four numbers. A page's stored positions are checked with it, so
-// that a damaged entry is computed again and not applied.
+// a box of four numbers, a tail that is one of the four edges or absent, and
+// a `chip` that is `l` or absent. A page's stored positions are checked with
+// it, so that a damaged entry is computed again and not applied.
 const isPlacement = (value) =>
   !!value &&
   typeof value === 'object' &&
   ['x', 'y', 'w', 'h'].every((key) => Number.isFinite(value[key])) &&
-  (value.tail == null || ['u', 'd', 'l', 'r'].indexOf(value.tail) >= 0);
+  (value.tail == null || ['u', 'd', 'l', 'r'].indexOf(value.tail) >= 0) &&
+  (value.chip == null || value.chip === 'l');
 
 // ---- measuring a drawn scene
 

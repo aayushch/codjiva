@@ -1,6 +1,7 @@
 <script lang="ts">
   import { api, type IgnoreCheck, type Settings } from '$lib/ipc';
   import { parsePatterns } from '$lib/ignore';
+  import { SHORTCUT_GROUPS } from '$lib/shortcuts';
   import { app, codeFontSize, TEXT_SIZES } from '$lib/state/app.svelte';
   import { updater } from '$lib/state/updater.svelte';
   import ApiProviders from './ApiProviders.svelte';
@@ -32,6 +33,11 @@
       'appearance',
       'Appearance',
       'The colours of the app and the size of its text.',
+    ],
+    [
+      'shortcuts',
+      'Keyboard shortcuts',
+      'The keys you can use in the app. They cannot be changed.',
     ],
     ['updates', 'Updates', 'Newer versions of Codjiva.'],
   ] as const;
@@ -450,6 +456,28 @@
               panel on the right.
             </div>
           </div>
+        {:else if section === 'shortcuts'}
+          <!-- The list is lib/shortcuts.ts. Each line shows the keys of the
+               system the app runs on. -->
+          {@const mac = app.info?.platform === 'macos'}
+          {#each SHORTCUT_GROUPS as group (group.title)}
+            <section class="keys-group" aria-label={group.title}>
+              <h4>{group.title}</h4>
+              {#if group.note}<p class="why">{group.note}</p>{/if}
+              <dl>
+                {#each group.shortcuts as one (one.does)}
+                  <div class="keys-row">
+                    <dt>{one.does}</dt>
+                    <dd>
+                      {#each mac ? one.mac : one.other as keys (keys)}
+                        <kbd>{keys}</kbd>
+                      {/each}
+                    </dd>
+                  </div>
+                {/each}
+              </dl>
+            </section>
+          {/each}
         {:else if section === 'updates'}
           <div class="field">
             <span class="label">This version</span>
@@ -637,6 +665,51 @@
     white-space: pre-wrap;
     max-height: 120px;
     overflow: auto;
+  }
+  /* The Keyboard shortcuts section: groups of lines under a heading. Each
+     line has what the keys do on the left and the keys on the right, each
+     combination of keys in a box of its own. A thin line divides two lines
+     of a group. */
+  .keys-group {
+    margin-bottom: 18px;
+  }
+  .keys-group h4 {
+    margin: 0 0 4px;
+    font-size: 11px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--shell-text-2);
+  }
+  .keys-group dl {
+    margin: 0;
+  }
+  .keys-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    min-height: 30px;
+    padding: 3px 0;
+    border-top: 1px solid var(--shell-border-soft);
+  }
+  .keys-row dt {
+    color: var(--ink);
+  }
+  .keys-row dd {
+    flex: none;
+    margin: 0;
+    display: flex;
+    gap: 6px;
+  }
+  .keys-row kbd {
+    padding: 2px 7px;
+    border: 1px solid var(--shell-border);
+    border-radius: 5px;
+    background: var(--shell-button);
+    font: inherit;
+    font-size: 12px;
+    color: var(--second);
+    white-space: nowrap;
   }
   .link {
     border: 0;

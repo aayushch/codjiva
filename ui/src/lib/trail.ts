@@ -18,6 +18,10 @@
 //
 // Every function here returns a new trail and leaves the one it was given
 // as it is.
+//
+// The app saves the trail of a folder with the folder's file tabs, and
+// reads it again when the user opens the folder (see `saveSession` and
+// `restoreSession` in lib/state/app.svelte.ts, and `trailFromSaved` here).
 
 // How the user came to a stop.
 //   - `opened`: the user opened the file without following a name.
@@ -74,6 +78,74 @@ export const emptyTrail = (): Trail => ({
   nextId: 1,
   clock: 1,
 });
+
+const HOWS: readonly unknown[] = [
+  'opened',
+  'definition',
+  'declaration',
+  'reference',
+];
+const isCount = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isInteger(value) && value > 0;
+const isCountOrNull = (value: unknown): value is number | null =>
+  value === null || isCount(value);
+
+// The trail that was saved as `saved`, which is a value read from the
+// settings file and can have any form. Returns an empty trail when `saved`
+// is not a trail this file can work with. Every rule below must hold.
+//   - `saved` has a list `stops`, and every stop has all the fields of
+//     `TrailStop` with values of the right type.
+//   - No two stops have the same `id`.
+//   - The `parent` of a stop is the `id` of a stop earlier in the list.
+//     The functions of this file only ever add a stop after its parent, and
+//     the rule makes sure that no stop is above itself.
+//   - `current` is null or the `id` of a stop.
+// `nextId` and `clock` are not read from `saved`. They are worked out from
+// the stops, so that they are greater than every `id` and every `seen`.
+export function trailFromSaved(saved: unknown): Trail {
+  const from = saved as { stops?: unknown; current?: unknown } | null;
+  if (typeof from !== 'object' || !from || !Array.isArray(from.stops))
+    return emptyTrail();
+  const stops: TrailStop[] = [];
+  const ids = new Set<number>();
+  for (const one of from.stops as (Partial<TrailStop> | null)[]) {
+    if (typeof one !== 'object' || !one) return emptyTrail();
+    const { id, parent, path, line, text, name, how, fromLine, seen } = one;
+    if (
+      !isCount(id) ||
+      ids.has(id) ||
+      !(parent === null || ids.has(parent as number)) ||
+      typeof path !== 'string' ||
+      !isCountOrNull(line) ||
+      typeof text !== 'string' ||
+      !(name === null || typeof name === 'string') ||
+      !HOWS.includes(how) ||
+      !isCountOrNull(fromLine) ||
+      !isCount(seen)
+    )
+      return emptyTrail();
+    ids.add(id);
+    stops.push({
+      id,
+      parent: parent as number | null,
+      path,
+      line,
+      text,
+      name,
+      how: how as TrailHow,
+      fromLine,
+      seen,
+    });
+  }
+  const current = from.current;
+  if (!(current === null || ids.has(current as number))) return emptyTrail();
+  return {
+    stops,
+    current: current as number | null,
+    nextId: Math.max(0, ...ids) + 1,
+    clock: Math.max(0, ...stops.map((stop) => stop.seen)) + 1,
+  };
+}
 
 export const stopById = (trail: Trail, id: number | null): TrailStop | null =>
   (id == null ? null : trail.stops.find((stop) => stop.id === id)) ?? null;
@@ -200,6 +272,79 @@ export function stopForward(trail: Trail): TrailStop | null {
     if (stop.parent === trail.current && trail.current != null)
       if (!last || stop.seen > last.seen) last = stop;
   return last;
+}
+
+// The file the user opened that is `step` places from the file that holds
+// the current stop, counted in the order the list shows the files. Null
+// when the trail has no current stop, and when the list has no file at
+// that place.
+function fileBeside(trail: Trail, step: number): TrailStop | null {
+  const current = currentStop(trail);
+  if (!current) return null;
+  const files = trail.stops.filter((stop) => stop.parent == null);
+  const at = files.indexOf(rootOf(trail, current));
+  return files[at + step] ?? null;
+}
+
+// The stop that "previous file of the trail" goes to: the file the user
+// opened that the list shows directly above the file that holds the
+// current stop. Null when that file is the first file of the list, and
+// when the trail has no current stop.
+export const fileBefore = (trail: Trail): TrailStop | null =>
+  fileBeside(trail, -1);
+
+// The stop that "next file of the trail" goes to: the file the user opened
+// that the list shows directly below the file that holds the current stop,
+// after all the stops under it. Null when that file is the last file of
+// the list, and when the trail has no current stop.
+export const fileAfter = (trail: Trail): TrailStop | null =>
+  fileBeside(trail, 1);
+
+// The part of a trail that a search for the text `query` shows.
+export type TrailFound = {
+  // The trail with only the stops the search keeps: every stop that
+  // matches, and every stop above a stop that matches, up to the file the
+  // user opened. The stops above are kept so that each match is still
+  // listed under the stops the user followed to reach it. `current` is
+  // null when the search does not keep the current stop.
+  trail: Trail;
+  // The `id` of each stop that matches.
+  matches: ReadonlySet<number>;
+};
+
+// Searches the stops of `trail` for the text `query`. A stop matches when
+// the path of its file contains `query`, or when the name the user followed
+// to reach it contains `query`. Capital and small letters count as the
+// same, and spaces around `query` are ignored. Every stop matches an empty
+// `query`.
+export function trailFound(trail: Trail, query: string): TrailFound {
+  const text = query.trim().toLowerCase();
+  const matches = new Set<number>();
+  const kept = new Set<number>();
+  for (const stop of trail.stops) {
+    if (
+      !stop.path.toLowerCase().includes(text) &&
+      !stop.name?.toLowerCase().includes(text)
+    )
+      continue;
+    matches.add(stop.id);
+    // Keeps the stop and every stop above it. The walk ends at a stop that
+    // is kept already, because the stops above that one are kept too.
+    let at: TrailStop | null = stop;
+    while (at && !kept.has(at.id)) {
+      kept.add(at.id);
+      at = stopById(trail, at.parent);
+    }
+  }
+  return {
+    trail: {
+      ...trail,
+      stops: trail.stops.filter((stop) => kept.has(stop.id)),
+      current:
+        trail.current != null && kept.has(trail.current) ? trail.current : null,
+    },
+    matches,
+  };
 }
 
 // One row of the list of the trail.

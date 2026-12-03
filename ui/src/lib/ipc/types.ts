@@ -37,11 +37,17 @@ export type Bookmark = { line: number; text: string };
 // in the same way the pinned lines of each file. A pinned line is kept like
 // a bookmark. The Trail tab of the sidebar lists the pinned lines of every
 // file together.
+//
+// `trail` is the code trail of the workspace (the type `Trail` in
+// lib/trail.ts), or null for a workspace that has none. It has the type
+// `unknown` because the core returns whatever the settings file holds for
+// it. `trailFromSaved` in lib/trail.ts checks it before the app uses it.
 export type WorkspaceSession = {
   openFiles: SessionTab[];
   selected: string | null;
   bookmarks: Record<string, Bookmark[]>;
   pins: Record<string, Bookmark[]>;
+  trail: unknown;
 };
 
 // An image file for the viewer: its path inside the workspace, the image as

@@ -46,6 +46,7 @@
   import SourceView from './components/SourceView.svelte';
   import Splitter from './components/Splitter.svelte';
   import TitleBar from './components/TitleBar.svelte';
+  import TrailDialog from './components/TrailDialog.svelte';
   import TrailPanel from './components/TrailPanel.svelte';
   import Toasts from './components/Toasts.svelte';
   import Toolbar from './components/Toolbar.svelte';
@@ -126,6 +127,13 @@
   // tabs.
   const cmd = $derived(app.info?.platform === 'macos' ? '⌘' : 'Ctrl+');
   const shift = $derived(app.info?.platform === 'macos' ? '⇧' : 'Shift+');
+  // The keys that go to the previous and the next file of the code trail,
+  // which `onTrailFileKey` handles.
+  const trailFileKeys = $derived(
+    app.info?.platform === 'macos'
+      ? '⌥⌘↑ and ⌥⌘↓'
+      : 'Alt+Shift+↑ and Alt+Shift+↓',
+  );
   // How many rows the words of the search leave in the list of the Commits
   // tab that is on screen, as text for the search box. It is an empty text
   // while the box is empty.
@@ -383,6 +391,24 @@
       search.open(searchSeed(window.getSelection()?.toString() ?? ''));
       return;
     }
+    // The key with E lists the code trail in a dialog (TrailDialog.svelte),
+    // and closes that dialog when it is open. It also works while the
+    // dialog that goes to a file by name is open, and takes its place. On
+    // macOS only Command counts, because Control with E moves the caret to
+    // the end of the line in a text field there.
+    if (
+      key === 'e' &&
+      app.workspace &&
+      !event.shiftKey &&
+      !event.altKey &&
+      (event.metaKey || app.info?.platform !== 'macos')
+    ) {
+      if (app.dialog === 'trail') app.dialog = null;
+      else if (!app.dialog || app.dialog === 'quickopen') app.dialog = 'trail';
+      else return;
+      event.preventDefault();
+      return;
+    }
     // The key with P goes to a file by name, and the key with T to a
     // definition by name. Both open the same dialog.
     if ((key === 'p' || key === 't') && app.workspace) {
@@ -397,6 +423,30 @@
       app.dialog = 'settings';
     }
   }
+
+  // The keys that go to the previous and the next file of the code trail
+  // (see `trailPreviousFile` and `trailNextFile` in
+  // lib/state/app.svelte.ts). They are the up and down arrows with the keys
+  // held that move in the trail: Option and Command on macOS, Alt and Shift
+  // elsewhere.
+  //
+  // The window calls this function before the element that has the keyboard
+  // focus gets the key (the capture phase), and the function stops the key
+  // there. The file tree and the list of commits move their own chosen row
+  // on an arrow key, with any other keys held, and must not get this one.
+  function onTrailFileKey(event: KeyboardEvent) {
+    if (!app.workspace || app.dialog) return;
+    if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+    const held =
+      app.info?.platform === 'macos'
+        ? event.metaKey && event.altKey && !event.shiftKey && !event.ctrlKey
+        : event.altKey && event.shiftKey && !event.metaKey && !event.ctrlKey;
+    if (!held) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.key === 'ArrowUp') app.trailPreviousFile();
+    else app.trailNextFile();
+  }
 </script>
 
 <!-- A mouse with side buttons sends button 3 for Back and button 4 for Forward.
@@ -405,6 +455,7 @@
   bind:innerHeight={windowHeight}
   bind:innerWidth={windowWidth}
   onkeydown={onKey}
+  onkeydowncapture={onTrailFileKey}
   onfocus={() => app.windowFocused()}
   onmouseup={(e) => {
     if (app.workspace && !app.dialog && (e.button === 3 || e.button === 4)) {
@@ -494,7 +545,7 @@
               role="tab"
               aria-selected={sideTab === 'trail'}
               aria-label="Trail"
-              data-tip="Code trail and pinned lines"
+              data-tip="Code trail and pinned lines · Previous and next file of the trail ({trailFileKeys})"
               onclick={() => (changes.tab = 'trail')}
               ><Icon name="trail" size={15} /></button
             >
@@ -540,6 +591,14 @@
                 : 'Ctrl+'}P)"
               aria-label="Go to file"
               onclick={() => app.openQuickOpen()}><Icon name="search" /></button
+            >
+          {:else if sideTab === 'trail'}
+            <button
+              class="tb-btn tip-end"
+              data-tip="Go to a stop of the trail ({cmd}E)"
+              aria-label="Go to a stop of the trail"
+              onclick={() => (app.dialog = 'trail')}
+              ><Icon name="search" /></button
             >
           {/if}
         {/if}
@@ -696,6 +755,7 @@
 </div>
 
 {#if app.dialog === 'quickopen'}<QuickOpen />{/if}
+{#if app.dialog === 'trail'}<TrailDialog />{/if}
 {#if app.dialog === 'settings'}<Settings />{/if}
 {#if app.dialog === 'gitignore'}<GitignorePrompt />{/if}
 {#if app.dialog === 'instructions'}<InstructionsDialog />{/if}

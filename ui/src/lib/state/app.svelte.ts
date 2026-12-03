@@ -39,12 +39,15 @@ import { listedPins, toggled, withoutLine } from '$lib/bookmarks';
 import {
   currentStop,
   emptyTrail,
+  fileAfter,
+  fileBefore,
   followed,
   opened,
   removed,
   stopBack,
   stopById,
   stopForward,
+  trailFromSaved,
   visited,
   type Followed,
   type Trail,
@@ -84,6 +87,7 @@ export type ViewTab = 'visual' | 'film' | 'steps' | ViewName | 'source';
 export type Dialog =
   | null
   | 'quickopen'
+  | 'trail'
   | 'settings'
   | 'gitignore'
   | 'instructions'
@@ -683,7 +687,8 @@ class AppState {
 
   // The code trail of this workspace: how the user went from one place in
   // the code to another (see lib/trail.ts). The Trail tab of the sidebar
-  // lists it. It is not kept between runs of the app.
+  // lists it. It is kept with the folder: `saveSession` saves it, and
+  // `restoreSession` reads it when the user opens the folder again.
   trail = $state.raw<Trail>(emptyTrail());
   // The `id` of the stop of the trail that was current when the selected
   // name (`symbol`) was selected, or null. The places the user opens from
@@ -931,6 +936,7 @@ class AppState {
     if (!stop) return;
     if (!(await this.fileOrPipelineExists(stop.path))) {
       this.trail = removed(this.trail, id);
+      this.saveSession();
       this.notify(`${stop.path} is no longer there.`);
       return;
     }
@@ -965,15 +971,43 @@ class AppState {
     if (next) await this.goToStop(next.id);
   }
 
-  // Empties the code trail.
+  // Goes to the file the user opened that the Trail tab lists directly
+  // above the file that holds the current stop. Does nothing when that
+  // file is the first file of the list.
+  async trailPreviousFile() {
+    const file = fileBefore(this.trail);
+    if (file) await this.goToStop(file.id);
+  }
+
+  // Goes to the file the user opened that the Trail tab lists directly
+  // below the file that holds the current stop. Does nothing when that
+  // file is the last file of the list.
+  async trailNextFile() {
+    const file = fileAfter(this.trail);
+    if (file) await this.goToStop(file.id);
+  }
+
+  // Empties the code trail of the open workspace, also for the next time
+  // the folder is opened. The button in the heading of the Trail tab calls
+  // it.
   clearTrail() {
+    this.forgetTrail();
+    this.saveSession();
+  }
+
+  // Empties the code trail in the app and leaves the saved trail of the
+  // folder as it is. `openWorkspace` and `closeWorkspace` call it when the
+  // app goes from one folder to another.
+  private forgetTrail() {
     this.trail = emptyTrail();
     this.symbolStop = null;
   }
 
   // Keeps the file tabs of the open workspace, and which of them is on
   // screen, for the next time the same folder is opened (see
-  // `restoreSession`). It is called after every change to the tabs.
+  // `restoreSession`). The bookmarks, the pinned lines and the code trail
+  // are kept with them. It is called after every change to the tabs, and
+  // after every change to the trail.
   //
   // The tabs are a convenience, so a failure to keep them is not reported to
   // the user.
@@ -991,6 +1025,7 @@ class AppState {
         selected: selected && isChangeTab(selected) ? null : selected,
         bookmarks: $state.snapshot(this.bookmarks),
         pins: $state.snapshot(this.pins),
+        trail: this.trail,
       })
       .catch(() => {});
   }
@@ -1254,6 +1289,11 @@ class AppState {
   // If the tab that was on screen is one of those, the first of the remaining
   // tabs is shown. With no remaining tab, nothing is selected, as in a folder
   // that is opened for the first time.
+  //
+  // The bookmarks, the pinned lines and the code trail of the workspace are
+  // read with the tabs. The trail is not checked against the files here.
+  // `goToStop` takes a stop out of the trail when the user goes to it and
+  // its file is no longer there.
   private async restoreSession() {
     let remembered: OpenFile[];
     let selected: string | null;
@@ -1263,6 +1303,7 @@ class AppState {
       selected = session.selected;
       this.bookmarks = session.bookmarks ?? {};
       this.pins = session.pins ?? {};
+      this.trail = trailFromSaved(session.trail);
     } catch {
       return;
     }
@@ -2334,7 +2375,7 @@ class AppState {
       this.openFiles = [];
       this.bookmarks = {};
       this.pins = {};
-      this.clearTrail();
+      this.forgetTrail();
       this.gitEntries = [];
       this.gitRepo = false;
       this.gitBranch = '';
@@ -2380,7 +2421,7 @@ class AppState {
     this.openFiles = [];
     this.bookmarks = {};
     this.pins = {};
-    this.clearTrail();
+    this.forgetTrail();
     this.gitEntries = [];
     this.gitRepo = false;
     this.gitBranch = '';
