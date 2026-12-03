@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { TextHit } from './ipc';
 import {
+  globList,
   hitParts,
   hitsByFile,
   LEAD_SHOWN,
@@ -97,5 +98,24 @@ describe('searchSeed', () => {
     expect(searchSeed('one\ntwo')).toBe('');
     expect(searchSeed('x'.repeat(201))).toBe('');
     expect(searchSeed('   ')).toBe('');
+  });
+});
+
+describe('globList', () => {
+  it('splits the patterns at the commas and leaves out the spaces', () => {
+    expect(globList('*.go, docs ,web/src')).toEqual([
+      '*.go',
+      'docs',
+      'web/src',
+    ]);
+  });
+
+  it('keeps a comma that is inside braces', () => {
+    expect(globList('*.{go,rs}, docs')).toEqual(['*.{go,rs}', 'docs']);
+  });
+
+  it('leaves out a pattern with nothing in it', () => {
+    expect(globList('')).toEqual([]);
+    expect(globList(' , *.go,')).toEqual(['*.go']);
   });
 });

@@ -3992,8 +3992,9 @@ button.diff-hash:hover {
 }
 
 /* ---------- finding text in the files (SearchPanel.svelte) ----------
-   The Search tab of the sidebar: the box with its three options, one
-   sentence about the search, and the matches. Only the matches scroll. */
+   The Search tab of the sidebar: the box with its four buttons, the two
+   fields for the files to include and exclude, one sentence about the
+   search, and the matches. Only the matches scroll. */
 .search-panel {
   flex: 1;
   min-height: 0;
@@ -4015,7 +4016,7 @@ button.diff-hash:hover {
   padding: 0 8px;
   font-size: calc(12px * var(--ui-scale));
 }
-/* An option of the search is a button with one or two characters on it. */
+/* A button beside the box has one or two characters on it. */
 .search-option {
   flex: none;
   font-size: calc(12px * var(--ui-scale));
@@ -4025,6 +4026,23 @@ button.diff-hash:hover {
 .search-option .whole-word {
   border-bottom: 1.5px solid currentColor;
   line-height: 1.1;
+}
+/* The two fields for the files to include and exclude, one below the other.
+   They start at the left edge of the box and end at the right edge of the
+   last button beside it. The space above each field is wide enough that
+   the outline of a field with keyboard focus does not touch what is above
+   or below it. */
+.search-files {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 8px 0 12px;
+}
+.search-files .input {
+  height: 26px;
+  padding: 0 8px;
+  font-size: calc(12px * var(--ui-scale));
 }
 .search-note {
   flex: none;

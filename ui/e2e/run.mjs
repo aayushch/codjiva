@@ -7190,8 +7190,10 @@ const words = async (locator) =>
 // ---- finding text in the files
 // The key with Shift and F opens the Search tab of the sidebar. The text is
 // searched for in every file as it is typed, the results are grouped by
-// file, and a click on one shows it in the source view. The three buttons
-// beside the box match the case, whole words and a regular expression.
+// file, and a click on one shows it in the source view. The first three
+// buttons beside the box match the case, whole words and a regular
+// expression. The fourth button shows two fields that take glob patterns
+// for the files to search and the files to leave out.
 {
   const tab = (name) => page.getByRole('tab', { name, exact: true });
   const box = page.getByLabel('Find in files');
@@ -7294,6 +7296,75 @@ const words = async (locator) =>
   // The same text is fine when it is not a regular expression.
   await option('Use a regular expression').click();
   await says('No results.');
+
+  // The files to include and exclude.
+  const include = page.getByLabel('Files to include', { exact: true });
+  const exclude = page.getByLabel('Files to exclude', { exact: true });
+  const filesButton = option('Files to include and exclude');
+  // True when the button is drawn as on.
+  const filesOn = () =>
+    filesButton.evaluate((button) => button.classList.contains('on'));
+  await box.fill('batch');
+  await says('9 results in 2 files.');
+  await filesButton.click();
+  await include.waitFor();
+  check(
+    (await include.evaluate((input) => input === document.activeElement)) &&
+      (await exclude.count()) === 1 &&
+      (await filesButton.getAttribute('aria-expanded')) === 'true' &&
+      !(await filesOn()),
+    'the fourth button shows the fields for the files to include and exclude, with the keyboard in the first',
+  );
+  await page.keyboard.type('store.go');
+  await says('2 results in 1 file.');
+  await include.fill('*.go');
+  await exclude.fill('store.*, web');
+  await says('7 results in 1 file.');
+  const leftAfterExclude = (await groups.allInnerTexts()).join(' ');
+  await shot('22c-search-files');
+  await include.fill('./internal/orders/s*');
+  await exclude.fill('');
+  await says('2 results in 1 file.');
+  const leftFromRoot = (await groups.allInnerTexts()).join(' ');
+  await include.fill('billing, *.{ts,md}');
+  await says('No results.');
+  check(
+    leftAfterExclude.includes('handler.go') &&
+      !leftAfterExclude.includes('store.go') &&
+      leftFromRoot.includes('store.go'),
+    'only the files that a pattern to include matches are searched, and a file that a pattern to exclude matches is not',
+    `${leftAfterExclude} / ${leftFromRoot}`,
+  );
+  await include.fill('*.{go');
+  await says('The file pattern "*.{go" cannot be read');
+  check(
+    (await hits.count()) === 0 &&
+      (await note.getAttribute('class')).includes('problem'),
+    'a file pattern that cannot be read is explained in place of the results',
+    await note.innerText(),
+  );
+  // A pattern that matches a folder leaves out every file below it. The
+  // patterns are used also while the two fields are hidden, and the button
+  // is then drawn as on.
+  await include.fill('');
+  await exclude.fill('orders');
+  await says('No results.');
+  await filesButton.click();
+  check(
+    (await include.count()) === 0 &&
+      (await filesButton.getAttribute('aria-expanded')) === 'false' &&
+      (await filesOn()) &&
+      (await hits.count()) === 0,
+    'hiding the two fields keeps their patterns in use, and the button is drawn as on',
+  );
+  await filesButton.click();
+  await exclude.fill('');
+  await says('9 results in 2 files.');
+  await filesButton.click();
+  check(
+    (await exclude.count()) === 0 && !(await filesOn()),
+    'without a pattern every file is searched again, and the button is drawn as off',
+  );
 
   // Text that is selected in the code is searched for when the key is
   // pressed.

@@ -1,22 +1,35 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import type { TextHit } from '$lib/ipc';
   import { splitPath } from '$lib/nav';
-  import { hitParts, hitsByFile, searchSummary } from '$lib/search';
+  import { globList, hitParts, hitsByFile, searchSummary } from '$lib/search';
   import { app } from '$lib/state/app.svelte';
   import { search } from '$lib/state/search.svelte';
 
-  // The Search tab of the sidebar. It finds text in every file of the
-  // workspace. From top to bottom it has a box for the text with three
-  // options, one sentence about the search, and the matches grouped by
-  // file. The state is in lib/state/search.svelte.ts.
+  // The Search tab of the sidebar. It finds text in the files of the
+  // workspace. From top to bottom it has a box for the text with four
+  // buttons, two fields that say which files are searched, one sentence
+  // about the search, and the matches grouped by file. The state is in
+  // lib/state/search.svelte.ts.
   //
-  // The three options are buttons beside the box.
+  // The first three buttons beside the box are options of the search.
   //   - "Aa" matches capital and small letters as they are typed.
   //   - "ab" finds the text only where it is a whole word.
   //   - ".*" reads the text as a regular expression.
   //
-  // When the search runs. It starts a moment after the user stops typing,
-  // and at once when the user presses Enter or changes an option.
+  // The fourth button, "…", shows and hides the two fields below the box.
+  //   - "Files to include" takes glob patterns with commas between them,
+  //     such as `*.go, docs`. With a pattern in it, only the files that one
+  //     of the patterns matches are searched.
+  //   - "Files to exclude" takes patterns of the same kind. A file that one
+  //     of them matches is not searched.
+  // The patterns are used for the search also while the fields are hidden.
+  // The button is drawn as on while either field holds a pattern, so a
+  // search that leaves files out can be told from one that does not.
+  //
+  // When the search runs. It starts a moment after the user stops typing in
+  // the box or in one of the two fields, and at once when the user presses
+  // Enter or changes an option.
   //
   // The list. A click on a match shows it in the source view, with the
   // found text marked. The match that the source view is at is drawn as
@@ -31,6 +44,33 @@
     box?.focus();
     box?.select();
   });
+
+  // The field "Files to include". It takes the keyboard focus when the
+  // user shows the two fields with the "…" button.
+  let includeField: HTMLInputElement | undefined = $state();
+
+  // Shows the two fields for the files to include and exclude, or hides
+  // them when they are on screen.
+  async function toggleFiles() {
+    search.filesShown = !search.filesShown;
+    if (!search.filesShown) return;
+    await tick();
+    includeField?.focus();
+  }
+
+  // True when the search is narrowed to some files, which is when either
+  // of the two fields holds a pattern.
+  const narrowed = $derived(
+    !!globList(search.include).length || !!globList(search.exclude).length,
+  );
+
+  // Starts the search at once when the user presses Enter in the box or in
+  // one of the two fields.
+  function runOnEnter(event: KeyboardEvent) {
+    if (event.key !== 'Enter') return;
+    event.preventDefault();
+    void search.run();
+  }
 
   const files = $derived(hitsByFile(search.hits));
 
@@ -80,11 +120,7 @@
       bind:this={box}
       bind:value={search.query}
       oninput={() => search.changed()}
-      onkeydown={(event) => {
-        if (event.key !== 'Enter') return;
-        event.preventDefault();
-        void search.run();
-      }}
+      onkeydown={runOnEnter}
     />
     <button
       class="tb-btn search-option"
@@ -104,14 +140,53 @@
       ><span class="whole-word">ab</span></button
     >
     <button
-      class="tb-btn search-option tip-end"
+      class="tb-btn search-option"
       class:on={search.regex}
       aria-pressed={search.regex}
       aria-label="Use a regular expression"
       data-tip="Use a regular expression"
       onclick={() => setOption('regex')}>.*</button
     >
+    <!-- The label of this button is above it while the two fields are on
+         screen. Below the button it would cover the field "Files to
+         include", which the user types in next. -->
+    <button
+      class="tb-btn search-option tip-end"
+      class:tip-up={search.filesShown}
+      class:on={narrowed}
+      aria-expanded={search.filesShown}
+      aria-label="Files to include and exclude"
+      data-tip="Files to include and exclude"
+      onclick={toggleFiles}>…</button
+    >
   </div>
+  {#if search.filesShown}
+    <div class="search-files">
+      <input
+        class="input"
+        type="text"
+        placeholder="Files to include, e.g. *.go, docs"
+        aria-label="Files to include"
+        spellcheck="false"
+        autocomplete="off"
+        bind:this={includeField}
+        bind:value={search.include}
+        oninput={() => search.changed()}
+        onkeydown={runOnEnter}
+      />
+      <input
+        class="input"
+        type="text"
+        placeholder="Files to exclude, e.g. *.md, dist"
+        aria-label="Files to exclude"
+        spellcheck="false"
+        autocomplete="off"
+        bind:value={search.exclude}
+        oninput={() => search.changed()}
+        onkeydown={runOnEnter}
+      />
+    </div>
+  {/if}
   <p class="search-note" class:problem={!!search.problem} aria-live="polite">
     {note}
   </p>

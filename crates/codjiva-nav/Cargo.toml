@@ -9,6 +9,7 @@ authors.workspace = true
 [dependencies]
 serde.workspace = true
 regex.workspace = true
+globset.workspace = true
 memchr.workspace = true
 rayon.workspace = true
 tree-sitter.workspace = true

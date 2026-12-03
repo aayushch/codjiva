@@ -52,8 +52,9 @@ Report progress in `{{artifactDir}}/progress.json` with these phases, in order: 
 - A typical chapter has 8 to 16 seconds of animation and 2 to 5 bubbles. For a target of {{length}} real
   seconds, budget each chapter with the formula in the runtime API before you write it, and write the budget
   into `outline.json` as each beat's `t`.
-- Put a bubble **exactly** where the thing happens: `at` is the animation time of the event. Place it beside
-  the part, with the tail pointing at it.
+- Put a bubble **exactly** when the thing happens: `at` is the animation time of the event. Say what the bubble
+  explains in `about`, with the `id` of a plant node or the name of an element. The runtime places the bubble
+  beside that part, with the tail pointing at it. Do not give a bubble coordinates.
 - One bubble at a time. Space bubbles at least 1.5 animation seconds apart.
 - Alarm bubbles are for limits hit, data dropped, errors and forced ends.
 - Give a bubble a `rationale` where the code shows why it does what the bubble describes (core guide §6): 2
@@ -81,6 +82,6 @@ it. At most one cue per second.
 ## Layout for films
 
 The layout rules of the core guide apply at **every moment** of the film, in the camera's view at that moment.
-For each bubble, work out where the camera is at `at`, and check that the bubble's box is inside the view and
-does not cover the part it explains, a moving packet's path during the hold, or another label. The title band
+For each bubble, work out where the camera is at `at`, and check that the part named in the bubble's `about`
+is inside the view for the whole hold. The runtime finds the bubble's place beside that part. The title band
 covers the top 110 px of the stage.

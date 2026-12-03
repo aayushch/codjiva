@@ -185,6 +185,30 @@ mod tests {
     }
 
     #[test]
+    fn a_film_page_carries_the_positions_of_its_bubbles() {
+        let positions = serde_json::json!({
+            "routing": [{ "x": 381, "y": 747, "w": 536, "h": 143, "tail": "l" }]
+        });
+        let stored = "\"placements\":{\"routing\":[{";
+        // A film built without positions works them out when it is loaded.
+        let plain = build(&film_sources()).expect("the reference film builds");
+        assert!(!plain.html.contains(stored));
+        let film = build(&Sources {
+            placements: Some(positions.clone()),
+            ..film_sources()
+        })
+        .expect("the reference film builds");
+        assert!(film.html.contains(stored));
+        // Only a film has bubbles that the runtime places.
+        let visual = build(&Sources {
+            placements: Some(positions),
+            ..visual_sources()
+        })
+        .expect("the reference visual builds");
+        assert!(!visual.html.contains(stored));
+    }
+
+    #[test]
     fn the_four_bundled_reference_views_build_without_a_plant() {
         for (view, _) in VIEW_SOURCES {
             let built =

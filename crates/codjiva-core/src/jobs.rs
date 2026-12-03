@@ -978,6 +978,17 @@ async fn build_and_check(
         });
         selftest = validator.validate(artifact_id, version).await?;
         problems.extend(check_sim_refs(ws, &selftest));
+        // The self-test of a film reports where the runtime put the film's
+        // bubbles. The page is built once more with those positions in it,
+        // so that every viewer shows the bubbles where they were checked.
+        // The sources are the same as in the first build, so this build
+        // reports nothing new.
+        if let Some(placements) =
+            selftest.get("placements").filter(|found| found.is_object())
+        {
+            sources.placements = Some(placements.clone());
+            build_page(&sources, version_dir, &mut Vec::new(), &mut title)?;
+        }
     }
     let issues = selftest
         .get("issues")
@@ -1002,6 +1013,7 @@ async fn build_and_check(
         "stats": selftest.get("stats").cloned().unwrap_or(Value::Null),
         "duration": selftest.get("duration").cloned().unwrap_or(Value::Null),
         "chapters": selftest.get("chapters").cloned().unwrap_or(Value::Null),
+        "placements": selftest.get("placements").cloned().unwrap_or(Value::Null),
     });
     Ok(CheckOutcome {
         report,
@@ -4218,7 +4230,10 @@ mod tests {
                 "title": "The assembly line",
                 "start": 0,
                 "dur": 20.5
-            }]
+            }],
+            "placements": {
+                "routing": [{ "x": 381, "y": 747, "w": 536, "h": 143 }]
+            }
         });
         let request = JobRequest {
             kind: JobKind::Animate,
@@ -4275,9 +4290,13 @@ mod tests {
             ),
             (ArtifactKind::Film, Some(270.0), 1)
         );
-        assert!(artifacts::read_page(&s.ws, &artifact_id, 1)
-            .unwrap()
-            .contains("CJ.boot({\"film\":"));
+        let page = artifacts::read_page(&s.ws, &artifact_id, 1).unwrap();
+        assert!(page.contains("CJ.boot({\"film\":"));
+        // The self-test reported where the runtime put the bubbles, and the
+        // page was built again with those positions in it.
+        assert!(page.contains(
+            "\"placements\":{\"routing\":[{\"h\":143,\"w\":536,\"x\":381,\"y\":747}]}"
+        ));
         // The file now has two artifacts: the visual and the film.
         assert_eq!(artifacts::list(&s.ws).len(), 2);
 

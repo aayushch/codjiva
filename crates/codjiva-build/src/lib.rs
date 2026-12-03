@@ -137,6 +137,12 @@ pub struct Sources {
     pub parts: Vec<(String, String)>,
     /// Other files found in the folder. They are not built, only reported.
     pub unexpected: Vec<String>,
+    /// For a film: where the runtime put the film's bubbles when the built
+    /// page was checked, as the page's self-test reports them in
+    /// `placements`. A page built with it shows its bubbles at these
+    /// positions and does not work them out again. It is not a file of the
+    /// source folder, so `read_dir` leaves it absent.
+    pub placements: Option<Value>,
 }
 
 impl Sources {
@@ -439,14 +445,16 @@ pub fn build(sources: &Sources) -> Result<Built, BuildFailure> {
     } else {
         "visual"
     };
-    let boot = match &pipeline {
-        Some(pipeline) => format!(
-            "CJ.boot({{\"{key}\":{},\"pipeline\":{}}});",
-            json_for_script(&data),
-            json_for_script(pipeline)
-        ),
-        None => format!("CJ.boot({{\"{key}\":{}}});", json_for_script(&data)),
-    };
+    let mut boot_fields = vec![format!("\"{key}\":{}", json_for_script(&data))];
+    if let Some(pipeline) = &pipeline {
+        boot_fields.push(format!("\"pipeline\":{}", json_for_script(pipeline)));
+    }
+    if let (ArtifactKind::Film, Some(placements)) = (kind, &sources.placements)
+    {
+        boot_fields
+            .push(format!("\"placements\":{}", json_for_script(placements)));
+    }
+    let boot = format!("CJ.boot({{{}}});", boot_fields.join(","));
     let html = page(
         &title,
         kind,

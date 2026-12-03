@@ -156,7 +156,9 @@ pub fn nav_refresh(state: State<'_, AppState>) -> Result<()> {
 /// called again, or when `text_search_cancel` is called, ends early.
 ///
 /// Fails with the code `bad_pattern` when the query is a regular expression
-/// that cannot be read. The message of the error names the mistake.
+/// that cannot be read. Fails with the code `bad_glob` when a glob pattern
+/// of the files to include or to exclude cannot be read. The message of
+/// either error names the mistake.
 #[tauri::command]
 pub async fn text_search(
     query: TextQuery,
@@ -175,10 +177,20 @@ pub async fn text_search(
                 format!("That regular expression cannot be read: {reason}."),
             )
         })?;
+        let filter = nav::file_filter(&query).map_err(|bad| {
+            AppError::new(
+                "bad_glob",
+                format!(
+                    "The file pattern \"{}\" cannot be read: {}.",
+                    bad.pattern, bad.reason
+                ),
+            )
+        })?;
         nav::search_text(
             workspace.nav(),
             &workspace.indexed_files(),
             &pattern,
+            &filter,
             &cancel,
             &mut |event| {
                 // A search that was stopped has been replaced by another

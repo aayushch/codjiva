@@ -3,10 +3,11 @@
 // that need it. SearchPanel.svelte draws the box and the list. The Rust
 // side is `search.rs` of the crate codjiva-nav.
 //
-// When a search runs. `changed` is called after every change of the text
-// or of an option, and starts a search a moment after the last change, so
-// that typing a word does not start a search for each letter. `run` starts
-// one at once, which the Enter key does.
+// When a search runs. `changed` is called after every change of the text,
+// of an option or of the files to include and exclude, and starts a search
+// a moment after the last change, so that typing a word does not start a
+// search for each letter. `run` starts one at once, which the Enter key
+// does.
 //
 // What the list shows while a search runs. The matches of the search
 // before it stay on screen until the first matches of the new search
@@ -30,6 +31,18 @@ class SearchState {
   matchCase = $state(false);
   wholeWord = $state(false);
   regex = $state(false);
+  // Which files are searched, as the user typed it in the two fields below
+  // the box. Each is a list of glob patterns with commas between them, such
+  // as `*.go, docs`. With a pattern in `include`, only the files that a
+  // pattern of `include` matches are searched. A file that a pattern of
+  // `exclude` matches is not searched. `TextQuery` in lib/ipc/types.ts says
+  // how a pattern is matched.
+  include = $state('');
+  exclude = $state('');
+  // True while the two fields for `include` and `exclude` are on screen.
+  // The patterns in them are used for the search also while the fields are
+  // hidden.
+  filesShown = $state(false);
   // The matches that were found, in the order they are listed.
   hits = $state.raw<TextHit[]>([]);
   // How far the search is. It is `idle` while the box is empty.
@@ -42,8 +55,9 @@ class SearchState {
     files: number;
     truncated: boolean;
   } | null>(null);
-  // Why the search could not run, or null. A regular expression that
-  // cannot be read is the usual reason.
+  // Why the search could not run, or null. The usual reasons are a regular
+  // expression that cannot be read and a glob pattern in `include` or
+  // `exclude` that cannot be read.
   problem = $state<string | null>(null);
   // Counts the times the box was asked to take the keyboard focus.
   // SearchPanel.svelte focuses the box whenever this number changes.
@@ -66,8 +80,9 @@ class SearchState {
     }
   }
 
-  // Called after the text or an option changed. Starts a search once
-  // TYPING_PAUSE milliseconds have passed without another change.
+  // Called after the text, an option, `include` or `exclude` changed.
+  // Starts a search once TYPING_PAUSE milliseconds have passed without
+  // another change.
   changed() {
     clearTimeout(this.timer);
     this.timer = setTimeout(() => void this.run(), TYPING_PAUSE);
@@ -98,6 +113,8 @@ class SearchState {
           matchCase: this.matchCase,
           wholeWord: this.wholeWord,
           regex: this.regex,
+          include: this.include,
+          exclude: this.exclude,
         },
         (event) => {
           if (ticket !== this.asked) return;
@@ -123,8 +140,8 @@ class SearchState {
     if (ticket === this.asked) this.status = 'done';
   }
 
-  // Forgets the text, the options and the matches. Called when another
-  // folder is opened.
+  // Forgets the text, the options, the files to include and exclude, and
+  // the matches. Called when another folder is opened.
   reset() {
     clearTimeout(this.timer);
     this.asked++;
@@ -132,6 +149,9 @@ class SearchState {
     this.matchCase = false;
     this.wholeWord = false;
     this.regex = false;
+    this.include = '';
+    this.exclude = '';
+    this.filesShown = false;
     this.hits = [];
     this.status = 'idle';
     this.outcome = null;

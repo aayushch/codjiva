@@ -7,7 +7,7 @@ use crate::scan;
 /// The version of the runtime API. It is written into every artifact and every
 /// manifest, so an artifact can be rebuilt later with a newer runtime that
 /// still understands its sources.
-pub const RUNTIME_VERSION: &str = "1.6.0";
+pub const RUNTIME_VERSION: &str = "1.7.0";
 
 macro_rules! runtime_file {
     ($name:literal) => {
@@ -31,6 +31,7 @@ const RUNTIME_PARTS: &[(&str, &str)] = &[
     runtime_file!("30-warp.js"),
     runtime_file!("40-camera.js"),
     runtime_file!("50-audio.js"),
+    runtime_file!("55-place.js"),
     runtime_file!("60-film.js"),
     runtime_file!("70-visual.js"),
     runtime_file!("71-layout.js"),

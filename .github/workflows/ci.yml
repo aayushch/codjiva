@@ -119,6 +119,7 @@ jobs:
           npm run labels
           npm run notes
           npm run parts
+          npm run placement
           npm run stepthrough
           cd ../../ui
           npm run e2e

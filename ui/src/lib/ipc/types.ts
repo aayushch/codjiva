@@ -790,11 +790,24 @@ export type NavRefsEvent =
 //   - With `matchCase` false, capital and small letters count as the same.
 //   - With `wholeWord` true, a match must not have a letter, a digit or an
 //     underscore directly in front of it or directly after it.
+//   - `include` is a list of glob patterns with commas between them, such
+//     as `*.go, docs`. When it holds at least one pattern, only the files
+//     that one of the patterns matches are searched.
+//   - `exclude` is a list of the same kind. A file that one of its patterns
+//     matches is not searched, also when a pattern of `include` matches it.
+//
+// A glob pattern matches at any depth, so `*.go` matches `main.go` and
+// `orders/total.go`. A pattern that starts with `./` matches only from the
+// root of the workspace. A pattern that matches a folder also matches every
+// file below that folder. `file_filter` in `search.rs` of the crate
+// codjiva-nav has all the rules.
 export type TextQuery = {
   text: string;
   matchCase: boolean;
   wholeWord: boolean;
   regex: boolean;
+  include: string;
+  exclude: string;
 };
 // One place where the text of a search stands. `line`, `column` and
 // `endColumn` say where it is in the file at `path`. `text` is the line of
@@ -1300,9 +1313,12 @@ export interface Api {
   // Searches the files of the workspace for what `query` describes.
   // `onEvent` is called as matches are found. The promise resolves when the
   // search has ended. Starting another search, or calling
-  // `textSearchCancel`, ends a running one early. The promise is rejected
-  // with the code `bad_pattern` when the query is a regular expression that
-  // cannot be read, and the message of the error names the mistake.
+  // `textSearchCancel`, ends a running one early.
+  //
+  // The promise is rejected with the code `bad_pattern` when the query is a
+  // regular expression that cannot be read. It is rejected with the code
+  // `bad_glob` when a glob pattern of `query.include` or `query.exclude`
+  // cannot be read. The message of either error names the mistake.
   textSearch(
     query: TextQuery,
     onEvent: (event: TextSearchEvent) => void,

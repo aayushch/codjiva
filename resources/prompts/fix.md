@@ -11,7 +11,8 @@ You are changing an existing artifact in `{{artifactDir}}`. Its files are alread
    and two boxes, both written as `[x, y, width, height]`.
    - `world` is the element's box in world pixels. These are the coordinates you write: the positions in
      `plant.js` and in the scene files, and the `x` and `y` of a marker or a bubble. Use `world` to decide
-     where to move an element and by how much.
+     where to move an element and by how much. A bubble of a film usually has no `x` and `y`: the runtime
+     places it beside the part that its `about` names, so change `about` to change where it goes.
    - `box` is the same element in stage pixels, as the camera shows it at that moment. The camera scales and
      shifts the world, so the numbers in `box` are not the numbers in your files. Never copy a number from
      `box` into your files. An element outside the world, such as the title, has only `box`.

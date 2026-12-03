@@ -267,10 +267,9 @@ Each bubble:
 | Field | Meaning |
 |-------|---------|
 | `at` | The animation time of the event it explains. The bubble appears then, and time slows down. If the previous bubble is still up, it waits. Space bubbles at least 1.5 animation seconds apart. |
-| `x`, `y` | The bubble's top-left corner in world pixels. Put it in clear space beside the part it explains, never on top of it. The runtime shifts a bubble that would leave the view, but that is a safety net. |
-| `tail` | Which edge the tail is on, pointing at the subject: `u` (top edge, bubble sits below its subject), `d` (bottom edge, bubble sits above), `l` or `r`. |
-| `tx` / `ty` | Where the tail sits: `tx` px from the bubble's left edge for `u` and `d`, `ty` px from its top edge for `l` and `r`. |
-| `maxWidth` | 420 by default, up to 560. A bubble's height is about `70 + 28 × lines`; a line holds about `maxWidth / 12` characters. |
+| `about` | What the bubble explains. The runtime puts the bubble next to it, with the tail pointing at it, where it covers the least. Give the `id` of a node of the plant: `"about": "tank"`. For something smaller than a node, give the name of an element as `plant.js` or this scene's file passes it to `c()`. For several things at once, give a list: `"about": ["soft", "hard"]`. For a spot where nothing is drawn, give a world point: `"about": [1200, 640]`. Leave `about` out only for a bubble about the plant as a whole. Name something that is on screen and inside the camera's view while the bubble is up. |
+| `x`, `y`, `tail`, `tx` / `ty` | Leave them out: the runtime chooses the bubble's place and its tail. Give them only when the user asks for a bubble at a certain place. `x` and `y` are the bubble's top-left corner in world pixels, and the runtime then leaves the bubble there. `tail` is the edge the tail is on: `u` (top edge, the bubble sits below its subject), `d` (bottom edge, the bubble sits above), `l` or `r`. `tx` is the tail's distance in px from the bubble's left edge for `u` and `d`, and `ty` its distance from the top edge for `l` and `r`. |
+| `maxWidth` | 420 by default, up to 560. The runtime also tries the bubble 340 and 500 wide, and uses the width at which the bubble covers the least. A bubble's height is about `70 + 28 × lines`; a line holds about `maxWidth / 12` characters. |
 | `kicker` | The event's name in capitals, at most 5 words: `HARD LIMIT · hardPendingBytes`. Identifiers keep their own case. |
 | `html` | One or two sentences, 12 to 24 words. Wrap every identifier in `<code>`. Say what happens and why it matters. |
 | `alarm` | `true` for a limit hit, a forced mode switch, an error raised or work dropped. |
@@ -352,15 +351,27 @@ const rationaleMarkup = (rationale) =>
   CJ.esc(rationaleSource(rationale)) +
   '</span></div>';
 
+// True when a bubble says itself where it goes, with `x` and `y`. Every bubble
+// of a visual does, because it opens at its marker. A bubble of a film that
+// does not is placed by the runtime (see `placeSceneBubble`).
+const hasFixedPlace = (bubble) =>
+  Number.isFinite(bubble.x) && Number.isFinite(bubble.y);
+
+// A bubble without a fixed place is written at the corner of the world and
+// without a tail. It is transparent there. It gets its place and its tail
+// before it is first shown.
 const bubbleMarkup = (bubble, cls) => {
-  let style = 'left:' + bubble.x + 'px;top:' + bubble.y + 'px';
+  const fixed = hasFixedPlace(bubble);
+  let style = fixed
+    ? 'left:' + bubble.x + 'px;top:' + bubble.y + 'px'
+    : 'left:0px;top:0px';
   if (bubble.maxWidth != null) style += ';max-width:' + bubble.maxWidth + 'px';
-  if (bubble.tx != null) style += ';--tx:' + bubble.tx + 'px';
-  if (bubble.ty != null) style += ';--ty:' + bubble.ty + 'px';
+  if (fixed && bubble.tx != null) style += ';--tx:' + bubble.tx + 'px';
+  if (fixed && bubble.ty != null) style += ';--ty:' + bubble.ty + 'px';
   return (
     '<div class="bub' +
     (bubble.alarm ? ' alarm' : '') +
-    (bubble.tail ? ' tail-' + bubble.tail : '') +
+    (fixed && bubble.tail ? ' tail-' + bubble.tail : '') +
     ' ' +
     cls +
     '" style="' +
@@ -610,15 +621,20 @@ const shadeLabels = (m) => {
 
 // Keeps a bubble wholly inside the view, with a margin, by shifting it.
 // `framing` is the live camera framing with its zoom already multiplied by
-// CAMERA_SCALE. The bubble's size is measured the first time it is shown and
+// CAMERA_SCALE. The bubble's box is measured the first time it is shown and
 // kept in `size`.
+//
+// A bubble is usually positioned by its left and top edge, and then its
+// position is read from its style. A bubble that `applyPlacement` positioned
+// by its right or bottom edge has no such style, and its position is read
+// from the page.
 const BUBBLE_MARGIN = 28;
 const clampBubble = (el, size, framing) => {
   if (!size.w) {
     size.w = el.offsetWidth;
     size.h = el.offsetHeight;
-    size.x = parseFloat(el.style.left);
-    size.y = parseFloat(el.style.top);
+    size.x = el.style.left ? parseFloat(el.style.left) : el.offsetLeft;
+    size.y = el.style.top ? parseFloat(el.style.top) : el.offsetTop;
   }
   const z = framing.z;
   const sx = VIEW_CX + (size.x - framing.cx) * z;
@@ -634,6 +650,60 @@ const clampBubble = (el, size, framing) => {
   el.style.transform =
     'translate(' + (dx / z).toFixed(2) + 'px,' + (dy / z).toFixed(2) + 'px)';
 };
+
+// Puts a bubble where `placement` says (see `placeBubble` in 55-place.js) and
+// gives it its tail.
+//
+// The edge of the bubble that faces its subject is the edge that is fixed:
+//   - A bubble above its subject (tail `d`) is positioned by its bottom edge.
+//   - A bubble to the left of its subject (tail `r`) is positioned by its
+//     right edge.
+//   - Every other bubble is positioned by its left and top edge.
+// A bubble can be taller or wider than it was when its place was chosen: its
+// rationale is opened, or another browser breaks its lines differently. It
+// then grows away from its subject and its tail still points at it.
+const applyPlacement = (el, placement) => {
+  ['u', 'd', 'l', 'r'].forEach((side) => el.classList.remove('tail-' + side));
+  if (placement.tail) el.classList.add('tail-' + placement.tail);
+  const style = el.style;
+  if (placement.maxWidth != null) style.maxWidth = placement.maxWidth + 'px';
+  if (placement.tx != null) style.setProperty('--tx', placement.tx + 'px');
+  else style.removeProperty('--tx');
+  if (placement.ty != null) style.setProperty('--ty', placement.ty + 'px');
+  else style.removeProperty('--ty');
+  style.left = style.top = style.right = style.bottom = '';
+  if (placement.tail === 'r')
+    style.right = STAGE_W - placement.x - placement.w + 'px';
+  else style.left = placement.x + 'px';
+  if (placement.tail === 'd')
+    style.bottom = STAGE_H - placement.y - placement.h + 'px';
+  else style.top = placement.y + 'px';
+};
+
+// What a bubble's `about` says the bubble explains.
+//   - A name, or a list of names, gives `names`.
+//   - A pair of numbers is a point of the world and gives `point`.
+//   - A bubble without `about` explains nothing in particular and gives
+//     neither.
+const aboutOf = (bubble) => {
+  const about = bubble.about;
+  if (about == null || about === '') return { names: [], point: null };
+  if (
+    Array.isArray(about) &&
+    about.length === 2 &&
+    about.every((one) => typeof one === 'number')
+  )
+    return { names: [], point: about };
+  return {
+    names: (Array.isArray(about) ? about : [about]).map(String),
+    point: null,
+  };
+};
+
+// The bubble's own width and the two other widths it may take when that lets
+// it cover less. They are values of the CSS `max-width`.
+const BUBBLE_WIDTH = 420;
+const OTHER_BUBBLE_WIDTHS = [340, 500];
 
 // The framing a film opens on when its first scene does not give one: the whole
 // sheet.
@@ -749,7 +819,13 @@ const legendStrip = (rows) => {
 //
 // onError(info) is called when a scene's init or render throws. The scene is
 // then left out of further drawing, and the rest of the film keeps working.
-const buildFilm = (film, stage, onError) => {
+//
+// `stored` holds the positions of the film's bubbles that were worked out
+// when the page was built: for each scene id, a list with one position or
+// null for each bubble (see `placements` on the returned object). A bubble
+// with a stored position is not placed again. `stored` is null for a page
+// that was built without them.
+const buildFilm = (film, stage, onError, stored) => {
   const plant = registry.plant;
   if (!plant)
     throw new Error(
@@ -830,6 +906,13 @@ const buildFilm = (film, stage, onError) => {
       error: null,
       lastState: null,
       bubbleSizes: bubbles.map(() => ({})),
+      // For each bubble: whether it has its place, the position the runtime
+      // gave it (null for a bubble with a fixed place), and what was wrong
+      // with its `about` (null when nothing was).
+      placed: bubbles.map(hasFixedPlace),
+      placements: bubbles.map(() => null),
+      bubbleProblems: bubbles.map(() => null),
+      placing: false,
       legend: null,
       world: null,
       rewindLines: null,
@@ -925,6 +1008,15 @@ const buildFilm = (film, stage, onError) => {
       }
       if (onError) onError(scene.error);
     }
+    if (scene.mounted) {
+      const known = (stored && stored[meta.id]) || [];
+      scene.bubbles.forEach((bubble, i) => {
+        if (scene.placed[i] || !isPlacement(known[i])) return;
+        applyPlacement(scene.mounted.bubbleEls[i], known[i]);
+        scene.placements[i] = known[i];
+        scene.placed[i] = true;
+      });
+    }
     scene.box.style.display = 'none';
   });
 
@@ -936,10 +1028,162 @@ const buildFilm = (film, stage, onError) => {
     return 0;
   };
 
+  // The part of the world that is inside the view, less the margin a bubble
+  // keeps from the view's edge, for a camera framing as `makeCamera` keeps it
+  // in `cam.s`. The margin is 2 px wider than BUBBLE_MARGIN, because a chosen
+  // position is rounded to whole pixels.
+  const bubbleArea = (framing) => {
+    const margin = (BUBBLE_MARGIN + 2) / framing.z;
+    return [
+      framing.cx - VIEW_CX / framing.z + margin,
+      framing.cy - VIEW_CY / framing.z + margin,
+      VIEW_W / framing.z - 2 * margin,
+      VIEW_H / framing.z - 2 * margin,
+    ];
+  };
+
+  // Chooses the place of bubble `i` of `scene` and puts the bubble there. It
+  // is for a bubble without a fixed place and without a stored position.
+  //
+  // The scene is drawn at three moments of the bubble's time on screen: when
+  // it appears, in the middle, and when it goes. From those drawings come:
+  //   - what the bubble is about, as the box around the elements that its
+  //     `about` names, at all three moments;
+  //   - what moves or changes while the bubble is up, which the bubble should
+  //     not cover;
+  //   - everything else that is drawn, from the middle moment;
+  //   - the area that is inside the view at all three moments.
+  // `placeBubble` then picks the position.
+  //
+  // Returns false when the scene is not laid out on the page, so that nothing
+  // can be measured. The bubble is then placed at a later call.
+  //
+  // The scene is left drawn at one of the three moments. The caller draws the
+  // moment it wants afterwards.
+  const placeSceneBubble = (scene, i) => {
+    const world = scene.mounted.world;
+    const begin = scene.warp.starts[i];
+    if (begin == null || !world.offsetWidth) return false;
+    const bubble = scene.bubbles[i];
+    const el = scene.mounted.bubbleEls[i];
+    const about = aboutOf(bubble);
+    // The bubble before this one decides where this one goes when both are
+    // about the same thing, so it is placed first.
+    const sameAsBefore =
+      i > 0 &&
+      (about.names.length || about.point) &&
+      JSON.stringify(scene.bubbles[i - 1].about) ===
+        JSON.stringify(bubble.about);
+    if (sameAsBefore && !scene.placed[i - 1]) placeSceneBubble(scene, i - 1);
+
+    scene.placing = true;
+    try {
+      const hold = scene.holds[i];
+      const moments = [begin, begin + hold, begin + hold / 2];
+      const elements = drawnElements(world);
+      const signatures = moments.map((x) => {
+        drawScene(scene, x);
+        return elements.map(elementSignature);
+      });
+      const changing = elements.filter(
+        (one, k) =>
+          signatures[0][k] !== signatures[1][k] ||
+          signatures[0][k] !== signatures[2][k],
+      );
+
+      const parts = subjectParts(scene.mounted, plant, about.names);
+      const partBoxes = parts.map((part) => (part.box ? [part.box] : []));
+      const obstacles = { moving: [], label: [], shape: [], line: [] };
+      const areas = [];
+      moments.forEach((x, k) => {
+        drawScene(scene, x);
+        areas.push(bubbleArea(scene.cam.s));
+        boxesOf(world, changing).forEach((box) => obstacles.moving.push(box));
+        parts.forEach((part, p) =>
+          boxesOf(world, part.els).forEach((box) => partBoxes[p].push(box)),
+        );
+        if (k === moments.length - 1) measureDrawn(world, elements, obstacles);
+      });
+
+      // The area all three moments share. When the camera moves so far
+      // during the bubble that they share too little, the area of the middle
+      // moment is used, and `clampBubble` keeps the bubble in view.
+      const left = Math.max(...areas.map((a) => a[0]));
+      const top = Math.max(...areas.map((a) => a[1]));
+      const right = Math.min(...areas.map((a) => a[0] + a[2]));
+      const bottom = Math.min(...areas.map((a) => a[1] + a[3]));
+      const middle = areas[areas.length - 1];
+      const shared = [left, top, right - left, bottom - top];
+      const view =
+        shared[2] >= middle[2] * 0.6 && shared[3] >= middle[3] * 0.6
+          ? shared
+          : middle;
+
+      const own = bubble.maxWidth || BUBBLE_WIDTH;
+      const sizes = [];
+      [own].concat(OTHER_BUBBLE_WIDTHS).forEach((maxWidth) => {
+        el.style.maxWidth = maxWidth + 'px';
+        const size = { maxWidth, w: el.offsetWidth, h: el.offsetHeight };
+        if (!sizes.some((one) => one.w === size.w && one.h === size.h))
+          sizes.push(size);
+      });
+      el.style.maxWidth = own + 'px';
+
+      // What is wrong with `about`, if anything. A name that stands for
+      // nothing is left out, and the bubble is placed by the names that are
+      // left.
+      const unknown = parts.filter((part) => !part.els.length && !part.box);
+      const hidden = parts.filter(
+        (part, p) => part.els.length && !partBoxes[p].length,
+      );
+      const found = partBoxes
+        .filter((boxes) => boxes.length)
+        .map((boxes) => withOwnLabels(rectUnion(boxes), obstacles.label));
+      if (about.point)
+        found.push([about.point[0] - 12, about.point[1] - 12, 24, 24]);
+      const subject = found.length
+        ? { box: rectUnion(found), parts: found }
+        : null;
+      let problem = null;
+      if (unknown.length)
+        problem = { kind: 'unknown', names: unknown.map((part) => part.name) };
+      else if (hidden.length)
+        problem = { kind: 'hidden', names: hidden.map((part) => part.name) };
+      else if (subject && !rectsTouch(subject.box, middle))
+        problem = { kind: 'outside', names: about.names };
+      scene.bubbleProblems[i] = problem;
+
+      const placement = placeBubble({
+        view,
+        subject,
+        sizes,
+        obstacles,
+        previous: sameAsBefore ? scene.placements[i - 1] : null,
+      });
+      applyPlacement(el, placement);
+      scene.placements[i] = placement;
+      scene.bubbleSizes[i] = {};
+      scene.placed[i] = true;
+    } finally {
+      scene.placing = false;
+    }
+    return true;
+  };
+
   // Draws one scene at `tReal` real seconds after the scene's own start.
   const drawScene = (scene, tReal) => {
     if (!scene.mounted) return;
     const local = Math.min(scene.duration, Math.max(0, tReal));
+    // A bubble that is on screen at this moment and has no place yet gets it
+    // now. Placing draws other moments of the scene, so it comes before
+    // anything of this moment is drawn.
+    if (!scene.placing)
+      scene.bubbles.forEach((bubble, i) => {
+        const begin = scene.warp.starts[i];
+        if (scene.placed[i] || begin == null) return;
+        if (local >= begin && local <= begin + scene.holds[i])
+          placeSceneBubble(scene, i);
+      });
     const t = scene.warp.tau(local);
     scene.cam(t);
     if (scene.legend) {
@@ -1024,6 +1268,36 @@ const buildFilm = (film, stage, onError) => {
         const i = scene.mounted ? scene.mounted.bubbleEls.indexOf(el) : -1;
         if (i >= 0) scene.bubbleSizes[i] = {};
       });
+    },
+    // The positions the runtime gave to the film's bubbles: for each scene
+    // id, a list with one position for each bubble. An entry is null for a
+    // bubble with a fixed place and for a bubble that never appears. A scene
+    // without any position is left out. Returns null when no bubble of the
+    // film has a position.
+    //
+    // A bubble that has no place yet is placed first, which shows its scene
+    // and draws it at other moments. The caller draws the moment it wants
+    // afterwards.
+    //
+    // The builder stores what this returns in the page, and the page hands it
+    // back to `buildFilm` as `stored`.
+    placements() {
+      const out = {};
+      scenes.forEach((scene, i) => {
+        if (!scene.mounted) return;
+        const waiting = scene.bubbles.some(
+          (bubble, k) => !scene.placed[k] && scene.warp.starts[k] != null,
+        );
+        if (waiting) {
+          this.show(i);
+          scene.bubbles.forEach((bubble, k) => {
+            if (!scene.placed[k]) placeSceneBubble(scene, k);
+          });
+        }
+        if (scene.placements.some(Boolean))
+          out[scene.meta.id] = scene.placements.slice();
+      });
+      return Object.keys(out).length ? out : null;
     },
     // Shows one scene's box and hides the others, without drawing. The
     // self-test uses it.

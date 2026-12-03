@@ -7,6 +7,7 @@ import lanesView from '../../../../runtime/reference/views/lanes/view.json';
 import mapView from '../../../../runtime/reference/views/map/view.json';
 import schemaView from '../../../../runtime/reference/views/schema/view.json';
 import structureView from '../../../../runtime/reference/views/structure/view.json';
+import { globList } from '../search';
 import type {
   AgentInfo,
   Api,
@@ -593,6 +594,59 @@ const SUGGESTED: Record<string, FileKind[]> = {
 const suggestions = new Map<string, ViewSuggestion>();
 // The text of the file at `path` as lines.
 const fileLines = (path: string) => (FILES[path] ?? '').split('\n');
+
+// A regular expression that matches the paths that one glob pattern of a
+// search matches. It follows the rules of `file_filter` in `search.rs` of
+// the crate codjiva-nav, which the desktop app uses.
+//   - `*` and `?` stand for characters inside one name of the path.
+//   - `**` stands for any number of folders.
+//   - `{go,rs}` stands for `go` or `rs`, and `[abc]` for one of `a`, `b`
+//     and `c`.
+//   - The pattern matches at any depth, unless it starts with `./` or `/`.
+//   - A pattern that matches a folder matches every file below it.
+//   - Capital and small letters count as the same.
+// Throws the error `bad_glob` when braces or brackets are not closed.
+function globRegExp(pattern: string): RegExp {
+  const bad = (reason: string) =>
+    fail(
+      'bad_glob',
+      `The file pattern "${pattern}" cannot be read: ${reason}.`,
+    );
+  const fromRoot = /^\.?\//.test(pattern);
+  const named = pattern.replace(/^\.?\//, '').replace(/\/+$/, '');
+  let source = '';
+  let open = 0;
+  for (let at = 0; at < named.length; at++) {
+    const character = named[at];
+    if (named.startsWith('**/', at)) {
+      source += '(?:.*/)?';
+      at += 2;
+    } else if (named.startsWith('**', at)) {
+      source += '.*';
+      at += 1;
+    } else if (character === '*') source += '[^/]*';
+    else if (character === '?') source += '[^/]';
+    else if (character === '{') {
+      source += '(?:';
+      open++;
+    } else if (character === '}') {
+      if (!open) throw bad('unopened alternate group');
+      source += ')';
+      open--;
+    } else if (character === ',' && open) source += '|';
+    else if (character === '[') {
+      const end = named.indexOf(']', at + 1);
+      if (end < 0) throw bad('unclosed character class');
+      const inside = named.slice(at + 1, end).replace(/[\\[]/g, '\\$&');
+      source += `[${inside.replace(/^!/, '^')}]`;
+      at = end;
+    } else source += character.replace(/[.+^$()|\\\]]/g, '\\$&');
+  }
+  if (open) throw bad('unclosed alternate group');
+  // A pattern with nothing after `./` is the root, which every path is in.
+  if (!named) return /^/;
+  return new RegExp(`^${fromRoot ? '' : '(?:.*/)?'}${source}(?:/.*)?$`, 'i');
+}
 // Every definition named `name` in files with the same ending as `from`,
 // those of `from` itself first. With `name` null, every definition there is.
 function definitionsIn(from: string, name: string | null): NavTarget[] {
@@ -1172,9 +1226,11 @@ export const mockApi: Api = {
       .slice(0, limit);
   },
   async navRefresh() {},
-  // Searches every file of the mock workspace, in the order of their paths,
-  // one line at a time, as the core does. The answer comes a moment later.
-  // The search stops at 2000 matches.
+  // Searches the files of the mock workspace, in the order of their paths,
+  // one line at a time, as the core does. With glob patterns in
+  // `query.include`, only the files they match are searched. A file that a
+  // pattern of `query.exclude` matches is not searched. The answer comes a
+  // moment later. The search stops at 2000 matches.
   async textSearch(query, onEvent) {
     const source = query.regex
       ? query.text
@@ -1195,10 +1251,15 @@ export const mockApi: Api = {
         `That regular expression cannot be read: ${reason}.`,
       );
     }
+    const include = globList(query.include).map(globRegExp);
+    const exclude = globList(query.exclude).map(globRegExp);
+    const searched = (path: string) =>
+      (!include.length || include.some((glob) => glob.test(path))) &&
+      !exclude.some((glob) => glob.test(path));
     const limit = 2000;
     const hits: TextHit[] = [];
     let files = 0;
-    for (const path of Object.keys(FILES).sort()) {
+    for (const path of Object.keys(FILES).sort().filter(searched)) {
       const before = hits.length;
       fileLines(path).forEach((text, index) => {
         for (const match of text.matchAll(pattern)) {

@@ -1021,6 +1021,51 @@ const selfTest = async (env, opts) => {
       lastMarkup = markup;
     }
 
+    // 14. What each bubble is about. A bubble without a fixed place was
+    //     placed while the scene was sampled, and `scene.bubbleProblems`
+    //     holds what was wrong with its `about`.
+    scene.bubbleProblems.forEach((problem, i) => {
+      if (!problem) return;
+      const names = problem.names.map((name) => '"' + name + '"').join(', ');
+      const nodeIds = (registry.plant.nodes || []).map((node) => node.id);
+      const texts = {
+        unknown: {
+          message:
+            'This bubble is about ' +
+            names +
+            ', but nothing with that name is drawn.',
+          hint:
+            'Set "about" to the id of a node of the plant' +
+            (nodeIds.length ? ' (' + nodeIds.join(', ') + ')' : '') +
+            ", or to the name of an element as plant.js or this scene's file passes it to c().",
+        },
+        hidden: {
+          message:
+            'This bubble is about ' +
+            names +
+            ', which is not visible at any moment while the bubble is up.',
+          hint: 'Set "about" to something that is on screen at the bubble\'s "at", or change "at" to the moment it is shown.',
+        },
+        outside: {
+          message:
+            'This bubble is about ' +
+            names +
+            ", which is outside the camera's view while the bubble is up.",
+          hint: 'Add a camera move to this scene that brings it into view before the bubble\'s "at".',
+        },
+      }[problem.kind];
+      report({
+        check: 'bubble-about',
+        severity: problem.kind === 'outside' ? 'warning' : 'error',
+        scene: id,
+        t: Math.round((scene.start + scene.warp.starts[i]) * 100) / 100,
+        key: String(i),
+        a: describe(scene.mounted.bubbleEls[i], id),
+        message: texts.message,
+        hint: texts.hint,
+      });
+    });
+
     box.querySelectorAll('.world [data-cj="packet"]').forEach((el) => {
       if (!el.closest('.cj-legend')) usedLooks[packetLook(el)] = id;
     });
@@ -1166,5 +1211,8 @@ const selfTest = async (env, opts) => {
     chapters: film.chapters(),
     issues,
     stats,
+    // Where the runtime put the bubbles. The builder stores this in the page,
+    // so that every viewer gets the positions that were checked here.
+    placements: film.placements(),
   };
 };

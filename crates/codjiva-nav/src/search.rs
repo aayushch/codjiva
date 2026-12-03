@@ -4,9 +4,14 @@
 //! holds it. The text is searched for as it is typed, or as a regular
 //! expression when the user asks for that. Every file is searched line by
 //! line, so a match never runs over the end of a line.
+//!
+//! The user can also name the files to search and the files to leave out,
+//! with glob patterns such as `*.go` or `docs`. [`file_filter`] says how a
+//! pattern is read.
 
 use crate::index::Index;
 use crate::text::read_text;
+use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use rayon::prelude::*;
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
@@ -39,6 +44,15 @@ pub struct TextQuery {
     pub whole_word: bool,
     /// When true, `text` is a regular expression.
     pub regex: bool,
+    /// Glob patterns with commas between them, as the user typed them.
+    /// When there is at least one pattern, only the files that one of the
+    /// patterns matches are searched. [`file_filter`] says how a pattern is
+    /// read.
+    pub include: String,
+    /// Glob patterns with commas between them, as the user typed them. A
+    /// file that one of the patterns matches is not searched, also when a
+    /// pattern of `include` matches it.
+    pub exclude: String,
 }
 
 /// A [`TextQuery`] made ready for searching.
@@ -77,6 +91,147 @@ pub fn text_pattern(query: &TextQuery) -> Result<TextPattern, String> {
 fn reason_of(message: &str) -> String {
     let last = message.lines().last().unwrap_or(message).trim();
     last.strip_prefix("error: ").unwrap_or(last).to_string()
+}
+
+/// Which files a search reads. [`file_filter`] makes one from the `include`
+/// and the `exclude` of a [`TextQuery`].
+pub struct FileFilter {
+    /// The patterns of `include`. `None` when `include` holds no pattern,
+    /// and then no file is left out because of `include`.
+    include: Option<GlobSet>,
+    /// The patterns of `exclude`.
+    exclude: GlobSet,
+}
+
+impl FileFilter {
+    /// True when the search reads the file at `path`. `path` is relative to
+    /// the root of the workspace.
+    pub fn allows(&self, path: &str) -> bool {
+        self.include.as_ref().is_none_or(|set| set.is_match(path))
+            && !self.exclude.is_match(path)
+    }
+}
+
+/// A glob pattern of a [`TextQuery`] that cannot be read.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BadGlob {
+    /// The pattern as the user typed it.
+    pub pattern: String,
+    /// The mistake in a few words, such as `unclosed character class`.
+    pub reason: String,
+}
+
+/// Makes the [`FileFilter`] of `query` from its `include` and its `exclude`.
+/// Fails when one of the patterns cannot be read.
+///
+/// Each of the two texts is a list of glob patterns with commas between
+/// them, such as `*.go, docs`. A comma inside braces does not end a
+/// pattern, so `*.{go,rs}` is one pattern.
+///
+/// How a pattern is matched against the path of a file, which is relative
+/// to the root of the workspace:
+///   - `*` stands for any characters inside one name of the path. `?`
+///     stands for one such character.
+///   - `**` stands for any number of folders.
+///   - `{go,rs}` stands for `go` or `rs`. `[abc]` stands for one of the
+///     characters `a`, `b` and `c`.
+///   - Capital and small letters count as the same.
+///   - A pattern matches at any depth. `*.go` matches `main.go` and
+///     `orders/total.go`.
+///   - A pattern that starts with `./` or `/` matches only from the root of
+///     the workspace. `./docs` matches the folder `docs` at the root and
+///     not `web/docs`.
+///   - A pattern that matches a folder also matches every file in that
+///     folder and in the folders below it. `docs` matches
+///     `docs/api/notes.md`.
+pub fn file_filter(query: &TextQuery) -> Result<FileFilter, BadGlob> {
+    let patterns = patterns_of(&query.include);
+    Ok(FileFilter {
+        include: if patterns.is_empty() {
+            None
+        } else {
+            Some(glob_set(&patterns)?)
+        },
+        exclude: glob_set(&patterns_of(&query.exclude))?,
+    })
+}
+
+/// The patterns of `list`, which holds glob patterns with commas between
+/// them. A comma inside braces does not end a pattern. The spaces around a
+/// pattern are left out, and so is a pattern with nothing in it.
+fn patterns_of(list: &str) -> Vec<String> {
+    let mut patterns = Vec::new();
+    let mut pattern = String::new();
+    // How many braces are open at the character being read.
+    let mut open = 0usize;
+    for character in list.chars() {
+        match character {
+            '{' => open += 1,
+            '}' => open = open.saturating_sub(1),
+            _ => {}
+        }
+        if character == ',' && open == 0 {
+            patterns.push(std::mem::take(&mut pattern));
+        } else {
+            pattern.push(character);
+        }
+    }
+    patterns.push(pattern);
+    patterns
+        .iter()
+        .map(|pattern| pattern.trim().to_string())
+        .filter(|pattern| !pattern.is_empty())
+        .collect()
+}
+
+/// A set that matches the paths that at least one of `patterns` matches.
+/// Fails when a pattern cannot be read, and names the first such pattern.
+fn glob_set(patterns: &[String]) -> Result<GlobSet, BadGlob> {
+    let bad = |pattern: &str, error: &globset::Error| {
+        // The library adds advice after a semicolon, which is too long for
+        // one line of the interface.
+        let reason = error.kind().to_string();
+        let reason = reason.split(';').next().unwrap_or(&reason).trim();
+        BadGlob {
+            pattern: pattern.to_string(),
+            reason: reason.to_string(),
+        }
+    };
+    let mut set = GlobSetBuilder::new();
+    for pattern in patterns {
+        for glob in globs_of(pattern) {
+            let glob = GlobBuilder::new(&glob)
+                .literal_separator(true)
+                .case_insensitive(true)
+                .build()
+                .map_err(|error| bad(pattern, &error))?;
+            set.add(glob);
+        }
+    }
+    // Building the set fails only for the patterns taken together, for
+    // example when they are too many, so all of them are named.
+    set.build()
+        .map_err(|error| bad(&patterns.join(", "), &error))
+}
+
+/// The two globs that one pattern of the user stands for. The first
+/// matches the file or the folder that the pattern names, and the second
+/// matches everything inside such a folder.
+fn globs_of(pattern: &str) -> [String; 2] {
+    let from_root = pattern
+        .strip_prefix("./")
+        .or_else(|| pattern.strip_prefix('/'));
+    let named = from_root.unwrap_or(pattern).trim_end_matches('/');
+    let glob = if named.is_empty() {
+        // The pattern is `./` or `/`, which is the root of the workspace.
+        return ["**".to_string(), "**".to_string()];
+    } else if from_root.is_some() || named.starts_with("**/") {
+        named.to_string()
+    } else {
+        format!("**/{named}")
+    };
+    let inside = format!("{glob}/**");
+    [glob, inside]
 }
 
 /// One place where the text stands.
@@ -194,8 +349,11 @@ fn in_file(path: &str, text: &str, pattern: &TextPattern) -> Vec<TextHit> {
 /// `pattern`, and hands the matches to `report` as they are found, in the
 /// order of `files`. The last report is always [`TextEvent::Done`].
 ///
-/// A file that is not text, or is too large for the source view to show in
-/// full, is not searched (see [`read_text`]).
+/// Three kinds of file are not searched:
+///   - A file that `filter` does not allow.
+///   - A file that is not text (see [`read_text`]).
+///   - A file that is too large for the source view to show in full (see
+///     [`read_text`]).
 ///
 /// The search can take seconds in a large workspace. Setting `cancel` to
 /// true from another thread ends it early; `Done` is still reported.
@@ -203,9 +361,12 @@ pub fn search_text(
     index: &Index,
     files: &[String],
     pattern: &TextPattern,
+    filter: &FileFilter,
     cancel: &AtomicBool,
     report: &mut dyn FnMut(TextEvent),
 ) {
+    let files: Vec<&String> =
+        files.iter().filter(|file| filter.allows(file)).collect();
     let mut total = 0;
     let mut files_with = 0;
     for batch in files.chunks(FILES_PER_REPORT) {
@@ -215,7 +376,7 @@ pub fn search_text(
         let found: Vec<Vec<TextHit>> = index.pool().install(|| {
             batch
                 .par_iter()
-                .map(|file| {
+                .map(|&file| {
                     read_text(&index.root().join(file))
                         .map(|text| in_file(file, &text, pattern))
                         .unwrap_or_default()
@@ -294,12 +455,14 @@ mod tests {
         query: &TextQuery,
     ) -> (Vec<TextHit>, (usize, usize, bool)) {
         let pattern = text_pattern(query).expect("the query can be read");
+        let filter = file_filter(query).expect("the globs can be read");
         let mut hits = Vec::new();
         let mut end = None;
         search_text(
             index,
             files,
             &pattern,
+            &filter,
             &AtomicBool::new(false),
             &mut |event| match event {
                 TextEvent::Found { hits: more } => hits.extend(more),
@@ -431,6 +594,138 @@ mod tests {
         assert!(text_pattern(&query("(sum")).is_ok());
     }
 
+    /// The paths of `files` that the filter of `include` and `exclude`
+    /// allows.
+    fn allowed(files: &[&str], include: &str, exclude: &str) -> Vec<String> {
+        let filter = file_filter(&TextQuery {
+            include: include.to_string(),
+            exclude: exclude.to_string(),
+            ..TextQuery::default()
+        })
+        .expect("the globs can be read");
+        files
+            .iter()
+            .filter(|file| filter.allows(file))
+            .map(|file| file.to_string())
+            .collect()
+    }
+
+    const TREE: &[&str] = &[
+        "README.md",
+        "docs/notes.md",
+        "orders/total.go",
+        "orders/total_test.go",
+        "web/docs/api.md",
+        "web/src/cart.ts",
+    ];
+
+    #[test]
+    fn without_a_glob_every_file_is_searched() {
+        assert_eq!(allowed(TREE, "", ""), TREE);
+        assert_eq!(allowed(TREE, " , ", ","), TREE);
+    }
+
+    #[test]
+    fn a_glob_matches_a_file_at_any_depth() {
+        assert_eq!(
+            allowed(TREE, "*.md", ""),
+            vec!["README.md", "docs/notes.md", "web/docs/api.md"]
+        );
+        assert_eq!(allowed(TREE, "total.go", ""), vec!["orders/total.go"]);
+        // `*` does not stand for a part of the path with a `/` in it.
+        assert_eq!(allowed(TREE, "web/*.ts", ""), Vec::<String>::new());
+        assert_eq!(allowed(TREE, "web/**/*.ts", ""), vec!["web/src/cart.ts"]);
+        // Capital and small letters count as the same.
+        assert_eq!(allowed(TREE, "readme.MD", ""), vec!["README.md"]);
+    }
+
+    #[test]
+    fn a_glob_that_matches_a_folder_matches_the_files_inside_it() {
+        assert_eq!(
+            allowed(TREE, "docs", ""),
+            vec!["docs/notes.md", "web/docs/api.md"]
+        );
+        assert_eq!(allowed(TREE, "web/", ""), TREE[4..]);
+        assert_eq!(allowed(TREE, "w*", ""), TREE[4..]);
+    }
+
+    #[test]
+    fn a_glob_that_starts_at_the_root_does_not_match_deeper() {
+        assert_eq!(allowed(TREE, "./docs", ""), vec!["docs/notes.md"]);
+        assert_eq!(allowed(TREE, "/docs", ""), vec!["docs/notes.md"]);
+        assert_eq!(allowed(TREE, "./*.md", ""), vec!["README.md"]);
+        assert_eq!(allowed(TREE, "./", ""), TREE);
+    }
+
+    #[test]
+    fn globs_are_listed_with_commas_and_braces_keep_their_commas() {
+        assert_eq!(
+            allowed(TREE, "*.ts, README.md", ""),
+            vec!["README.md", "web/src/cart.ts"]
+        );
+        assert_eq!(
+            allowed(TREE, "*.{go,ts}", ""),
+            vec!["orders/total.go", "orders/total_test.go", "web/src/cart.ts"]
+        );
+    }
+
+    #[test]
+    fn an_excluded_file_is_left_out_also_when_it_is_included() {
+        assert_eq!(
+            allowed(TREE, "", "*.md, web"),
+            vec!["orders/total.go", "orders/total_test.go"]
+        );
+        assert_eq!(allowed(TREE, "*.go", "*_test.go"), vec!["orders/total.go"]);
+    }
+
+    #[test]
+    fn a_glob_that_cannot_be_read_is_named_with_a_short_reason() {
+        let bad = file_filter(&TextQuery {
+            include: "*.go, src/[a".to_string(),
+            ..TextQuery::default()
+        })
+        .err()
+        .expect("a reason");
+        assert_eq!(
+            bad,
+            BadGlob {
+                pattern: "src/[a".to_string(),
+                reason: "unclosed character class".to_string(),
+            }
+        );
+        let bad = file_filter(&TextQuery {
+            exclude: "*.{go,rs".to_string(),
+            ..TextQuery::default()
+        })
+        .err()
+        .expect("a reason");
+        assert_eq!(bad.pattern, "*.{go,rs");
+        assert_eq!(bad.reason, "unclosed alternate group");
+    }
+
+    #[test]
+    fn only_the_files_the_globs_allow_are_searched() {
+        let (_dir, index, files) =
+            workspace(&[("docs/notes.md", NOTES), ("orders/total.go", ORDERS)]);
+        let only_go = TextQuery {
+            include: "*.go".to_string(),
+            ..query("total")
+        };
+        let (hits, end) = run(&index, &files, &only_go);
+        assert_eq!(places(&hits), vec!["orders/total.go:3:5-10"]);
+        assert_eq!(end, (1, 1, false));
+        let no_orders = TextQuery {
+            exclude: "orders".to_string(),
+            ..query("total")
+        };
+        let (hits, end) = run(&index, &files, &no_orders);
+        assert_eq!(
+            places(&hits),
+            vec!["docs/notes.md:1:4-9", "docs/notes.md:2:0-5"]
+        );
+        assert_eq!(end, (2, 1, false));
+    }
+
     #[test]
     fn columns_count_utf16_units_and_a_file_that_is_not_text_is_skipped() {
         let (dir, index, mut files) =
@@ -473,11 +768,13 @@ mod tests {
     fn a_search_that_was_stopped_still_reports_its_end() {
         let (_dir, index, files) = workspace(&[("orders/total.go", ORDERS)]);
         let pattern = text_pattern(&query("sum")).unwrap();
+        let filter = file_filter(&query("sum")).unwrap();
         let mut events = Vec::new();
         search_text(
             &index,
             &files,
             &pattern,
+            &filter,
             &AtomicBool::new(true),
             &mut |event| events.push(event),
         );

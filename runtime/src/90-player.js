@@ -49,7 +49,7 @@ const formatTime = (x) => {
   return Math.floor(s / 60) + ':' + String(Math.floor(s % 60)).padStart(2, '0');
 };
 
-CJ.version = '1.6.0';
+CJ.version = '1.7.0';
 
 CJ.boot = async (data) => {
   const params = new URLSearchParams(window.location.search);
@@ -134,7 +134,8 @@ CJ.boot = async (data) => {
       registry.plant = compiled.plant;
       data.visual = compiled.visual;
     }
-    if (isFilm) film = buildFilm(data.film, stage, reportError);
+    if (isFilm)
+      film = buildFilm(data.film, stage, reportError, data.placements || null);
     else visual = buildVisual(data.visual, stage, post);
   } catch (e) {
     reportError({ message: String((e && e.message) || e) });

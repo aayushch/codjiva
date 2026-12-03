@@ -6,7 +6,8 @@
 //! "which definitions have a name like this", for going to a symbol by name.
 //!
 //! [`search_text`] is apart from those three. It finds text the user typed
-//! in every file of the workspace, whatever the file's language.
+//! in every file of the workspace, whatever the file's language. The user
+//! can narrow the search to some files with glob patterns.
 //!
 //! How exact the answers are. This crate reads the code's structure with
 //! tree-sitter parsers and does not know the types of expressions. That gives
@@ -50,7 +51,7 @@ pub use index::{
 pub use lookup::{lookup, Basis, Group, Lookup, Span, Target};
 pub use refs::{references, Reference, RefsEvent};
 pub use search::{
-    search_text, text_pattern, TextEvent, TextHit, TextPattern, TextQuery,
-    MAX_TEXT_HITS,
+    file_filter, search_text, text_pattern, BadGlob, FileFilter, TextEvent,
+    TextHit, TextPattern, TextQuery, MAX_TEXT_HITS,
 };
 pub use syntax::{Kind, Role};
