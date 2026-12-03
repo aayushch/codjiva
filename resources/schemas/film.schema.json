@@ -32,7 +32,8 @@
               "value",
               "key",
               "element",
-              "chunk"
+              "chunk",
+              "logic"
             ],
             "description": "the shape of the packet; a crate when omitted. Not allowed with the kinds batch and tally."
           },

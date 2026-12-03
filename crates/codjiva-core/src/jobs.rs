@@ -577,6 +577,7 @@ fn nature_for_form(form: &str) -> Option<&'static str> {
         "key" => Some("reference"),
         "element" => Some("element"),
         "chunk" => Some("data"),
+        "logic" => Some("logic"),
         _ => None,
     }
 }

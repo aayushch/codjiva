@@ -113,7 +113,10 @@ test('a tag longer than the limit is refused', () => {
 test('an unknown form is refused with the list of forms', () => {
   assert.throws(
     () => CJ.packet('primary', 'p', { form: 'pill' }),
-    /no packet form called "pill".*crate, record, value, key, element, chunk/,
+    new RegExp(
+      'no packet form called "pill".*' +
+        'crate, record, value, key, element, chunk, logic',
+    ),
   );
 });
 

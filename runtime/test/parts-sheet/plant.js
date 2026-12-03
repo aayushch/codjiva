@@ -6,7 +6,7 @@
 // the parts. `parts.mjs` builds it and measures it.
 /* global CJ */
 
-const FORMS = ['crate', 'record', 'value', 'key', 'element', 'chunk'];
+const FORMS = ['crate', 'record', 'value', 'key', 'element', 'chunk', 'logic'];
 const KINDS = ['primary', 'secondary', 'transient'];
 // The tag shown on each form in the tagged rows.
 const TAGS = {
@@ -16,6 +16,7 @@ const TAGS = {
   key: 'ID',
   element: 'OK',
   chunk: '0x',
+  logic: 'if',
 };
 
 // The table of forms. Column `i` is centred on COLUMN_X + i * COLUMN_STEP.

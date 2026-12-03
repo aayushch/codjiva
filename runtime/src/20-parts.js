@@ -120,11 +120,12 @@ from the nature of the thing in the code, using the table in the core guide. Nev
 | `opts.form` | Draws | Use it for |
 |-------------|-------|------------|
 | `'crate'` (the default) | A rounded crate. | Work passed between units: a request, an event, a message, a job. |
-| `'record'` | A card with a tab and field lines. | A struct, row or object that is stored or returned. |
+| `'record'` | A card with a heading band and two field lines. | A struct, row or object that is stored or returned. |
 | `'value'` | A hexagon, like a nut. | One number, flag or result. |
 | `'key'` | A luggage tag with a hole. | A name for something else: an id, a key, a pointer, a handle. |
 | `'element'` | A pill. | Something the user sees on the screen: a button, a menu item, a list row. |
 | `'chunk'` | A square block with a row of holes. | Raw data: bytes, a slice of a buffer, a chunk of text. |
+| `'logic'` | A diamond with a line that splits in two. | A test or other code that is stored or passed on as a thing: a predicate, a condition, a comparator, a callback. |
 
 Every form has the same 60 x 44 footprint and can be drawn in the kinds `'primary'`, `'secondary'` and
 `'transient'`. The kinds `'batch'` and `'tally'` have their own shape. They take no form and no tag.
@@ -320,7 +321,15 @@ CJ.arrow = (cls, x, y, dir) => {
 
 // The forms a packet can be drawn in, in the order they are documented. The
 // form is the outline of the packet and says what the thing is.
-const PACKET_FORMS = ['crate', 'record', 'value', 'key', 'element', 'chunk'];
+const PACKET_FORMS = [
+  'crate',
+  'record',
+  'value',
+  'key',
+  'element',
+  'chunk',
+  'logic',
+];
 
 // The most characters the tag of a packet may have. The tag is set in bold
 // 15 px text, in which every character is 9 px wide, so 3 characters take
@@ -336,8 +345,7 @@ const FORM_OUTLINE = {
     style +
     '"/>',
   record: (style) =>
-    '<path d="M-30 -18Q-30 -22 -26 -22H-12L-6 -14H26Q30 -14 30 -10V18' +
-    'Q30 22 26 22H-26Q-30 22 -30 18Z" style="' +
+    '<rect x="-30" y="-22" width="60" height="44" rx="3" style="' +
     style +
     '"/>',
   value: (style) =>
@@ -354,6 +362,7 @@ const FORM_OUTLINE = {
     '<rect x="-30" y="-22" width="60" height="44" rx="2" style="' +
     style +
     '"/>',
+  logic: (style) => '<path d="M-30 0L0 -22L30 0L0 22Z" style="' + style + '"/>',
 };
 
 // What is drawn inside the outline of a packet of the given form.
@@ -396,12 +405,30 @@ const packetInside = (form, hollow, tagged) => {
           '"/>',
       )
       .join('');
+  // A record has a band along its top edge, like the heading of a card.
+  // Below the band are two lines, one for each of two fields. Each line is
+  // a short stroke for the name of the field and a longer stroke for its
+  // value. The band of a hollow record is 1.5 px smaller on three sides, so
+  // that it does not cover the dashes of the outline.
   if (form === 'record')
     return {
       marks:
-        line('M-21 -5H21') +
-        (tagged ? '' : line('M-21 4H21') + line('M-21 13H5')),
-      tagAt: [0, 8],
+        '<path d="' +
+        (hollow
+          ? 'M-28.5 -10V-20.5H28.5V-10Z'
+          : 'M-30 -10V-19Q-30 -22 -27 -22H27Q30 -22 30 -19V-10Z') +
+        '" style="fill:' +
+        ink +
+        ';opacity:' +
+        (hollow ? '.35' : '.45') +
+        '"/>' +
+        (tagged
+          ? ''
+          : line('M-21 0H-14') +
+            line('M-6 0H21') +
+            line('M-21 11H-14') +
+            line('M-6 11H12')),
+      tagAt: [0, 6],
     };
   if (form === 'value')
     return {
@@ -428,6 +455,13 @@ const packetInside = (form, hollow, tagged) => {
     return {
       marks: holes(-18) + (tagged ? '' : holes(12)),
       tagAt: [0, 4],
+    };
+  // The mark of the form 'logic' is one line that splits into two lines.
+  // The two lines stand for the two answers a test can give.
+  if (form === 'logic')
+    return {
+      marks: tagged ? '' : line('M-13 0H-3L8 -7') + line('M-3 0L8 7'),
+      tagAt: [0, 0],
     };
   // A crate. A filled crate has a lid line and its tag sits below the lid. A
   // hollow crate has no lid and its tag sits in the middle.

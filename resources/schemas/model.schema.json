@@ -336,6 +336,7 @@
               "reference",
               "element",
               "data",
+              "logic",
               "position",
               "aggregate",
               "count"

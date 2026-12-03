@@ -598,7 +598,7 @@
     padding: 0 10px;
     border: 0;
     border-left: 2px solid transparent;
-    border-radius: 6px;
+    border-radius: 0;
     background: none;
     font: inherit;
     color: var(--shell-text-2);

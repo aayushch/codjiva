@@ -119,6 +119,7 @@ The nature decides the form. Never choose a form because it looks good.
 | `reference` | a name for something else: an id, a key, a pointer, a handle | form `'key'` |
 | `element` | something the user sees on the screen: a button, a menu item, a list row, a DOM node | form `'element'` |
 | `data` | raw data: bytes, a slice of a buffer, a chunk of text | form `'chunk'` |
+| `logic` | a test or other code that is stored or passed on as a thing: a predicate, a condition, a comparator, a callback | form `'logic'` |
 | `aggregate` | several things written or handed on as one: a batch | kind `'batch'` |
 | `count` | something that is counted and not kept | kind `'tally'` |
 | `position` | where something is in a sequence: an iterator, an index, a read position | `CJ.cursor`, which is not a packet |
