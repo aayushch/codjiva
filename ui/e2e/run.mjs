@@ -3647,6 +3647,45 @@ const followClick = ({ x, y }) =>
     },
     [x, y],
   );
+// How wide the tab at the start of a line of code is, in characters,
+// rounded to a whole number. It is measured on the first row that starts
+// with a tab and has a letter after it. `within` is the selector of the
+// rows that are looked at: those of the source view or those of the diff
+// view. Null when no row starts with a tab.
+//
+// The width of a character is measured over ten characters, because WebKit
+// reports the place of a single character in whole pixels. For the same
+// reason the width of the tab can be up to one pixel off, which is less
+// than half a character, so the rounded number is still right.
+const tabInCharacters = (within) =>
+  page.evaluate((within) => {
+    const holder = [
+      ...document.querySelectorAll(`${within} .source-text`),
+    ].find((one) => /^\t\w/.test(one.textContent));
+    if (!holder) return null;
+    // The tab is the first character of the first piece of text.
+    const first = document
+      .createTreeWalker(holder, NodeFilter.SHOW_TEXT)
+      .nextNode();
+    const range = new Range();
+    range.setStart(first, 0);
+    range.setEnd(first, 1);
+    const tab = range.getBoundingClientRect().width;
+    const probe = document.createElement('span');
+    probe.textContent = '0000000000';
+    holder.append(probe);
+    const character = probe.getBoundingClientRect().width / 10;
+    probe.remove();
+    return Math.round(tab / character);
+  }, within);
+// Line 82 of this file is a tab and then `total int`. The file has more
+// than 99 lines, so its line numbers are three characters wide.
+const tabInSource = await tabInCharacters('.source-line');
+check(
+  tabInSource === 4,
+  'a tab at the start of a line of the source view is four characters wide',
+  String(tabInSource),
+);
 // How the second call of `Add` looks before any name is selected.
 const secondAdd = await pointOf(93, 'Add');
 const unmarked = await page.screenshot({ clip: secondAdd.box });
@@ -7931,6 +7970,25 @@ const words = async (locator) =>
         '*handler.go >chain.go / true',
     'the left and right arrows and a click on the arrow of a file hide and show its stops in the dialog, and the key with E closes the dialog',
     folds,
+  );
+}
+
+// ---- tabs in the diff view
+// The code of nav/chain.go is indented with tabs. The diff view draws a tab
+// as wide as the source view does.
+{
+  await page.keyboard.press(`${mod}+KeyP`);
+  await page.locator('.dialog.quick .input').fill('nav/chain');
+  await page.locator('.quick-row').first().waitFor();
+  await page.keyboard.press('Enter');
+  await page.locator('.toolbar .crumb', { hasText: 'chain.go' }).waitFor();
+  await page.getByRole('button', { name: 'Changes', exact: true }).click();
+  await page.locator('.diff-line').first().waitFor();
+  const tabInDiff = await tabInCharacters('.diff-line');
+  check(
+    tabInDiff === 4,
+    'a tab at the start of a line of the diff view is four characters wide',
+    String(tabInDiff),
   );
 }
 

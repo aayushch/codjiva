@@ -376,7 +376,20 @@ html.dragging-handle iframe {
   user-select: none;
   -webkit-user-select: none;
 }
+/* The code of a line, in the source view and in the diff view.
+
+   It is an inline block so that the browser counts the tab stops of the
+   line from the start of the code. In a plain inline element the browser
+   counts them from the left edge of the row, which is in front of the line
+   number. The first tab of a line would then be only as wide as the room
+   between the start of the code and the next tab stop, and that room
+   changes with the width of the line numbers.
+
+   The tab stops are 4 characters apart. The number is also `TAB_SIZE` in
+   lib/whitespace.ts, and the two must stay the same. */
 .source-text {
+  display: inline-block;
+  tab-size: 4;
   color: var(--ink);
   padding-right: 24px;
 }

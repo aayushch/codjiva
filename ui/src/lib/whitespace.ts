@@ -16,6 +16,12 @@
 
 import { linesOf } from './highlight-core';
 
+// How many characters apart the tab stops of a line of code are. A tab
+// moves the text after it to the next tab stop. The style sheet draws the
+// code with this number (`tab-size` of `.source-text`), and DiffView.svelte
+// uses it to work out how wide a line is. The two must stay the same.
+export const TAB_SIZE = 4;
+
 // How a line ends.
 //   - 'lf': with a line feed, as on macOS and Linux.
 //   - 'crlf': with a carriage return and a line feed, as on Windows.

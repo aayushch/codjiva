@@ -19,7 +19,7 @@
   import { agoOf } from '$lib/blame';
   import { changeNote, shortHash, type ChangeTab } from '$lib/changes';
   import { highlightLines, linesOf } from '$lib/highlight';
-  import { endingsOf, markLine } from '$lib/whitespace';
+  import { endingsOf, markLine, TAB_SIZE } from '$lib/whitespace';
   import { app, CODE_FONT_DEFAULT, codeFontSize } from '$lib/state/app.svelte';
   import { diffs } from '$lib/state/diffs.svelte';
   import Icon from './Icon.svelte';
@@ -276,8 +276,9 @@
   const columns = $derived<Column[]>(app.diffSplit ? ['old', 'new'] : ['both']);
 
   // How many character cells the longest line of `text` takes. A tab moves
-  // the line on to the next multiple of 8 cells, as the page draws it with
-  // the default `tab-size`. Each other character counts as one cell.
+  // the line on to the next multiple of `TAB_SIZE` cells, counted from the
+  // start of the code, as the page draws it. Each other character counts as
+  // one cell.
   function widestOf(text: string): number {
     let widest = 0;
     for (const line of linesOf(text)) {
@@ -286,7 +287,9 @@
         cells = 0;
         for (let at = 0; at < line.length; at++)
           cells =
-            line[at] === '\t' ? (Math.floor(cells / 8) + 1) * 8 : cells + 1;
+            line[at] === '\t'
+              ? (Math.floor(cells / TAB_SIZE) + 1) * TAB_SIZE
+              : cells + 1;
       }
       widest = Math.max(widest, cells);
     }
