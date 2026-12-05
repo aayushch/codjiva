@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { GRAMMARS, highlightLines, lineToHtml } from './highlight';
+import { GRAMMARS, highlightLines, lineToHtml, plainLines } from './highlight';
 
 // A piece of code as the highlighter reports it. The colour names the kind.
 const piece = (content: string, kind?: string) => ({
@@ -39,6 +39,18 @@ describe('lineToHtml', () => {
 
   it('treats a colour that names no kind as plain text', () => {
     expect(lineToHtml([piece('x', 'nothing'), piece('y')])).toBe('xy');
+  });
+});
+
+describe('plainLines', () => {
+  it('gives the lines a file of an unknown language is shown with', async () => {
+    const text = 'if (a < b && c > d) {\n  return;\n}\n';
+    expect(plainLines(text)).toEqual([
+      'if (a &lt; b &amp;&amp; c &gt; d) {',
+      '  return;',
+      '}',
+    ]);
+    expect(plainLines(text)).toEqual(await highlightLines(text, ''));
   });
 });
 

@@ -113,6 +113,20 @@ export function hasPrototypes(path: string): boolean {
   return path.includes('.') && WITH_PROTOTYPES.includes(extension);
 }
 
+// The line that "Go to line" goes to for the text the user typed, or null
+// when the text is not a line number. `lines` is how many lines the file
+// has, or null when that is not known.
+//   - Text that is not a whole number above 0, such as `12a`, `0` or an
+//     empty text, gives null.
+//   - A number above `lines` gives the last line of the file.
+export function lineAsked(text: string, lines: number | null): number | null {
+  const typed = text.trim();
+  if (!/^\d{1,9}$/.test(typed)) return null;
+  const number = Number(typed);
+  if (number < 1) return null;
+  return lines != null && lines > 0 ? Math.min(number, lines) : number;
+}
+
 // The last part of a path, and the folder before it: `handler.go` and
 // `internal/orders` for `internal/orders/handler.go`. The folder is empty
 // for a file at the root.

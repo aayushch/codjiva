@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import type { NavReference } from './ipc';
-import { byFile, hasPrototypes, previewParts, splitPath, wordAt } from './nav';
+import {
+  byFile,
+  hasPrototypes,
+  lineAsked,
+  previewParts,
+  splitPath,
+  wordAt,
+} from './nav';
 
 describe('wordAt', () => {
   const line = '\treturn h.Flush(ctx), $total2';
@@ -81,5 +88,22 @@ describe('paths', () => {
       folder: 'internal/orders',
     });
     expect(splitPath('go.mod')).toEqual({ name: 'go.mod', folder: '' });
+  });
+});
+
+describe('lineAsked', () => {
+  it('reads a whole number above 0 as a line', () => {
+    expect(lineAsked('42', 100)).toBe(42);
+    expect(lineAsked(' 7 ', null)).toBe(7);
+  });
+
+  it('gives the last line for a number past the end of the file', () => {
+    expect(lineAsked('5000', 310)).toBe(310);
+    expect(lineAsked('5000', null)).toBe(5000);
+  });
+
+  it('reads nothing from text that is not a line number', () => {
+    for (const text of ['', '0', '12a', '-3', '1.5', 'x'])
+      expect(lineAsked(text, 100), text).toBeNull();
   });
 });

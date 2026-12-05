@@ -2,6 +2,7 @@
   import { shortHash } from '$lib/changes';
   import { FILE_KINDS, isView, showsFilm } from '$lib/artifacts';
   import { bookmarkLabel } from '$lib/bookmarks';
+  import { counterpartWord } from '$lib/counterpart';
   import { isPicture, previewKindOf } from '$lib/preview';
   import { scopeTitle } from '$lib/discuss';
   import { targetOfArtifact } from '$lib/jobs';
@@ -27,7 +28,8 @@
   //     "Visuals".
   //   - The second is a button with an icon of source code. It shows the
   //     source of the file. Its label, "Source", appears while the pointer is
-  //     on it.
+  //     on it, with the key that switches between the source and the visual
+  //     (`app.toggleSource`, which App.svelte calls for that key).
   //
   // A folder has no source view. It has two tabs, Blueprint and Map.
   //
@@ -44,6 +46,12 @@
   // The copy button puts the path inside the workspace on the clipboard, which
   // is the path the bar shows. A right-click on the path opens a menu that
   // can also copy the full path on this computer.
+  //
+  // Header and source file. For a C or C++ header and for a C or C++ source
+  // file, a button after the copy button goes to the other file of the two
+  // (`app.switchHeaderSource`). It is on the left, after the path, so the
+  // buttons at the right end of the bar are in the same place for every
+  // kind of file.
 
   // The parts of the selected path. A folder's path ends with a slash, which is
   // shown after its last part.
@@ -51,6 +59,11 @@
     app.selected ? app.selected.replace(/\/$/, '').split('/') : [],
   );
   const artifact = $derived(app.currentArtifact);
+  // What the button that switches between a header and its source file
+  // goes to: "header" while a source file is selected, "source file" while
+  // a header is selected, and null for any other file, which has no such
+  // button.
+  const switchesTo = $derived(counterpartWord(app.selected ?? ''));
 
   // The bookmarks of the file on screen (see SourceView.svelte), and the
   // menu of the bookmark button, which is shown beside the Source button
@@ -438,6 +451,15 @@
       onclick={copyShownPath}
       ><Icon name={copied ? 'check' : 'copy'} size={14} /></button
     >
+    {#if switchesTo}
+      <button
+        class="tb-btn switch-pair"
+        data-tip="Go to the {switchesTo} ({mac ? '⌥O' : 'Alt+O'})"
+        aria-label="Go to the {switchesTo}"
+        onclick={() => app.switchHeaderSource()}
+        ><Icon name="pair" size={14} /></button
+      >
+    {/if}
     <span class="spacer"></span>
     {#if artifact && app.tab !== 'source'}
       {@render controls('A source file changed after this version was made')}
@@ -533,7 +555,9 @@
         <button
           class="tab source-tab tip-end"
           class:on={app.tab === 'source'}
-          data-tip="Source"
+          data-tip="Source · {mac
+            ? '⌥V'
+            : 'Alt+V'} switches between the source and the visual"
           aria-label="Source"
           onclick={() => app.setTab('source')}
           ><Icon name="code" size={16} /></button

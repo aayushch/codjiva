@@ -57,6 +57,17 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
     shortcuts: [
       command('Go to a file by its name', 'P'),
       command('Go to a definition by its name', 'T'),
+      command('Go to a line of the file on screen', 'L'),
+      {
+        does: 'Switch between a C or C++ header and its source file',
+        mac: ['⌥O'],
+        other: ['Alt+O'],
+      },
+      {
+        does: 'Switch between the source of a file and its visual',
+        mac: ['⌥V'],
+        other: ['Alt+V'],
+      },
       command('Find in files', '⇧F'),
       command('Open a folder', 'O'),
       command('Settings', ','),
@@ -125,6 +136,35 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
         other: ['Alt+double click on its number'],
       },
       same('Close the search, or select no name', 'Esc'),
+    ],
+  },
+  {
+    // SourceView.svelte handles these keys, and lib/vim.ts says which
+    // command each one is.
+    title: 'Vim keys',
+    note: 'These keys work in the source view while "Vim keys" above is turned on.',
+    shortcuts: [
+      same('Line down and line up', 'j', 'k'),
+      same('Five lines down (any number, in front of j or k)', '5j'),
+      {
+        does: 'Half a page down and up',
+        mac: ['⌃D', '⌃U'],
+        other: ['Ctrl+D', 'Ctrl+U'],
+      },
+      same('First and last line', 'gg', 'G'),
+      same('Line 42 (any line number)', '42G'),
+      same('Go to a line', ':'),
+      same('Find in the file', '/'),
+      same('Next and previous match', 'n', 'N'),
+      same('Bookmark the line, or remove its bookmark', 'mm'),
+      same('Next and previous bookmark', 'mn', 'mp'),
+      same(
+        'Line to the top, the middle or the bottom of the view',
+        'zt',
+        'zz',
+        'zb',
+      ),
+      same('Leave a text box, so that these keys work again', 'Esc'),
     ],
   },
   {

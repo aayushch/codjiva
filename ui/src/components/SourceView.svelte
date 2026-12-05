@@ -2,12 +2,19 @@
   import { api, type Blame, type NavSpan, type Scope } from '$lib/ipc';
   import { agoOf, blameLabel, dateOf, whoOf } from '$lib/blame';
   import { nextBookmark, reanchored } from '$lib/bookmarks';
-  import { findCount, findMatches, firstMatchFrom } from '$lib/find';
+  import {
+    findCount,
+    findMatches,
+    firstMatchFrom,
+    matchFromLine,
+  } from '$lib/find';
   import { FILE_KINDS } from '$lib/artifacts';
   import { asMade, sameScope, scopeTitle, type FileScope } from '$lib/discuss';
-  import { highlightLines, linesOf } from '$lib/highlight';
+  import { linesOf, plainLines } from '$lib/highlight';
+  import { sourceCache, type KeptSource } from '$lib/source-cache';
   import { endingsOf, markLine, type LineEnding } from '$lib/whitespace';
   import { hasPrototypes, wordAt } from '$lib/nav';
+  import { NO_KEYS, vimKey, type VimCommand } from '$lib/vim';
   import {
     app,
     CODE_FONT_DEFAULT,
@@ -104,6 +111,19 @@
   //   - The lines of the code that is open in the panel have a tinted
   //     background.
   //
+  // Vim keys. While the setting `vimKeys` is on, the keys of the Vim editor
+  // that move through a file work in this view (lib/vim.ts lists them).
+  // One line of the file then has the line cursor (`cursor`), which is
+  // drawn as a thin frame around the line.
+  //   - `j`, `k` and the other keys that move, move the line cursor, and
+  //     the view scrolls to keep its line in view.
+  //   - A click on a line puts the line cursor on that line. A jump to a
+  //     line, such as "Go to line" or going to a definition, puts it on the
+  //     line the jump led to.
+  //   - When the user scrolls the line of the cursor out of view, the line
+  //     cursor moves to the nearest line that is in view.
+  // `onVimKey` says when the keys work and which other keys they replace.
+  //
   // The props:
   //   - `relPath` is the file to show.
   //   - `line` is the line to scroll to and highlight, or null for none.
@@ -155,8 +175,13 @@
   let loading = $state(true);
   let scrollTop = $state(0);
   let height = $state(600);
-  // The path of the file whose lines are in `lines`.
+  // The path of the file whose lines are in `lines`, and the entry of
+  // `sourceCache` those lines were made from. Both are null while no file is
+  // on screen. `coloured` is true when `lines` holds the coloured lines of
+  // that entry, and false when it holds its lines without colours.
   let shownPath: string | null = null;
+  let shown: KeptSource | null = null;
+  let coloured = false;
 
   // The first line in the page is never past the end of the file, whatever
   // `scrollTop` says.
@@ -192,46 +217,95 @@
     scrollTop = scrolled;
     height = viewport.clientHeight;
     app.sourceTop = Math.floor(scrolled / lineHeight) + 1;
+    untrack(keepCursorInView);
   }
 
-  // Reads and colours the file whenever a different file is shown, and again
-  // when `refresh` says the file changed on disk. A different file starts at
-  // its top. A file that is read again keeps its lines on screen until the
-  // new ones are ready, and stays scrolled where it was.
+  // The key of a file in `sourceCache`: the folder of the workspace and the
+  // path of the file inside it, so that files of two workspaces with the
+  // same path are kept apart.
+  const cacheKey = (path: string) =>
+    untrack(() => `${app.workspace?.root ?? ''}\n${path}`);
+
+  // Puts the lines `html` of `file` on screen as the file at `path`. `html`
+  // is either `file.html` or the same lines without colours.
+  function show(path: string, file: KeptSource, html: string[]) {
+    lines = html;
+    if (file !== shown) {
+      text = linesOf(file.text);
+      endings = endingsOf(file.text);
+      truncated = file.truncated;
+      // The file may have changed since its bookmarks and its pinned lines
+      // were made.
+      const marks = app.bookmarksOf(path);
+      const now = reanchored(marks, text);
+      if (now !== marks) app.setBookmarks(path, now);
+      app.setPins(path, reanchored(app.pinsOf(path), text));
+      shown = file;
+    }
+    coloured = html === file.html;
+    problem = null;
+    shownPath = path;
+    loading = false;
+  }
+
+  // Reads the file whenever a different file is shown, and again when
+  // `refresh` says the file changed on disk. Colouring a file takes up to a
+  // second, so the view does not wait for it where it has other lines to
+  // show.
+  //
+  // A different file starts at its top. What is on screen first depends on
+  // `sourceCache`, which keeps the files that were shown last.
+  //   - When the cache has the file, its lines are on screen at once. The
+  //     file is still read, and the lines are replaced only when the text
+  //     on disk is not the text they were made from.
+  //   - Otherwise the view is empty until the file is read. Its lines are
+  //     then on screen without colours, and with colours as soon as the
+  //     colouring is done.
+  //
+  // A file that is read again keeps its lines on screen until the new ones
+  // are coloured, and stays scrolled where it was.
   $effect(() => {
     const path = relPath;
     void refresh;
+    const key = cacheKey(path);
     let cancelled = false;
     if (path !== shownPath) {
       loading = true;
       problem = null;
       scrollTop = 0;
+      // The lines of the cache are put on screen after this effect, and
+      // not inside it. The effect that scrolls the view then runs when the
+      // lines are in the page, as it does for a file that was read.
+      const kept = sourceCache.get(key);
+      if (kept)
+        queueMicrotask(() => {
+          if (cancelled || kept === shown) return;
+          show(path, kept, kept.html ?? plainLines(kept.text));
+        });
     }
     api
       .fileRead(path)
       .then(async (content) => {
-        const html = await highlightLines(content.text, content.highlighter);
         if (cancelled) return;
-        text = linesOf(content.text);
-        endings = endingsOf(content.text);
-        lines = html;
-        truncated = content.truncated;
-        // The file may have changed since its bookmarks and its pinned
-        // lines were made.
-        const marks = app.bookmarksOf(path);
-        const now = reanchored(marks, text);
-        if (now !== marks) app.setBookmarks(path, now);
-        app.setPins(path, reanchored(app.pinsOf(path), text));
-        problem = null;
-        shownPath = path;
-        loading = false;
+        const file = sourceCache.keep(key, content);
+        if (file === shown && coloured) return;
+        if (!file.html) {
+          // Nothing of this file is on screen yet, so its lines are shown
+          // without colours until the colouring is done.
+          if (path !== shownPath) show(path, file, plainLines(file.text));
+          await file.colouring;
+          if (cancelled) return;
+        }
+        show(path, file, file.html!);
       })
       .catch((error) => {
         if (cancelled) return;
+        sourceCache.delete(key);
         text = [];
         endings = [];
         lines = [];
         problem = error?.message ?? String(error);
+        shown = null;
         shownPath = null;
         loading = false;
       });
@@ -240,11 +314,28 @@
     };
   });
 
+  // `readingLong` is true when the file has been read for longer than
+  // READING_NOTE_DELAY milliseconds, and only then does the view say
+  // "Reading…". A file is usually read within a few milliseconds, and a
+  // note that is on screen for so short a time would only flicker.
+  const READING_NOTE_DELAY = 300;
+  let readingLong = $state(false);
+  $effect(() => {
+    if (!loading) return;
+    const timer = setTimeout(() => (readingLong = true), READING_NOTE_DELAY);
+    return () => {
+      clearTimeout(timer);
+      readingLong = false;
+    };
+  });
+
   // Scrolls when a file has been loaded and whenever `reveal` changes.
   //   - With `top` set, that line becomes the first line in view.
   //   - Otherwise, with `line` set, that line sits a third of the way down
   //     the view.
   //   - With neither, the view shows the top of the file.
+  // The line cursor of the Vim keys (`cursor`) is put on `line`, or without
+  // it on the first line in view.
   // `top` and `line` are read without being watched, so that a change to
   // one of them alone, which happens while the app is on its way to another
   // file, does not move the file that is still on screen.
@@ -252,6 +343,7 @@
     void reveal;
     if (loading || !viewport) return;
     const [toTop, toLine] = untrack(() => [top, line]);
+    cursor = toLine ?? toTop ?? 1;
     viewport.scrollTop =
       toTop != null
         ? (toTop - 1) * lineHeight
@@ -656,15 +748,20 @@
   }
 
   // Goes to the next bookmark of the file, or with `forward` false to the
-  // one before. The search starts from the highlighted line (`line`) while
-  // that line is in view. Otherwise it starts from the first line in view
-  // going forward and from the last line in view going backward, so that the
-  // nearest bookmark outside the view is found.
+  // one before. Where the search for it starts depends on the Vim keys.
+  //   - While the Vim keys are on, it starts from the line of the line
+  //     cursor (`cursor`).
+  //   - Otherwise it starts from the highlighted line (`line`) while that
+  //     line is in view.
+  //   - Otherwise it starts from the first line in view going forward and
+  //     from the last line in view going backward, so that the nearest
+  //     bookmark outside the view is found.
   function goToBookmark(forward: boolean) {
     const firstInView = Math.floor(scrollTop / lineHeight) + 1;
     const lastInView = Math.ceil((scrollTop + height) / lineHeight);
-    const from =
-      line != null && line >= firstInView && line <= lastInView
+    const from = vim
+      ? cursor
+      : line != null && line >= firstInView && line <= lastInView
         ? line
         : forward
           ? firstInView - 1
@@ -757,7 +854,10 @@
     const clicked = (event.target as Element).closest<HTMLElement>(
       '.source-line',
     );
-    if (clicked) askBlame(Number(clicked.dataset.line), event);
+    if (clicked) {
+      cursor = Number(clicked.dataset.line);
+      askBlame(cursor, event);
+    }
     const name = nameAt(event.clientX, event.clientY);
     if (!name) return app.clearSymbol();
     if (followKey(event))
@@ -822,6 +922,10 @@
   let findQuery = $state('');
   let findCase = $state(false);
   let findInput: HTMLInputElement | undefined = $state();
+  // True when the bar was last opened with the Vim key `/`, and false when
+  // it was opened with Command or Control and F. `onFindKey` reads it,
+  // because Enter in the box does something else after `/`.
+  let findByVim = false;
   // Every place the text stands in the file. `lines` is read so that the
   // places are found again when another file, or the same file after a
   // change, has been loaded: `text` itself is not watched.
@@ -837,8 +941,10 @@
   let findFrom = 1;
 
   // Opens the bar, or goes back to its box when it is open. Text that is
-  // selected on one line is put into the box.
-  function openFind() {
+  // selected on one line is put into the box. `byVim` is true when the Vim
+  // key `/` opened the bar (see `findByVim`).
+  function openFind(byVim = false) {
+    findByVim = byVim;
     const picked = window.getSelection()?.toString() ?? '';
     if (picked && !picked.includes('\n')) findQuery = picked;
     if (!finding) findFrom = Math.floor(scrollTop / lineHeight) + 1;
@@ -852,10 +958,12 @@
   // Scrolls so that the place the search is at is in view. A line outside
   // the view is put a third of the way down it. Once that line is in the
   // page, the view is also scrolled sideways if the place is beyond its left
-  // or right edge.
+  // or right edge. The line cursor of the Vim keys (`cursor`) is put on the
+  // line of the place.
   function showMatch() {
     const match = matches[findIndex];
     if (!match || !viewport) return;
+    cursor = match.line;
     const top = (match.line - 1) * lineHeight;
     const view = viewport;
     if (
@@ -893,14 +1001,206 @@
     });
   });
 
+  // The keys of the box of the search.
+  //   - Enter goes to the next place, and Shift with Enter to the one
+  //     before.
+  //   - After the Vim key `/` opened the bar, Enter works as in Vim
+  //     instead. The view stays at the place the search is at, and the
+  //     keyboard leaves the box, so that the keys `n` and `N` go on from
+  //     there. The bar stays open.
+  //   - Escape closes the bar.
   function onFindKey(event: KeyboardEvent) {
-    if (event.key === 'Enter') {
+    if (event.key === 'Enter' && findByVim && vim) {
+      event.preventDefault();
+      findInput?.blur();
+    } else if (event.key === 'Enter') {
       event.preventDefault();
       findNext(!event.shiftKey);
     } else if (event.key === 'Escape') {
       event.preventDefault();
       finding = false;
     }
+  }
+
+  // True while the setting that turns the Vim keys on is on.
+  const vim = $derived(!!app.settings?.vimKeys);
+  // The line the line cursor of the Vim keys is on, counted from 1. It is
+  // kept up to date while the Vim keys are off too, so that it is on a
+  // sensible line when they are turned on.
+  let cursor = $state(1);
+  // The Vim keys typed so far that are not a whole command yet.
+  let vimPending = NO_KEYS;
+
+  // The first and the last line that are in view with their whole height.
+  // Both are a line of the file, also when the view is less than one line
+  // tall.
+  function wholeLinesInView(view: HTMLDivElement): [number, number] {
+    const end = Math.max(1, lines.length);
+    const firstWhole = Math.ceil(view.scrollTop / lineHeight) + 1;
+    const lastWhole = Math.floor(
+      (view.scrollTop + view.clientHeight) / lineHeight,
+    );
+    return [
+      Math.min(firstWhole, end),
+      Math.min(Math.max(firstWhole, lastWhole), end),
+    ];
+  }
+
+  // Moves the line cursor to the nearest line that is in view with its
+  // whole height, when the line it is on is not. `measure` calls this
+  // after every scroll, so the line cursor follows the view while the user
+  // scrolls with the mouse, as the cursor of Vim does.
+  function keepCursorInView() {
+    if (!vim || !viewport) return;
+    const [firstWhole, lastWhole] = wholeLinesInView(viewport);
+    const kept = Math.min(Math.max(cursor, firstWhole), lastWhole);
+    if (kept !== cursor) cursor = kept;
+  }
+
+  // Puts the line cursor on line `to`, or on the first or the last line of
+  // the file when `to` is outside the file, and scrolls so that the line is
+  // in view.
+  //   - A line that is in view is not scrolled to.
+  //   - A line less than the height of the view above or below it is
+  //     scrolled to by as little as shows it, so it becomes the first or
+  //     the last line in view.
+  //   - A line further away is put a third of the way down the view.
+  function moveCursor(to: number) {
+    const view = viewport;
+    if (!view) return;
+    const target = Math.min(Math.max(1, to), Math.max(1, lines.length));
+    cursor = target;
+    const top = (target - 1) * lineHeight;
+    const above = view.scrollTop - top;
+    const below = top + lineHeight - (view.scrollTop + view.clientHeight);
+    if (above > view.clientHeight || below > view.clientHeight)
+      view.scrollTop = Math.max(0, top - view.clientHeight / 3);
+    else if (above > 0) view.scrollTop = top;
+    else if (below > 0) view.scrollTop = top + lineHeight - view.clientHeight;
+  }
+
+  // Scrolls the view by half its height, down or with `down` false up, and
+  // moves the line cursor by as many lines, so that it stays at the same
+  // height of the view.
+  function moveHalfPage(down: boolean) {
+    const view = viewport;
+    if (!view) return;
+    const half = Math.max(1, Math.floor(view.clientHeight / lineHeight / 2));
+    view.scrollTop += (down ? half : -half) * lineHeight;
+    moveCursor(cursor + (down ? half : -half));
+  }
+
+  // Scrolls so that the line of the line cursor is at the top, in the
+  // middle or at the bottom of the view. Near the start and the end of the
+  // file the view scrolls as far as it can.
+  function scrollCursorTo(place: 'top' | 'middle' | 'bottom') {
+    const view = viewport;
+    if (!view) return;
+    const top = (cursor - 1) * lineHeight;
+    const room = view.clientHeight - lineHeight;
+    view.scrollTop =
+      place === 'top' ? top : place === 'middle' ? top - room / 2 : top - room;
+  }
+
+  // The Vim keys `n` and `N`: goes to the next place the search found, or
+  // with `forward` false to the one before, counted from the line of the
+  // line cursor (see `matchFromLine` in lib/find.ts). Nothing happens
+  // before the first search.
+  //
+  // When the bar of the search is closed, it is opened again with the text
+  // that was searched for last, and the keyboard stays in the code. The
+  // places are then worked out here first, because `matches` is empty
+  // while the bar is closed.
+  async function findFromCursor(forward: boolean) {
+    if (!findQuery) return;
+    const open = finding;
+    const found = open ? matches : findMatches(text, findQuery, findCase);
+    const index = matchFromLine(found, open ? findIndex : -1, cursor, forward);
+    if (!open) {
+      // Opening the bar runs the effect that shows the first place on or
+      // below `findFrom`. With the line of the wanted place in `findFrom`,
+      // that effect scrolls to the right line at once.
+      if (index >= 0) findFrom = found[index].line;
+      finding = true;
+      await tick();
+    }
+    if (index >= 0) goToMatch(index);
+  }
+
+  // Runs a command of the Vim keys. Going to a line by its number, and to
+  // the first or the last line, is a jump like "Go to line": the line is
+  // highlighted, and Back returns to where the view was.
+  function runVim(command: VimCommand) {
+    const lastLine = Math.max(1, lines.length);
+    switch (command.kind) {
+      case 'down':
+        return moveCursor(cursor + command.lines);
+      case 'up':
+        return moveCursor(cursor - command.lines);
+      case 'halfPageDown':
+        return moveHalfPage(true);
+      case 'halfPageUp':
+        return moveHalfPage(false);
+      case 'firstLine':
+        return void app.selectFile(relPath, 1);
+      case 'lastLine':
+        return void app.selectFile(relPath, lastLine);
+      case 'line':
+        return void app.selectFile(relPath, Math.min(command.line, lastLine));
+      case 'goToLine':
+        return app.openGoToLine();
+      case 'find':
+        return openFind(true);
+      case 'findNext':
+        return void findFromCursor(command.forward);
+      case 'toggleBookmark':
+        return app.toggleBookmark(relPath, cursor, text[cursor - 1] ?? '');
+      case 'bookmark':
+        return goToBookmark(command.forward);
+      case 'scroll':
+        return scrollCursorTo(command.to);
+    }
+  }
+
+  // Handles the Vim keys (see lib/vim.ts).
+  //
+  // When they work. The setting `vimKeys` is on, the text of a file is on
+  // screen, no dialog and no menu is open, the keyboard is not in a text
+  // field, and neither Alt nor Command is held. So every key of the app
+  // that is typed with Command, and Control with a letter other than `d`
+  // and `u`, works as it does without the Vim keys.
+  //
+  // Escape in a text field. Escape takes the keyboard out of a text field
+  // that is not in a dialog, so that the next keys are Vim keys. The field
+  // still gets the key, so the box of the search closes as it always does.
+  //
+  // Other handlers. The window calls this function before the element
+  // that has the keyboard focus gets the key, and before `onKey` and the
+  // key handlers of App.svelte and FilmPlayer.svelte get it (the capture
+  // phase). A key that is a Vim key is stopped here, so none of them gets
+  // it. That matters for `m`: a film that plays in the panel beside the
+  // code turns its sound on and off with `m`, and with the Vim keys on,
+  // `m` starts a bookmark command instead.
+  //
+  // The line cursor is put on a line in view before a command runs. It can
+  // be on a line out of view when the user scrolled while the setting was
+  // off and has just turned it on.
+  function onVimKey(event: KeyboardEvent) {
+    if (!vim || app.dialog || app.menu || loading || problem) return;
+    if (event.metaKey || event.altKey || event.isComposing) return;
+    const target = event.target as HTMLElement;
+    if (target.closest('input, textarea, select, [contenteditable]')) {
+      if (event.key === 'Escape') target.blur();
+      return;
+    }
+    const step = vimKey(vimPending, event.key, event.ctrlKey);
+    vimPending = step.pending;
+    if (!step.used) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!step.command) return;
+    keepCursorInView();
+    runVim(step.command);
   }
 
   // WebKit, the engine of the app's window on macOS and Linux, draws a
@@ -1098,6 +1398,7 @@
 <svelte:document onselectionchange={onSelectionChange} />
 <svelte:window
   onkeydown={onKey}
+  onkeydowncapture={onVimKey}
   onkeyup={underline}
   oncopy={onCopy}
   onmousedowncapture={(event) => {
@@ -1200,7 +1501,9 @@
   {#if problem}
     <div class="source-note">{problem}</div>
   {:else if loading}
-    <div class="source-note">Reading…</div>
+    {#if readingLong}
+      <div class="source-note">Reading…</div>
+    {/if}
   {:else}
     {#if bookmarks.length || pins.length || findTicks.length || useTicks.length}
       <!-- The ticks stay at the right edge of the view while the code
@@ -1288,6 +1591,7 @@
           <div
             class="source-line"
             class:ref={number === line}
+            class:vim-cursor={vim && number === cursor}
             class:bookmarked={bookmarked.has(number)}
             class:pinned={pinned.has(number)}
             class:found={!canMark && matches[findIndex]?.line === number}

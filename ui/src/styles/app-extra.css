@@ -367,6 +367,14 @@ html.dragging-handle iframe {
 .source-line.ref:hover {
   text-decoration: none;
 }
+/* The line that has the line cursor of the Vim keys (SourceView.svelte). A
+   thin frame is drawn around the line. The frame is an outline, so a line a
+   jump led to keeps its background and the bar at its left edge when the
+   line cursor is on it. */
+.source-line.vim-cursor {
+  outline: 1px solid color-mix(in srgb, var(--second) 30%, transparent);
+  outline-offset: -1px;
+}
 .source-num {
   display: inline-block;
   padding-left: 1ch;
@@ -2118,8 +2126,11 @@ iframe {
   color: var(--second);
 }
 
-/* ---- the button that copies the path, after the path in the toolbar */
-.toolbar .copy-path {
+/* ---- the button that copies the path, after the path in the toolbar,
+   and after it the button that goes from a C or C++ header to its source
+   file and back */
+.toolbar .copy-path,
+.toolbar .switch-pair {
   flex: none;
   width: 26px;
   height: 26px;

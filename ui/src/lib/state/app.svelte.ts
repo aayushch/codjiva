@@ -37,6 +37,11 @@ import {
 import { FILE_KINDS, isView, PIPELINE_PREFIX, showsFilm } from '$lib/artifacts';
 import { listedPins, toggled, withoutLine } from '$lib/bookmarks';
 import {
+  bestCounterpart,
+  counterpartNames,
+  counterpartWord,
+} from '$lib/counterpart';
+import {
   currentStop,
   emptyTrail,
   fileAfter,
@@ -837,6 +842,36 @@ class AppState {
     }
   }
 
+  // The view other than the source view that was on screen last. `move`
+  // writes it before every change of place, and `toggleSource` goes back to
+  // it from the source view.
+  private viewBeforeSource: ViewTab = 'visual';
+
+  // Switches the selected file between its source and its visuals.
+  //   - From a visual, a film, a step-through or a view, the source view is
+  //     shown.
+  //   - From the source view, the view that was on screen last before the
+  //     source view is shown (`viewBeforeSource`). When the file has no
+  //     artifact of that kind and has one of another kind, the first kind
+  //     of FILE_KINDS that the file has an artifact of is shown instead.
+  //   - While a visual of a part of the file fills the editor area
+  //     (`spotlight`), the source view is shown again.
+  //   - Nothing happens for a folder, a pipeline and a change tab, which
+  //     have no source view.
+  async toggleSource() {
+    if (!this.selected || this.selectedIsFolder) return;
+    if (this.selectedPipelineId || this.selectedChange) return;
+    if (this.spotlight) return this.closeSpotlight();
+    if (this.tab !== 'source') return this.setTab('source');
+    // The view of a folder, such as its map, is no view of a file.
+    const before = FILE_KINDS.find((one) => one.tab === this.viewBeforeSource);
+    const made = (kind: (typeof FILE_KINDS)[number]) =>
+      this.artifactOfKind(kind.kind) != null;
+    const target =
+      before && made(before) ? before : (FILE_KINDS.find(made) ?? before);
+    await this.setTab(target?.tab ?? 'visual');
+  }
+
   // Switches the tab. Going from the visual to the film, or back, shows the
   // other artifact, so its details are loaded.
   async setTab(tab: ViewTab) {
@@ -857,6 +892,7 @@ class AppState {
   // change, when a change is made of others.
   private async move(change: () => Promise<void>, via: TrailVia | null = null) {
     if (this.moves === 0) {
+      if (this.tab !== 'source') this.viewBeforeSource = this.tab;
       this.leavePlace();
       this.cameFrom = this.selected;
       this.moveVia = via;
@@ -2685,6 +2721,52 @@ class AppState {
   openQuickOpen(symbols = false) {
     this.quickOpenStart = symbols ? '#' : '';
     this.dialog = 'quickopen';
+  }
+
+  // The path of the file that "Go to line" works on, or null when there is
+  // none. It is the selected file once the app has read what kind of file
+  // it is. A folder, a pipeline, a change tab and a file that is not text
+  // have no lines to go to.
+  get lineFile(): string | null {
+    const path = this.selected;
+    if (!path || this.selectedIsFolder) return null;
+    if (this.selectedPipelineId || this.selectedChange) return null;
+    if (this.fileInfo?.relPath !== path || this.fileInfo.binary) return null;
+    return path;
+  }
+
+  // Opens the quick-open dialog as "Go to line". Its text starts with ":",
+  // and the number the user types after it is a line of `lineFile`.
+  openGoToLine() {
+    this.quickOpenStart = ':';
+    this.dialog = 'quickopen';
+  }
+
+  // Shows the counterpart of the selected file: the source file of a C or
+  // C++ header, or the header of a source file (see lib/counterpart.ts).
+  // The editor area stays on the kind of view it shows, so from the source
+  // view the counterpart opens in the source view.
+  //   - Nothing happens while the selected file is neither a header nor a
+  //     source file.
+  //   - A toast says so when the workspace has no counterpart.
+  async switchHeaderSource() {
+    const path = this.selected;
+    if (!path || this.selectedPipelineId || this.selectedChange) return;
+    const word = counterpartWord(path);
+    if (!word) return;
+    try {
+      const found = bestCounterpart(
+        path,
+        await api.filesNamed(counterpartNames(path)),
+      );
+      if (found) await this.selectFile(found);
+      else
+        this.notify(
+          `No ${word} of ${path.slice(path.lastIndexOf('/') + 1)} was found in this folder.`,
+        );
+    } catch (error) {
+      this.fail(error);
+    }
   }
 
   // Selects a file, expanding the folders above it so its row is visible.

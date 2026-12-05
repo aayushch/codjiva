@@ -48,6 +48,7 @@ export const tauriApi: Api = {
   fileRead: (relPath) => invoke('file_read', { relPath }),
   fileImage: (relPath) => invoke('file_image', { relPath }),
   filesSearch: (query, limit) => invoke('files_search', { query, limit }),
+  filesNamed: (names) => invoke('files_named', { names }),
   watchDirs: (dirs) => invoke('watch_dirs', { dirs }),
   storeEnsure: () => invoke('store_ensure'),
   gitignoreAdd: () => invoke('gitignore_add'),

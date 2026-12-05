@@ -460,6 +460,21 @@
           <!-- The list is lib/shortcuts.ts. Each line shows the keys of the
                system the app runs on. -->
           {@const mac = app.info?.platform === 'macos'}
+          <label class="check vim-keys"
+            ><input
+              type="checkbox"
+              checked={s.vimKeys}
+              onchange={(e) => set('vimKeys', e.currentTarget.checked)}
+            />
+            <span
+              >Vim keys
+              <div class="why">
+                Move through the source view with the keys of the Vim editor.
+                The group "Vim keys" below lists them. Every other key of the
+                app works as before.
+              </div></span
+            >
+          </label>
           {#each SHORTCUT_GROUPS as group (group.title)}
             <section class="keys-group" aria-label={group.title}>
               <h4>{group.title}</h4>
@@ -665,6 +680,11 @@
     white-space: pre-wrap;
     max-height: 120px;
     overflow: auto;
+  }
+  /* The tick box that turns the Vim keys on, above the groups of the
+     Keyboard shortcuts section. */
+  .check.vim-keys {
+    margin-bottom: 16px;
   }
   /* The Keyboard shortcuts section: groups of lines under a heading. Each
      line has what the keys do on the left and the keys on the right, each

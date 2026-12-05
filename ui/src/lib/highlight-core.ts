@@ -291,6 +291,12 @@ export function linesOf(text: string): string[] {
   return (text.endsWith('\n') ? text.slice(0, -1) : text).split('\n');
 }
 
+// Returns the file as HTML lines without colours, one string for each line
+// of `linesOf`.
+export function plainLines(text: string): string[] {
+  return linesOf(text).map(escapeHtml);
+}
+
 // Returns the file as HTML lines. `language` is the app's id for the file's
 // language, or "" for none. This does the colouring on the thread that calls
 // it.
@@ -299,7 +305,7 @@ export async function colourLines(
   language: string,
 ): Promise<string[]> {
   const body = text.endsWith('\n') ? text.slice(0, -1) : text;
-  const plain = () => body.split('\n').map(escapeHtml);
+  const plain = () => plainLines(text);
   if (!GRAMMARS[language] || body.length > HIGHLIGHT_LIMIT_BYTES)
     return plain();
   if (body.split('\n').length > HIGHLIGHT_LIMIT_LINES) return plain();

@@ -73,7 +73,8 @@ Open **Settings** (the sliders icon in the title bar, or Cmd/Ctrl+,) to see whic
 
    **Switching between them.** The **Visuals** button at the right end of the bar above the file opens a menu
    of all six: Blueprint, Film, Step-through, Schema, Lanes and Structure. Point at one to read what it is
-   for, and choose one to show it. While one of them is on screen, the button has its name.
+   for, and choose one to show it. While one of them is on screen, the button has its name. ⌥V (Alt+V on
+   Windows and Linux) switches between the source of the file and the one that was on screen last.
 
    **Not sure which one to make?** Click **Which view fits this file?** under the small cards, or choose the
    same command in the menu of the **Visuals** button.
@@ -170,6 +171,12 @@ The **Source** view shows a file read-only, and the names in its code can be fol
 - A right-click on a name offers the same commands. For C and C++ it also offers **Go to declaration**, which
   is the prototype in the header, where **Go to definition** is the function with its body.
 - ⌘T (Ctrl+T) goes to a definition by its name. It is the dialog of ⌘P with a `#` in front of the text.
+- ⌘L (Ctrl+L) goes to a line of the file on screen. It is the same dialog with a `:` in front of the number.
+- For a C or C++ file, ⌥O (Alt+O) switches between the header and its source file. The button after the path
+  in the toolbar does the same.
+- **Vim keys** can be turned on in Settings under **Keyboard shortcuts**, which also lists them. They move
+  through the Source view: `j` and `k`, `gg` and `G`, `:` for a line, `/`, `n` and `N` for the search, and
+  `mm`, `mn` and `mp` for bookmarks.
 - **Back** returns to the line you came from.
 
 Codjiva reads the code itself for this and starts no other program. It knows names, scopes, what each class

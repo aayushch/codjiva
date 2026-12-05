@@ -224,6 +224,15 @@ fn files_search(
         .search_files(&query, limit.unwrap_or(50).min(200)))
 }
 
+/// The paths of the files of the workspace whose file name is one of `names`.
+#[tauri::command]
+fn files_named(
+    names: Vec<String>,
+    state: State<'_, AppState>,
+) -> Result<Vec<String>> {
+    Ok(state.workspace()?.files_named(&names))
+}
+
 /// Replaces the set of folders watched for changes. The interface sends the
 /// folders that are expanded in the file tree; `""` is the workspace root.
 #[tauri::command]
@@ -467,6 +476,7 @@ pub fn run() {
             file_read,
             file_image,
             files_search,
+            files_named,
             watch_dirs,
             store_ensure,
             gitignore_add,

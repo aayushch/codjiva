@@ -237,6 +237,10 @@ pub struct Settings {
     /// after it starts and every two hours. With this off, it asks only when
     /// the user clicks the button in Settings.
     pub check_for_updates: bool,
+    /// Whether the source view takes the keys of the Vim editor that move
+    /// through a file, such as `j`, `k`, `/` and `:`. The interface describes
+    /// them in `ui/src/lib/vim.ts`.
+    pub vim_keys: bool,
 }
 
 impl Default for Settings {
@@ -266,6 +270,7 @@ impl Default for Settings {
             max_budget_usd: None,
             layout: Layout::default(),
             check_for_updates: true,
+            vim_keys: false,
         }
     }
 }
@@ -536,6 +541,7 @@ mod tests {
         assert!(settings.companion_ignore.contains(&"vendor/".to_string()));
         assert_eq!(settings.layout, Layout::default());
         assert!(settings.check_for_updates);
+        assert!(!settings.vim_keys);
         std::fs::write(dir.path().join("settings.json"), r#"{"effort": null}"#)
             .unwrap();
         assert_eq!(

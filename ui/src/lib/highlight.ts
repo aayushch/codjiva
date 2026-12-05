@@ -11,7 +11,7 @@
 
 import { colourLines } from './highlight-core';
 
-export { GRAMMARS, lineToHtml, linesOf } from './highlight-core';
+export { GRAMMARS, lineToHtml, linesOf, plainLines } from './highlight-core';
 
 // The worker, started on first use. It is null when no worker can run.
 let worker: Worker | null | undefined;

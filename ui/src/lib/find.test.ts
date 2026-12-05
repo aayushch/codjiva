@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { FIND_LIMIT, findCount, findMatches, firstMatchFrom } from './find';
+import {
+  FIND_LIMIT,
+  findCount,
+  findMatches,
+  firstMatchFrom,
+  matchFromLine,
+} from './find';
 
 const lines = ['func Add(a int) int {', '\treturn add(a) + ADD', '}', 'a.b(c)'];
 
@@ -54,5 +60,33 @@ describe('findCount', () => {
     expect(findCount(1, 14)).toBe('2 of 14');
     expect(findCount(-1, 0)).toBe('No results');
     expect(findCount(0, FIND_LIMIT)).toBe(`1 of ${FIND_LIMIT}+`);
+  });
+});
+
+describe('matchFromLine', () => {
+  const at = (line: number) => ({ line, column: 0, endColumn: 3 });
+  const matches = [at(4), at(9), at(9), at(20)];
+
+  it('steps from the match the search is at while the cursor is on its line', () => {
+    expect(matchFromLine(matches, 1, 9, true)).toBe(2);
+    expect(matchFromLine(matches, 1, 9, false)).toBe(0);
+    expect(matchFromLine(matches, 3, 20, true)).toBe(0);
+    expect(matchFromLine(matches, 0, 4, false)).toBe(3);
+  });
+
+  it('starts from the line of the cursor when the cursor has left the match', () => {
+    expect(matchFromLine(matches, 0, 12, true)).toBe(3);
+    expect(matchFromLine(matches, 3, 12, false)).toBe(2);
+    expect(matchFromLine(matches, -1, 9, true)).toBe(3);
+    expect(matchFromLine(matches, -1, 9, false)).toBe(0);
+  });
+
+  it('starts again at the other end of the file', () => {
+    expect(matchFromLine(matches, 0, 30, true)).toBe(0);
+    expect(matchFromLine(matches, 3, 2, false)).toBe(3);
+  });
+
+  it('finds nothing without matches', () => {
+    expect(matchFromLine([], -1, 5, true)).toBe(-1);
   });
 });

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { api, type FileHit, type SymbolHit } from '$lib/ipc';
-  import { kindWord } from '$lib/nav';
+  import { kindWord, lineAsked, splitPath } from '$lib/nav';
   import { app } from '$lib/state/app.svelte';
   import Icon from './Icon.svelte';
 
@@ -10,8 +10,14 @@
   //     Choosing one selects the file.
   //   - Text that starts with "#" finds definitions whose name contains what
   //     follows the "#". Choosing one shows it in the source view.
-  // The dialog starts with the text `app.quickOpenStart`, which is "#" when
-  // it was opened to find a definition.
+  //   - Text that starts with ":" goes to a line of the file on screen
+  //     (`app.lineFile`). What follows the ":" is the number of the line.
+  //     The list then has one row, which names the line, and Enter or a
+  //     click on the row shows that line in the source view. A number past
+  //     the end of the file goes to the last line.
+  // The dialog starts with the text `app.quickOpenStart`. That is "#" when
+  // the dialog was opened to find a definition, and ":" when it was opened
+  // to go to a line.
   type Hit =
     { kind: 'file'; file: FileHit } | { kind: 'symbol'; symbol: SymbolHit };
 
@@ -24,10 +30,25 @@
   let latest = 0;
 
   const forSymbols = $derived(query.startsWith('#'));
+  const forLine = $derived(query.startsWith(':'));
+  // How many lines the file on screen has, or null when that is not known.
+  const lineCount = $derived(
+    app.lineFile && app.fileInfo ? app.fileInfo.lines : null,
+  );
+  // The line the text asks for, or null while the text names no line.
+  const line = $derived(
+    forLine && app.lineFile ? lineAsked(query.slice(1), lineCount) : null,
+  );
 
   $effect(() => {
     const text = query;
     const mine = ++latest;
+    // A line number is not searched for. The rows of an earlier search are
+    // removed, and its answer is ignored if it arrives later.
+    if (text.startsWith(':')) {
+      hits = [];
+      return;
+    }
     const search: Promise<Hit[]> = text.startsWith('#')
       ? api
           .navSymbols(text.slice(1), 40)
@@ -55,7 +76,22 @@
     else app.openSpan(hit.symbol);
   }
 
+  // Shows the line the text asks for, and closes the dialog. Nothing
+  // happens while the text names no line.
+  function goToLine() {
+    const path = app.lineFile;
+    if (!path || line == null) return;
+    app.dialog = null;
+    app.selectFile(path, line);
+  }
+
   function onKey(event: KeyboardEvent) {
+    if (forLine) {
+      if (event.key !== 'Enter') return;
+      event.preventDefault();
+      goToLine();
+      return;
+    }
     if (event.key === 'ArrowDown') {
       event.preventDefault();
       cursor = Math.min(hits.length - 1, cursor + 1);
@@ -82,10 +118,14 @@
     if (e.target === e.currentTarget) app.dialog = null;
   }}
 >
-  <div class="dialog quick" role="dialog" aria-label="Go to a file or a name">
+  <div
+    class="dialog quick"
+    role="dialog"
+    aria-label="Go to a file, a name or a line"
+  >
     <input
       class="input"
-      placeholder="Go to file…   Start with # to go to a definition by name"
+      placeholder="Go to file…   Start with # for a definition by name, or : for a line"
       bind:value={query}
       onkeydown={onKey}
       use:focus
@@ -93,39 +133,63 @@
       autocomplete="off"
     />
     <div class="quick-list" role="listbox">
-      {#each hits as hit, i (hit.kind === 'file' ? hit.file.relPath : `${hit.symbol.path}:${hit.symbol.line}:${hit.symbol.column}`)}
-        <button
-          class="quick-row"
-          class:on={i === cursor}
-          role="option"
-          aria-selected={i === cursor}
-          onclick={() => choose(hit)}
-          onmousemove={() => (cursor = i)}
-        >
-          {#if hit.kind === 'file'}
-            <Icon name="file" /><span class="name">{hit.file.name}</span><span
-              class="where">{hit.file.relPath}</span
-            >
-          {:else}
-            <Icon name="target" /><span class="name">{hit.symbol.name}</span
-            ><span class="where"
-              >{kindWord(hit.symbol.kind)}{hit.symbol.container
-                ? ` of ${hit.symbol.container}`
-                : ''} · {hit.symbol.path}:{hit.symbol.line}</span
-            >
-          {/if}
-        </button>
+      {#if forLine}
+        {#if !app.lineFile}
+          <div class="quick-none">
+            Select a file of text to go to one of its lines.
+          </div>
+        {:else if line == null}
+          <div class="quick-none">
+            Type a line number of {splitPath(app.lineFile).name}{lineCount
+              ? `, from 1 to ${lineCount}`
+              : ''}.
+          </div>
+        {:else}
+          <button
+            class="quick-row on"
+            role="option"
+            aria-selected="true"
+            onclick={goToLine}
+          >
+            <Icon name="target" /><span class="name">Go to line {line}</span
+            ><span class="where">{app.lineFile}</span>
+          </button>
+        {/if}
       {:else}
-        <div class="quick-none">
-          {#if forSymbols}
-            {query.slice(1).trim()
-              ? 'No definition has a name like that.'
-              : 'Type part of the name of a function, a type or a variable.'}
-          {:else}
-            {query.trim() ? 'No file matches.' : 'Type part of a file name.'}
-          {/if}
-        </div>
-      {/each}
+        {#each hits as hit, i (hit.kind === 'file' ? hit.file.relPath : `${hit.symbol.path}:${hit.symbol.line}:${hit.symbol.column}`)}
+          <button
+            class="quick-row"
+            class:on={i === cursor}
+            role="option"
+            aria-selected={i === cursor}
+            onclick={() => choose(hit)}
+            onmousemove={() => (cursor = i)}
+          >
+            {#if hit.kind === 'file'}
+              <Icon name="file" /><span class="name">{hit.file.name}</span><span
+                class="where">{hit.file.relPath}</span
+              >
+            {:else}
+              <Icon name="target" /><span class="name">{hit.symbol.name}</span
+              ><span class="where"
+                >{kindWord(hit.symbol.kind)}{hit.symbol.container
+                  ? ` of ${hit.symbol.container}`
+                  : ''} · {hit.symbol.path}:{hit.symbol.line}</span
+              >
+            {/if}
+          </button>
+        {:else}
+          <div class="quick-none">
+            {#if forSymbols}
+              {query.slice(1).trim()
+                ? 'No definition has a name like that.'
+                : 'Type part of the name of a function, a type or a variable.'}
+            {:else}
+              {query.trim() ? 'No file matches.' : 'Type part of a file name.'}
+            {/if}
+          </div>
+        {/each}
+      {/if}
     </div>
   </div>
 </div>

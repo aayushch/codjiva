@@ -165,6 +165,7 @@ const DEFAULT_SETTINGS: Settings = {
     showLineEndings: false,
   },
   checkForUpdates: true,
+  vimKeys: false,
 };
 
 // A small stand-in for the desktop app's pattern matching. It knows the three
@@ -1326,6 +1327,12 @@ export const mockApi: Api = {
       .filter(matches)
       .slice(0, limit)
       .map((relPath) => ({ relPath, name: relPath.split('/').pop()! }));
+  },
+  async filesNamed(names) {
+    const wanted = names.map((name) => name.toLowerCase());
+    return Object.keys(FILES)
+      .filter((path) => wanted.includes(path.split('/').pop()!.toLowerCase()))
+      .sort();
   },
   async watchDirs() {},
   async storeEnsure() {

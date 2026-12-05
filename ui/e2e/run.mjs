@@ -4472,6 +4472,518 @@ check(
   );
 }
 
+// ---- going to a line by its number
+// The key with L opens the dialog that goes to a file by name with a ":" in
+// its box. A number after the ":" is a line of the file on screen, which is
+// nav/long.go with its 400 lines.
+{
+  const input = page.locator('.dialog.quick .input');
+  const shownLine = () =>
+    page.evaluate(() => {
+      const view = document.querySelector('.source').getBoundingClientRect();
+      const row = document.querySelector('.source-line.ref');
+      if (!row) return null;
+      const box = row.getBoundingClientRect();
+      return {
+        line: Number(row.dataset.line),
+        inView: box.top >= view.top && box.bottom <= view.bottom,
+      };
+    });
+  await page.keyboard.press(`${mod}+l`);
+  await input.waitFor();
+  check(
+    (await input.inputValue()) === ':' &&
+      (await page.locator('.quick-none').textContent()).includes(
+        'Type a line number of long.go, from 1 to 400.',
+      ),
+    'the key with L opens "Go to line", which says which lines the file has',
+    await page.locator('.quick-none').textContent(),
+  );
+  await page.keyboard.type('25x');
+  const notNumber = await page.locator('.quick-row').count();
+  await page.keyboard.press('Backspace');
+  await page.keyboard.type('0');
+  await page.locator('.quick-row', { hasText: 'Go to line 250' }).waitFor();
+  await shot('12f-go-to-line');
+  await page.keyboard.press('Enter');
+  await page.locator('.source-line.ref[data-line="250"]').waitFor();
+  const at250 = await shownLine();
+  check(
+    notNumber === 0 &&
+      at250.inView &&
+      (await page.locator('.dialog.quick').count()) === 0,
+    'Enter goes to the line with the typed number and closes the dialog',
+    `${notNumber} rows for "25x", ${JSON.stringify(at250)}`,
+  );
+  // A number past the end of the file goes to the last line, and a click on
+  // the row works as Enter does.
+  await page.keyboard.press(`${mod}+l`);
+  await input.fill(':99999');
+  await page.locator('.quick-row', { hasText: 'Go to line 400' }).click();
+  await page.locator('.source-line.ref[data-line="400"]').waitFor();
+  check(
+    (await shownLine()).inView,
+    'a number past the end of the file goes to its last line',
+  );
+  // Back returns to the line the view was at before.
+  await page.keyboard.press('Alt+ArrowLeft');
+  await page.locator('.source-line.ref[data-line="250"]').waitFor();
+  check(true, 'Back returns to the line "Go to line" was used from');
+}
+
+// ---- switching between a C++ header and its source file
+// Alt with O, and the button after the path in the toolbar, go from a
+// source file to the header with the same name and back. Of two headers
+// with that name, the one whose folders are closer to the source file is
+// taken.
+{
+  await page.evaluate(() => {
+    window.__mockSetFile(
+      'logbuf/src/sinks/Spool.cpp',
+      '#include "sinks/Spool.h"\n\nint Spool::size() const { return count; }\n',
+    );
+    window.__mockSetFile(
+      'logbuf/include/sinks/Spool.h',
+      'class Spool {\n public:\n  int size() const;\n\n private:\n  int count = 0;\n};\n',
+    );
+    window.__mockSetFile('vendor/Spool.h', 'struct Spool;\n');
+    window.__mockSetFile('logbuf/src/main.cpp', 'int main() { return 0; }\n');
+  });
+  const open = async (text, name) => {
+    await page.keyboard.press(`${mod}+KeyP`);
+    await page.locator('.dialog.quick .input').fill(text);
+    await page.locator('.quick-row').first().waitFor();
+    await page.keyboard.press('Enter');
+    await page.locator('.file-tab.on', { hasText: name }).waitFor();
+  };
+  const crumb = async () =>
+    (await page.locator('.toolbar .crumb').textContent()).replace(/\s+/g, ' ');
+  const button = page.locator('.toolbar .switch-pair');
+  const noButton = await button.count();
+  await open('src/sinks/Spool.cpp', 'Spool.cpp');
+  await button.waitFor();
+  const tip = await button.getAttribute('data-tip');
+  await page.keyboard.press('Alt+KeyO');
+  await page.locator('.file-tab.on', { hasText: 'Spool.h' }).waitFor();
+  const header = await crumb();
+  const tipBack = await button.getAttribute('data-tip');
+  check(
+    noButton === 0 &&
+      tip === 'Go to the header (Alt+O)' &&
+      header === 'logbuf / include / sinks / Spool.h' &&
+      tipBack === 'Go to the source file (Alt+O)',
+    'Alt with O goes from a C++ source file to the nearest header of the same name',
+    `${noButton} buttons for a Go file, "${tip}", ${header}, "${tipBack}"`,
+  );
+  await shot('12g-header-source');
+  await button.click();
+  await page.locator('.file-tab.on', { hasText: 'Spool.cpp' }).waitFor();
+  await page
+    .locator('.source-line[data-line="1"]', { hasText: 'sinks/Spool.h' })
+    .waitFor();
+  check(
+    (await crumb()) === 'logbuf / src / sinks / Spool.cpp',
+    'the button after the path goes back to the source file, in the source view',
+    await crumb(),
+  );
+  // A source file without a header says so and stays on screen.
+  await open('src/main.cpp', 'main.cpp');
+  await page.keyboard.press('Alt+KeyO');
+  await page
+    .locator('.toast', {
+      hasText: 'No header of main.cpp was found in this folder.',
+    })
+    .waitFor();
+  check(
+    (await crumb()) === 'logbuf / src / main.cpp',
+    'a source file without a header says that none was found',
+  );
+}
+
+// ---- switching between the source of a file and its visual
+// Alt with V goes from the source view to the visual of the file and back.
+// The file on screen is main.cpp, which shows its source.
+{
+  const sourceOn = page.locator('.toolbar .tab.source-tab.on');
+  const visualsOn = page.locator('.toolbar .tab.kinds.on');
+  await sourceOn.waitFor();
+  await page.keyboard.press('Alt+KeyV');
+  await visualsOn.waitFor();
+  const away =
+    (await sourceOn.count()) === 0 &&
+    (await page.locator('.source-line').count()) === 0;
+  await page.keyboard.press('Alt+KeyV');
+  await sourceOn.waitFor();
+  await page.locator('.source-line[data-line="1"]').waitFor();
+  check(
+    away && (await visualsOn.count()) === 0,
+    'Alt with V switches between the source of a file and its visual',
+  );
+}
+
+// ---- the Vim keys of the source view
+// They are off until the setting in Settings is turned on. Then `j`, `k`,
+// `gg`, `G` and the other keys move a line cursor through the file, `/`
+// and `:` open the search and "Go to line", and `mm` sets a bookmark.
+{
+  const openLong = async () => {
+    await page.keyboard.press(`${mod}+KeyP`);
+    await page.locator('.dialog.quick .input').fill('nav/long');
+    await page.locator('.quick-row').first().waitFor();
+    await page.keyboard.press('Enter');
+    await page.locator('.file-tab.on', { hasText: 'long.go' }).waitFor();
+    await page.locator('.source-line').first().waitFor();
+  };
+  const scrolled = () =>
+    page.evaluate(() => document.querySelector('.source').scrollTop);
+  const setVimKeys = async (on) => {
+    await page.keyboard.press(`${mod}+,`);
+    await page
+      .locator('.dialog.settings')
+      .getByRole('tab', { name: 'Keyboard shortcuts', exact: true })
+      .click();
+    const box = page
+      .locator('.dialog.settings label.check', { hasText: 'Vim keys' })
+      .getByRole('checkbox');
+    if (on) await box.check();
+    else await box.uncheck();
+    await page.waitForFunction(
+      (wanted) => window.__mockSettings().vimKeys === wanted,
+      on,
+    );
+    await page.getByRole('button', { name: 'Done' }).click();
+    await page.locator('.dialog.settings').waitFor({ state: 'detached' });
+  };
+  // The line of the line cursor, or null when no line has it, and whether
+  // that line is in view with its whole height.
+  const cursor = () =>
+    page.evaluate(() => {
+      const view = document.querySelector('.source').getBoundingClientRect();
+      const row = document.querySelector('.source-line.vim-cursor');
+      if (!row) return null;
+      const box = row.getBoundingClientRect();
+      return {
+        line: Number(row.dataset.line),
+        inView: box.top >= view.top - 1 && box.bottom <= view.bottom + 1,
+        fromTop: Math.round(box.top - view.top),
+      };
+    });
+  const cursorAt = (line) =>
+    page.locator(`.source-line.vim-cursor[data-line="${line}"]`).waitFor();
+  const type = async (keys) => {
+    for (const key of keys) await page.keyboard.press(key);
+  };
+
+  await openLong();
+  const scrolledBefore = await scrolled();
+  await type(['j', 'j', 'g', 'g']);
+  await page.waitForTimeout(150);
+  check(
+    (await cursor()) === null && (await scrolled()) === scrolledBefore,
+    'the Vim keys do nothing until they are turned on in Settings',
+  );
+
+  await setVimKeys(true);
+  const listed = await page.evaluate(() => window.__mockSettings().vimKeys);
+  await type(['g', 'g']);
+  await cursorAt(1);
+  await type(['j', 'j', 'j']);
+  await cursorAt(4);
+  await type(['5', 'j']);
+  await cursorAt(9);
+  await type(['k']);
+  await cursorAt(8);
+  check(
+    listed === true,
+    'j and k move the line cursor, and a number in front moves it that many lines',
+  );
+  await shot('12h-vim-cursor');
+
+  // Going to a line by its number is a jump: the line is highlighted.
+  await type(['4', '2', 'Shift+G']);
+  await page.locator('.source-line.ref.vim-cursor[data-line="42"]').waitFor();
+  await type(['Shift+G']);
+  await cursorAt(400);
+  const atEnd = await cursor();
+  await type(['g', 'g']);
+  await cursorAt(1);
+  check(
+    atEnd.inView && (await cursor()).inView,
+    '42G goes to line 42, G to the last line and gg to the first',
+    JSON.stringify(atEnd),
+  );
+
+  // Half a page down and up again.
+  await page.keyboard.press('Control+d');
+  await page.waitForFunction(
+    () => document.querySelector('.source').scrollTop > 0,
+  );
+  const halfDown = await cursor();
+  await page.keyboard.press('Control+u');
+  await cursorAt(1);
+  check(
+    halfDown.line > 10 && halfDown.inView,
+    'Control with d and u move the view and the line cursor by half a page',
+    JSON.stringify(halfDown),
+  );
+
+  // Holding j at the bottom of the view scrolls, and the line cursor stays
+  // in view. Scrolling with the mouse takes the line cursor along.
+  await type(['6', '0', 'j']);
+  await cursorAt(61);
+  const scrolledTo = await cursor();
+  await page.locator('.source').hover();
+  await page.mouse.wheel(0, 3000);
+  await page.waitForFunction(
+    () =>
+      Number(document.querySelector('.source-line.vim-cursor')?.dataset.line) >
+      100,
+  );
+  const dragged = await cursor();
+  check(
+    scrolledTo.inView && dragged.inView,
+    'the line cursor stays in view when it moves past the edge and when the mouse scrolls',
+    `${JSON.stringify(scrolledTo)} then ${JSON.stringify(dragged)}`,
+  );
+  await type(['z', 't']);
+  await page.waitForTimeout(100);
+  const atTop = await cursor();
+  check(
+    atTop.line === dragged.line && Math.abs(atTop.fromTop) <= 1,
+    'zt scrolls the line of the cursor to the top of the view',
+    JSON.stringify(atTop),
+  );
+
+  // The search: `/` opens it, Enter leaves its box at the first place, and
+  // n and N go on from the code.
+  await type(['g', 'g']);
+  await cursorAt(1);
+  const box = page.getByLabel('Find in this file');
+  const count = page.locator('.source-find .find-count');
+  await page.keyboard.press('/');
+  await box.waitFor();
+  const inBox = await box.evaluate((el) => el === document.activeElement);
+  await page.keyboard.type('line 39');
+  await count.filter({ hasText: '1 of 11' }).waitFor();
+  const typed = await box.inputValue();
+  await page.keyboard.press('Enter');
+  await cursorAt(39);
+  const left = await box.evaluate((el) => el !== document.activeElement);
+  await type(['n']);
+  await cursorAt(390);
+  const next = await count.textContent();
+  await type(['Shift+N']);
+  await cursorAt(39);
+  check(
+    inBox && typed === 'line 39' && left && next === '2 of 11',
+    '"/" opens the search, Enter leaves its box, and n and N step through the places',
+    `${typed}, ${next}`,
+  );
+  // After Escape closed the search, n opens it again with the same text.
+  await page.keyboard.press('Escape');
+  await page.locator('.source-find').waitFor({ state: 'detached' });
+  await type(['n']);
+  await cursorAt(390);
+  check(
+    (await count.textContent()) === '2 of 11' &&
+      (await box.evaluate((el) => el !== document.activeElement)),
+    'n searches for the last text again after the search was closed',
+  );
+  // Escape takes the keyboard out of a text box, and the keys of the app
+  // that use Command or Control still work.
+  await page.keyboard.press(`${mod}+f`);
+  await box.evaluate((el) => el === document.activeElement);
+  await page.keyboard.press('Escape');
+  await page.locator('.source-find').waitFor({ state: 'detached' });
+  check(
+    true,
+    'the key with F still opens the search while the Vim keys are on',
+  );
+
+  // ":" opens "Go to line".
+  await page.keyboard.press(':');
+  const input = page.locator('.dialog.quick .input');
+  await input.waitFor();
+  const start = await input.inputValue();
+  await page.keyboard.type('120');
+  await page.keyboard.press('Enter');
+  await page.locator('.source-line.ref.vim-cursor[data-line="120"]').waitFor();
+  check(
+    start === ':',
+    '":" opens "Go to line", and the line cursor goes along',
+  );
+
+  // Bookmarks: mm sets and removes one, mn and mp go through them.
+  const marked = () =>
+    page
+      .locator('.source-line.bookmarked')
+      .evaluateAll((rows) => rows.map((row) => Number(row.dataset.line)));
+  await type(['m', 'm']);
+  await page.locator('.source-line.bookmarked[data-line="120"]').waitFor();
+  await type(['1', '0', 'j', 'm', 'm']);
+  await page.locator('.source-line.bookmarked[data-line="130"]').waitFor();
+  const two = (await marked()).join();
+  await type(['m', 'p']);
+  await page.locator('.source-line.ref.vim-cursor[data-line="120"]').waitFor();
+  await type(['m', 'n']);
+  await page.locator('.source-line.ref.vim-cursor[data-line="130"]').waitFor();
+  await type(['m', 'm', 'm', 'p', 'm', 'm']);
+  await page
+    .locator('.source-line.bookmarked')
+    .first()
+    .waitFor({ state: 'detached' });
+  check(
+    two === '120,130',
+    'mm sets and removes a bookmark on the line of the cursor, and mn and mp go through the bookmarks',
+    two,
+  );
+
+  // A key that changes text in Vim does nothing.
+  const before = await cursor();
+  await type(['i', 'x', 'a', 'o']);
+  await page.waitForTimeout(100);
+  check(
+    (await cursor()).line === before.line &&
+      (await page.locator('.dialog').count()) === 0,
+    'the keys that change text in Vim do nothing',
+  );
+
+  await setVimKeys(false);
+  await type(['j']);
+  await page.waitForTimeout(100);
+  check(
+    (await cursor()) === null,
+    'turning the setting off takes the line cursor and the Vim keys away',
+  );
+}
+
+// ---- the source view shows the text of a file before its colours
+{
+  // Records what the source view holds each time the page changes:
+  // "reading" for the note "Reading…", "plain" for lines without colours,
+  // "coloured" for lines with colours, and "empty" for neither.
+  await page.evaluate(() => {
+    window.__sourceLog = [];
+    const held = () =>
+      document.querySelector('.source-line')
+        ? document.querySelector('.source-line [class^="tk-"]')
+          ? 'coloured'
+          : 'plain'
+        : document.querySelector('.source-note')?.textContent === 'Reading…'
+          ? 'reading'
+          : 'empty';
+    let state = held();
+    new MutationObserver(() => {
+      const now = held();
+      if (now !== state) window.__sourceLog.push((state = now));
+    }).observe(document.body, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+    });
+  });
+  // What the source view held since the log was last read, without the
+  // moments it was empty.
+  const seen = async () =>
+    (await page.evaluate(() => window.__sourceLog.splice(0))).filter(
+      (state) => state !== 'empty',
+    );
+  // True when the source view held no lines without colours and no note.
+  const onlyColoured = (states) =>
+    states.every((state) => state === 'coloured');
+  const goText = (first) =>
+    [
+      first,
+      ...Array.from(
+        { length: 600 },
+        (_, i) => `func pebble${i}() int { return ${i} }`,
+      ),
+    ].join('\n');
+  const firstLine = (text) =>
+    page.locator('.source-line[data-line="1"]', { hasText: text });
+  await page.evaluate(
+    (text) => window.__mockSetFile('nav/pebbles.go', text),
+    goText('package pebbles'),
+  );
+  const openPebbles = async () => {
+    await page.keyboard.press(`${mod}+KeyP`);
+    await page.locator('.dialog.quick .input').fill('nav/pebbles');
+    await page.locator('.quick-row').first().waitFor();
+    await page.keyboard.press('Enter');
+    await page.locator('.file-tab.on', { hasText: 'pebbles.go' }).waitFor();
+  };
+
+  await seen();
+  await openPebbles();
+  await page.locator('.source-line .tk-keyword').first().waitFor();
+  const opened = await seen();
+  check(
+    JSON.stringify(opened) === JSON.stringify(['plain', 'coloured']),
+    'a file that is shown for the first time has its text on screen before its colours',
+    JSON.stringify(opened),
+  );
+
+  // The view is at line 500, so that coming back can be seen to scroll
+  // there again.
+  await page.keyboard.press(`${mod}+KeyL`);
+  await page.locator('.dialog.quick .input').fill(':500');
+  await page.keyboard.press('Enter');
+  await page.locator('.source-line.ref[data-line="500"]').waitFor();
+  await page.keyboard.press('Alt+KeyV');
+  await page.locator('.source-line').first().waitFor({ state: 'detached' });
+  await seen();
+  await page.keyboard.press('Alt+KeyV');
+  await page.locator('.source-line.ref[data-line="500"]').waitFor();
+  const back = await seen();
+  check(
+    onlyColoured(back) &&
+      (await page.locator('.source-line .tk-keyword').count()) > 0,
+    'coming back to the source shows the coloured lines at once, at the line it was on',
+    JSON.stringify(back),
+  );
+
+  // The file changes while another tab is on screen, and nothing reports
+  // the change. The source view reads the file when it shows it again.
+  await page.keyboard.press('Alt+KeyV');
+  await page.locator('.source-line').first().waitFor({ state: 'detached' });
+  await page.evaluate(
+    (text) => window.__mockSetFile('nav/pebbles.go', text),
+    goText('package gravel'),
+  );
+  await page.keyboard.press('Alt+KeyV');
+  await page.locator('.source-line').first().waitFor();
+  await page.evaluate(() => {
+    document.querySelector('.source').scrollTop = 0;
+  });
+  await firstLine('package gravel').waitFor();
+  check(
+    (await firstLine('package gravel').locator('.tk-keyword').count()) === 1,
+    'a file that changed since it was shown is read again and shows its new text',
+  );
+
+  // Another file and back, in the Source tab all the time.
+  await page.keyboard.press(`${mod}+KeyP`);
+  await page.locator('.dialog.quick .input').fill('nav/long');
+  await page.locator('.quick-row').first().waitFor();
+  await page.keyboard.press('Enter');
+  await page.locator('.file-tab.on', { hasText: 'long.go' }).waitFor();
+  await page.locator('.source-line .tk-comment').first().waitFor();
+  await seen();
+  await openPebbles();
+  await page.locator('.source-line').first().waitFor();
+  await page.evaluate(() => {
+    document.querySelector('.source').scrollTop = 0;
+  });
+  await firstLine('package gravel').waitFor();
+  const again = await seen();
+  check(
+    onlyColoured(again) &&
+      (await firstLine('package gravel').locator('.tk-keyword').count()) === 1,
+    'going to a file that was shown before shows its coloured lines at once',
+    JSON.stringify(again),
+  );
+}
+
 // ---- pictures, and files shown rendered
 // An image file is shown as its picture. An SVG file and an HTML file are
 // text, and the Preview command of the file tree and the Preview button of

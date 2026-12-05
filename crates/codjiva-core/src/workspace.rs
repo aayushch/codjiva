@@ -527,6 +527,30 @@ impl Workspace {
             })
             .collect()
     }
+
+    /// The paths of the files whose file name is one of `names`, in the order
+    /// of the paths. Capital and small letters count as the same, because a
+    /// header and its source file are sometimes spelled differently, such as
+    /// `LogWriter.H` and `logwriter.cpp`.
+    pub fn files_named(&self, names: &[String]) -> Vec<String> {
+        let wanted: Vec<String> =
+            names.iter().map(|name| name.to_lowercase()).collect();
+        let files = self
+            .index
+            .files
+            .read()
+            .expect("the file index lock is not poisoned");
+        let mut found: Vec<String> = files
+            .iter()
+            .filter(|path| {
+                let name = path.rsplit('/').next().unwrap_or(path);
+                wanted.contains(&name.to_lowercase())
+            })
+            .cloned()
+            .collect();
+        found.sort();
+        found
+    }
 }
 
 /// Scores how well `path` matches the lower-cased letters in `needle`, or
@@ -755,6 +779,26 @@ mod tests {
                 > fuzzy_score("src/job.ws", &['o', 'b', 'w'])
         );
         assert!(ws.search_files("zzzz", 10).is_empty());
+    }
+
+    #[test]
+    fn files_named_finds_files_by_their_exact_name_in_any_folder() {
+        let (_dir, ws) = workspace_with(&[
+            (".gitignore", "build/\n"),
+            ("include/sinks/FileSink.h", ""),
+            ("src/sinks/FileSink.cpp", ""),
+            ("src/sinks/FileSinkTest.cpp", ""),
+            ("legacy/filesink.H", ""),
+            ("build/FileSink.h", ""),
+        ]);
+        wait_for_index(&ws);
+        let names = ["FileSink.h".to_string(), "FileSink.hpp".to_string()];
+        assert_eq!(
+            ws.files_named(&names),
+            ["include/sinks/FileSink.h", "legacy/filesink.H"]
+        );
+        assert!(ws.files_named(&["Missing.h".to_string()]).is_empty());
+        assert!(ws.files_named(&[]).is_empty());
     }
 
     #[test]

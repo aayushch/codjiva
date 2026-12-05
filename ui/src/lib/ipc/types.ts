@@ -253,6 +253,9 @@ export type Settings = {
   // Whether the app looks for a newer version by itself. With false it looks
   // only when the user asks in Settings.
   checkForUpdates: boolean;
+  // Whether the source view takes the keys of the Vim editor that move
+  // through a file (see lib/vim.ts).
+  vimKeys: boolean;
 };
 
 // A newer version of the app that the latest release offers. `notes` is the
@@ -1176,6 +1179,9 @@ export interface Api {
   // image, and for an image larger than 20 MB.
   fileImage(relPath: string): Promise<ImageContent>;
   filesSearch(query: string, limit?: number): Promise<FileHit[]>;
+  // The paths of the files whose file name is one of `names`, in the order
+  // of the paths. Capital and small letters count as the same.
+  filesNamed(names: string[]): Promise<string[]>;
   watchDirs(dirs: string[]): Promise<void>;
   storeEnsure(): Promise<StoreStatus>;
   gitignoreAdd(): Promise<StoreStatus>;

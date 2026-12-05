@@ -48,6 +48,36 @@ export function firstMatchFrom(matches: NavSpan[], line: number): number {
   return below < 0 ? 0 : below;
 }
 
+// Which of `matches` the Vim keys `n` and `N` go to (see lib/vim.ts).
+// `line` is the line of the line cursor, and `current` is the position in
+// `matches` of the match the search is at, or -1.
+//   - While the match the search is at is on `line`, the answer is the
+//     match after it, or with `forward` false the match before it. After
+//     the last match comes the first, and before the first the last.
+//   - Otherwise the user has moved away from that match. Forward, the
+//     answer is the first match below `line`, or the first of the file
+//     when there is none below. Backward, it is the last match above
+//     `line`, or the last of the file when there is none above.
+// -1 when there are no matches.
+export function matchFromLine(
+  matches: NavSpan[],
+  current: number,
+  line: number,
+  forward: boolean,
+): number {
+  const total = matches.length;
+  if (!total) return -1;
+  if (matches[current]?.line === line)
+    return (current + (forward ? 1 : -1) + total) % total;
+  if (forward) {
+    const below = matches.findIndex((match) => match.line > line);
+    return below < 0 ? 0 : below;
+  }
+  let above = total - 1;
+  while (above >= 0 && matches[above].line >= line) above--;
+  return above < 0 ? total - 1 : above;
+}
+
 // The words beside the search box: which match is shown and how many there
 // are, such as "2 of 14". A search that stopped at FIND_LIMIT says "5000+"
 // for the number.

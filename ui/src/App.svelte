@@ -337,6 +337,33 @@
         return;
       }
     }
+    // The two keys with Alt (Option on macOS) that switch what the editor
+    // area shows for the selected file.
+    //   - Alt with O switches between a C or C++ header and its source file
+    //     (see `switchHeaderSource` in lib/state/app.svelte.ts).
+    //   - Alt with V switches between the source of the file and its visual
+    //     (see `toggleSource` there).
+    // Each key is told by its place on the keyboard (`event.code`), because
+    // Option changes the character it types on macOS. In a text field the
+    // key types that character, so it is left alone there. Full screen
+    // shows a film or a visual alone, so the keys do nothing there.
+    if (
+      app.workspace &&
+      !app.dialog &&
+      !app.theater &&
+      event.altKey &&
+      !mod &&
+      !event.shiftKey &&
+      (event.code === 'KeyO' || event.code === 'KeyV') &&
+      !(event.target as HTMLElement).closest(
+        'input, textarea, select, [contenteditable]',
+      )
+    ) {
+      event.preventDefault();
+      if (event.code === 'KeyO') void app.switchHeaderSource();
+      else void app.toggleSource();
+      return;
+    }
     if (!mod) return;
     // Command or Control with A selects all text. In a text field it selects
     // the text of the field. Anywhere else it would select every word in
@@ -409,11 +436,14 @@
       event.preventDefault();
       return;
     }
-    // The key with P goes to a file by name, and the key with T to a
-    // definition by name. Both open the same dialog.
-    if ((key === 'p' || key === 't') && app.workspace) {
+    // The key with P goes to a file by name, the key with T to a definition
+    // by name, and the key with L to a line of the file on screen. All
+    // three open the same dialog (QuickOpen.svelte), and close it when it
+    // is open.
+    if ((key === 'p' || key === 't' || key === 'l') && app.workspace) {
       event.preventDefault();
       if (app.dialog === 'quickopen') app.dialog = null;
+      else if (key === 'l') app.openGoToLine();
       else app.openQuickOpen(key === 't');
     } else if (key === 'o') {
       event.preventDefault();
