@@ -333,6 +333,10 @@ img {
   background: var(--window);
   box-shadow: var(--shadow);
 }
+/* A screenshot that follows the facts of its section. */
+.section > .shot {
+  margin-top: 28px;
+}
 .shot img {
   width: 100%;
   height: auto;

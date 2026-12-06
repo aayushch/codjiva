@@ -28,16 +28,46 @@ Report progress in `{{artifactDir}}/progress.json` with these phases, in order: 
    done. The film's order is the **order in which things happen**, not the order of topics.
 3. **Special cases happen inside the flow.** Mode switches, limits, flushes and errors appear at the moment
    they would occur for this unit of work. They are not separate chapters at the end.
-4. **Forks, then rewind.** When the story must show a branch that ends the run, such as a hard limit or a fatal
-   error, play the fork to its end. Then put `"rewind": { "until": t }` on the next scene, play the fork's
-   events backwards in that scene's first `t` animation seconds, and continue the normal path to its natural
-   end.
+4. **A branch that ends the run, then the path that goes on.** When the story must show a branch that ends the
+   run, such as a hard limit or a fatal error, play that branch to its end. Then put `"rewind": { "until": t }`
+   on the next scene, play the branch's events backwards in that scene's first `t` animation seconds, and
+   continue the normal path to its natural end. The runtime draws scan lines and a tag over those seconds.
+   That picture is all the viewer is told about going back. The code never went back, so no title, summary or
+   bubble says that it did (see "Words" below).
 5. **Chapters.** 4 to 8. The first is a short **overview**: the whole plant, one packet runs the main path, the
-   legend is visible, and it lasts at most 20 real seconds. Every other chapter has a title `n · Short title`.
+   legend is visible, and it lasts at most 20 real seconds. Every other chapter has a title `n · Short title`
+   that names what the code does in that chapter.
 6. **Every chapter moves work.** No still chapters. If a chapter explains a structure, show work flowing
    through it.
 7. **Continuity.** The first state of a chapter equals the last state of the chapter before it: the same
    packets in the same places, the same gauge levels, the same lamps. The self-test checks this.
+
+## Words: about the code, never about the film
+
+The viewer reads every text of the film as a statement about the code. A word that describes how the film is
+told then reads as something the code does. A title that starts with the word "Rewind" says that the code
+rewinds. It does not: the film went back, and the code only took its other path.
+
+This applies to every text the viewer reads: the `title` and `summary` of each chapter in `outline.json`, and
+in `film.json` the `title`, `name` and `desc` of each scene and the `kicker` and `html` of each bubble.
+
+- **Say what the code does, in the code's own terms.** A title names the step, the case or the condition:
+  `2 · The pending-bytes budget`.
+- **Never name a device of the film.** These words are not used for something the film does: `rewind`,
+  `rewound`, `fork`, `replay`, `chapter`, `scene`, `camera`, `the film`, `this time`, `back to`, `back before`,
+  `earlier`, `next`.
+- **A branch that ends the run is named by the condition that causes it**: `HARD LIMIT · hardPendingBytes`.
+  Its last bubble says how the run ends in the code: `intake stops reading and returns`.
+- **The chapter after that branch is named by the condition under which the code takes the other path**:
+  `3 · Under the hard limit: the flush`, with the summary `Pending bytes stay under the hard limit: the tick
+  writes the batch`.
+- **A bubble in that chapter states the condition as a fact about the code**: `The tick fires while pending
+  bytes are under 8 MiB, so <code>flushLocked()</code> writes the batch`.
+- **A title, a summary and a `desc` name the work and the code, not the drawing**: `One order from Submit to
+  the batch`.
+- **One exception.** Such a word is right when the code itself does that thing, for example code that starts
+  a child process or moves a file's read position back to the start. Then name the identifier that does it in
+  a code chip.
 
 ## Camera
 

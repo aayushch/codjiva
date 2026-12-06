@@ -106,7 +106,11 @@ input[type='range'] {
   background: var(--shell-tick);
 }
 
-/* ---------- sidebar / file tree ---------- */
+/* ---------- sidebar / file tree ----------
+   The sidebar does not hide what reaches past its edges. The label of a
+   control with `data-tip` is drawn as a part of that control, so a label that
+   is wider than the sidebar continues over the editor area and can be read
+   in full. The lists inside the sidebar scroll or cut their own content. */
 .sidebar {
   grid-area: side;
   display: flex;
@@ -115,7 +119,6 @@ input[type='range'] {
   border-right: 1px solid var(--shell-border-soft);
   min-width: 200px;
   max-width: 480px;
-  overflow: hidden;
 }
 .side-head {
   height: 36px;

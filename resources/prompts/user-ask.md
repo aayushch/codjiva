@@ -15,7 +15,11 @@ The question is about this code: `{{path}}`, lines {{scopeLines}}{{#scopeName}} 
 ````
 {{/scopeText}}{{^scopeText}}{{#path}}
 The question is about `{{path}}`.
-{{/path}}{{/scopeText}}{{#artifactDir}}
+{{/path}}{{/scopeText}}{{#logNote}}
+`{{path}}` is a log file, and it can be far too large to read as a whole. Search it for what you need, and
+read only the lines around what you find.
+{{logNote}}
+{{/logNote}}{{#artifactDir}}
 The developer has a {{artifactWord}} of this code on screen. Its files are in {{artifactDir}} (read-only):
 the analysis in model.json and the sources in src/.
 {{/artifactDir}}{{#parts}}

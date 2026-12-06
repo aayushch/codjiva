@@ -119,6 +119,10 @@ pub struct Turn {
     /// files such as CLAUDE.md, skills, plugins and hooks. With false, a
     /// command-line agent is started with the `plain_args` of its definition.
     pub customizations: bool,
+    /// True when the turn is about a file the user treats as a log. An
+    /// agent that uses the app's own tools then also gets the tools that
+    /// read a large log in parts (see `api::tools::ToolBox`).
+    pub log_tools: bool,
     /// Where the agent's raw output is appended, for debugging.
     pub log_path: PathBuf,
 }
@@ -505,6 +509,7 @@ mod tests {
             effort: None,
             max_budget_usd: None,
             customizations: false,
+            log_tools: false,
             log_path: dir.join("agent.log.jsonl"),
         }
     }

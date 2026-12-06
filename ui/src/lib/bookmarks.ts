@@ -48,6 +48,14 @@ export function nextBookmark(
   return above[above.length - 1] ?? list[list.length - 1];
 }
 
+// True when the lists `a` and `b` hold the same bookmarks in the same order.
+export function sameMarks(a: Bookmark[], b: Bookmark[]): boolean {
+  return (
+    a.length === b.length &&
+    a.every((mark, i) => mark.line === b[i].line && mark.text === b[i].text)
+  );
+}
+
 // The bookmarks of a file after the file changed. `lines` is the code of the
 // file now, one entry for each line.
 //   - A bookmark whose line still has the bookmark's text stays there.

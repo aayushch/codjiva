@@ -6,6 +6,8 @@
   import { isPicture, previewKindOf } from '$lib/preview';
   import { app, rowHeight, type MenuItem } from '$lib/state/app.svelte';
   import { ancestorsOf, type TreeRow } from '$lib/tree';
+  import FileIcon from './FileIcon.svelte';
+  import { watches } from '$lib/state/watches.svelte';
   import Icon from './Icon.svelte';
 
   // Every row is ROW_HEIGHT pixels tall, so the rows in view can be worked out
@@ -61,11 +63,12 @@
   // followed through closed folders.
   const gitOf = (row: TreeRow) =>
     statusOf(app.gitMarks, row.entry.relPath, row.entry.kind === 'dir');
-  // The tooltip of a row: its path, then what git says about it, then how
-  // many files and folders inside it have a visual or a film. `inside` is
-  // that number.
+  // The tooltip of a row: its path, then that an ignore file leaves it out
+  // when one does, then what git says about it, then how many files and
+  // folders inside it have a visual or a film. `inside` is that number.
   function titleOf(row: TreeRow, inside: number) {
     const parts = [row.entry.relPath];
+    if (row.entry.ignored) parts.push('ignored');
     const git = gitOf(row);
     if (git) parts.push(gitTitle(git, row.entry.kind === 'dir'));
     if (inside)
@@ -245,6 +248,29 @@
         label: gitOf(row) ? 'Show changes' : 'Show history',
         action: () => app.openDiff(path),
       });
+    // The log view. A gzip file is unpacked and shown as a log. A file
+    // the user treats as a log can be merged with other logs. A command
+    // can be run in the folder of the row, or in the folder the file of
+    // the row is in, and its output followed.
+    items.push('separator');
+    if (!isDir && path.endsWith('.gz'))
+      items.push({
+        label: 'Open as a log',
+        action: () => void app.unpackLog(path),
+      });
+    if (!isDir && app.isLog(path))
+      items.push({
+        label: 'Merge with other logs by time…',
+        action: () => (app.logDialog = { kind: 'merge', path }),
+      });
+    items.push({
+      label: 'Follow the output of a command…',
+      action: () =>
+        (app.logDialog = {
+          kind: 'command',
+          dir: isDir ? path : path.slice(0, path.lastIndexOf('/') + 1),
+        }),
+    });
     items.push(
       'separator',
       { label: 'Copy path', action: () => app.copyPath(path, true) },
@@ -306,6 +332,7 @@
           style:height="{ROW_HEIGHT}px"
           class:selected={row.entry.relPath === selectedPath}
           class:cursor={index === cursor}
+          class:ignored={row.entry.ignored}
           style:--depth={row.depth}
           data-git={git}
           role="treeitem"
@@ -323,7 +350,11 @@
           <span class="chev"
             >{row.entry.kind === 'dir' ? (row.expanded ? '▾' : '▸') : ''}</span
           >
-          <Icon name={row.entry.kind === 'dir' ? 'dir' : 'file'} />
+          {#if row.entry.kind === 'dir'}
+            <Icon name="dir" />
+          {:else}
+            <FileIcon name={row.entry.name} />
+          {/if}
           <span class="name">{row.entry.name}</span>
           {#if row.entry.kind === 'dir'}
             <button
@@ -340,6 +371,10 @@
           {/if}
           {#if git && row.entry.kind === 'file'}
             <span class="git-letter">{GIT_LETTER[git]}</span>
+          {/if}
+          {#if watches.fresh(row.entry.relPath) > 0}
+            <span class="watch-dot" title="A watch of this file found new lines"
+            ></span>
           {/if}
           {#if badges.has(row.entry.relPath)}
             <span

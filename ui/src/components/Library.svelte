@@ -34,6 +34,21 @@
 
   const listed = $derived(newestFirst(app.artifacts));
 
+  // Rows in the page. Every row holds a small frame that draws the
+  // artifact, and a folder can have thousands of artifacts, so the page
+  // does not get a row for each of them at once. It starts with the first
+  // LIST_STEP rows of `listed`. When the list is scrolled to within
+  // NEAR_END pixels of its end, the next LIST_STEP rows are added.
+  const LIST_STEP = 30;
+  const NEAR_END = 600;
+  let rowsInPage = $state(LIST_STEP);
+  const inPage = $derived(listed.slice(0, rowsInPage));
+  function addRowsNearEnd(event: Event) {
+    const list = event.currentTarget as HTMLElement;
+    const left = list.scrollHeight - list.scrollTop - list.clientHeight;
+    if (left < NEAR_END && rowsInPage < listed.length) rowsInPage += LIST_STEP;
+  }
+
   // When an artifact was last generated, as the short text of its last line,
   // such as "5 Mar, 16:30". The year is added for a time in another year.
   // Returns an empty string for an artifact without a readable time.
@@ -113,8 +128,8 @@
       {/if}
     </div>
     {#if app.libraryOpen}
-      <div class="lib-list">
-        {#each listed as artifact (artifact.id)}
+      <div class="lib-list" onscroll={addRowsNearEnd}>
+        {#each inPage as artifact (artifact.id)}
           {@const made = whenMade(artifact)}
           <div
             class="lib-item"

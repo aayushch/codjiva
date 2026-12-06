@@ -1,0 +1,36 @@
+# Colours for a log in the notation of syslog:
+#   Dec  5 13:27:05 host program[123]: message
+name = "syslog"
+start = '^(?:{{syslog_time}}|{{iso8601}}) '
+
+[[rule]]
+name = "error"
+match = '(?i)\b(?:error|failed|failure|fatal|panic|denied|segfault)\b'
+paint = "line"
+style = "error"
+
+[[rule]]
+name = "warning"
+match = '(?i)\bwarn(?:ing)?\b'
+paint = "line"
+style = "warn"
+
+[[rule]]
+name = "time"
+match = '^(?:{{syslog_time}}|{{iso8601}})'
+paint = "match"
+style = "dim"
+
+[[rule]]
+name = "program"
+match = '^\S+(?: +\S+){2,3} (?P<program>[^\s:\[]+)(?:\[\d+\])?:'
+paint = "program"
+style = "cyan"
+
+# The table of the log view.
+[record]
+pattern = '^(?P<time>{{syslog_time}}|{{iso8601}}) (?P<host>\S+) (?P<program>[^\s:\[]+)(?:\[(?P<pid>\d+)\])?: (?P<message>.*)$'
+
+[[record.field]]
+name = "time"
+type = "time"

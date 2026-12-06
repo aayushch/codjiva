@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 const MAX_ID_CHARS: usize = 40;
 
 /// A part of one file.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Scope {
     /// A short name for the scope that is unique within its file and never
@@ -183,6 +183,23 @@ pub fn locate_in(ws: &Workspace, scope: &Scope) -> Located {
             state: ScopeState::Lost,
         },
     }
+}
+
+/// Where `scope` is in its file as the file is on disk, as [`locate_in`]
+/// gives it, for the check whether an artifact is stale. That check asks
+/// for the scope of every artifact of a part of a file each time the
+/// artifacts are listed.
+///
+/// The file is read the first time a scope is asked for. A later call for
+/// the same scope reads the file again only when its size or the time of its
+/// last change is different (see `workspace::Kept`).
+pub fn locate_kept(ws: &Workspace, scope: &Scope) -> Located {
+    let found = || Some(locate_in(ws, scope));
+    match ws.joined(&scope.path) {
+        Some(path) => ws.located.get(scope, &path, found),
+        None => found(),
+    }
+    .expect("locate_in always gives a place")
 }
 
 /// The same scope as `scope`, with its lines and the hash of their text

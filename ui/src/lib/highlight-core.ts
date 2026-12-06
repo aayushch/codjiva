@@ -14,7 +14,7 @@
 // on, and the style sheet gives each kind its colour in the dark and in the
 // light theme. A piece of no kind is written as plain text.
 
-import type { HighlighterCore, ThemedToken } from 'shiki/core';
+import type { GrammarState, HighlighterCore, ThemedToken } from 'shiki/core';
 
 // Files above these sizes are shown as plain text: colouring them would freeze
 // the window.
@@ -316,5 +316,98 @@ export async function colourLines(
       .map(lineToHtml);
   } catch {
     return plain();
+  }
+}
+
+// A line longer than this many characters is not coloured. Colouring it
+// would take long, and such a line is data or generated code.
+const COLOUR_LINE_LIMIT = 20_000;
+
+// What `BlockColours.colour` answers.
+//   - `html` has one entry for each block that was coloured: the lines of
+//     the block as HTML, or null for a block whose lines were not asked
+//     for.
+//   - `reached` says how far the file has been read: the blocks with the
+//     numbers 0 to `reached` can be coloured now.
+export type BlockResult = { html: (string[] | null)[]; reached: number };
+
+// Colours a large file a block of lines at a time. LargeSourceView.svelte
+// uses it (through source-file.ts), with the chunks the file is read in as
+// the blocks, because it holds only some chunks of the file in memory.
+//
+// Why blocks need each other. A grammar reads a file from its first line
+// on, and what a line means depends on the lines before it: a line inside
+// a block comment is a comment only because the comment was opened further
+// up. The highlighter keeps what it knows at the end of a line as a
+// "grammar state", and it can start reading at any line when it is given
+// the state from the end of the line before.
+//
+// So this class keeps, for each file, the grammar state at the start of
+// every block that was reached. A block can be coloured once the block in
+// front of it was read. The blocks of a file are therefore read in order
+// from block 0. A block that was read can be coloured again at any time,
+// in any order.
+//
+// A file is known here by a number, its session, which `open` is given.
+export class BlockColours {
+  // For each open session: the language of its file, and `starts`, where
+  // `starts[b]` is the grammar state at the start of block `b`. A block
+  // has an entry in `starts` exactly when it can be coloured. The entry of
+  // block 0 is `undefined`, because a file starts with no state.
+  private sessions = new Map<
+    number,
+    { language: string; starts: (GrammarState | undefined)[] }
+  >();
+
+  // Starts a session for a file in `language`, the app's id for its
+  // language.
+  open(session: number, language: string) {
+    this.sessions.set(session, { language, starts: [undefined] });
+  }
+
+  // Ends a session and forgets its grammar states.
+  close(session: number) {
+    this.sessions.delete(session);
+  }
+
+  // Reads the blocks `first`, `first + 1` and so on, whose texts are
+  // `texts`, and returns the lines of each block for which `wanted` is
+  // true as HTML.
+  //
+  // Returns null when the blocks cannot be coloured:
+  //   - the session is not open;
+  //   - the language has no grammar;
+  //   - block `first` was not reached yet;
+  //   - the highlighter failed.
+  async colour(
+    session: number,
+    first: number,
+    texts: string[],
+    wanted: boolean[],
+  ): Promise<BlockResult | null> {
+    const file = this.sessions.get(session);
+    if (!file || !GRAMMARS[file.language] || first >= file.starts.length)
+      return null;
+    try {
+      const [ready, name] = await highlighterFor(file.language);
+      const html: (string[] | null)[] = [];
+      for (let i = 0; i < texts.length; i++) {
+        const text = texts[i];
+        const tokens = ready.codeToTokensBase(
+          text.endsWith('\n') ? text.slice(0, -1) : text,
+          {
+            lang: name,
+            theme: CODE_THEME.name,
+            grammarState: file.starts[first + i],
+            tokenizeMaxLineLength: COLOUR_LINE_LIMIT,
+          },
+        );
+        file.starts[first + i + 1] = ready.getLastGrammarState(tokens);
+        html.push(wanted[i] ? tokens.map(lineToHtml) : null);
+      }
+      return { html, reached: file.starts.length - 1 };
+    } catch {
+      return null;
+    }
   }
 }

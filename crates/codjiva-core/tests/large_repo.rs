@@ -17,12 +17,16 @@ fn the_tree_of_a_large_repository_opens_in_under_a_second() {
     };
     let began = Instant::now();
     let ws = Workspace::open(Path::new(&path)).expect("the folder opens");
-    let top = ws.children("").expect("the root lists");
+    let top = ws.children("", false).expect("the root lists");
     let first_dir = top.iter().find(|e| {
         e.rel_path != "node_modules" && format!("{:?}", e.kind) == "Dir"
     });
     let inner = first_dir
-        .map(|d| ws.children(&d.rel_path).expect("a folder lists").len())
+        .map(|d| {
+            ws.children(&d.rel_path, false)
+                .expect("a folder lists")
+                .len()
+        })
         .unwrap_or(0);
     let listing = began.elapsed();
     println!(

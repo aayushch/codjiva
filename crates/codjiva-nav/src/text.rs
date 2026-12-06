@@ -10,8 +10,8 @@ use std::ops::Range;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
-/// A file larger than this is not read for navigation. It is the same size
-/// from which the source view stops showing a file in full.
+/// A file larger than this is not read for navigation. The source view
+/// shows such a file, but its names cannot be followed.
 pub const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
 
 /// The line of code sent with a result is cut to this many characters.

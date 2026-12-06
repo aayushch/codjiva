@@ -20,6 +20,15 @@
 # COMPOSE=a.go,b.go joins the visuals those files already have into a still pipeline. With
 # COMPOSE_FILM=1 the pipeline is a film of LENGTH seconds.
 #
+# LARGE names a file of the workspace of more than 2 MiB. The tour then opens it in the reader
+# for large files, scrolls to its end and searches it. With COPY=1 it also copies the whole file
+# to the system clipboard, which replaces what the clipboard holds. With GROW=1 it also adds lines
+# to the end of that file while it is open, which changes the file.
+#
+# STORM=1 is for a workspace in which every file has a film. The tour then measures how long the
+# app takes to answer while the folder opens and while a command changes every file under src/,
+# which changes the files. It runs in place of the tour of the app's views.
+#
 # SETTINGS names a settings file for the run to start with, for example to pick a model.
 # NO_BUILD=1 runs the app as it was last built.
 set -euo pipefail
@@ -44,6 +53,14 @@ if [ -n "${COMPOSE:-}" ]; then
   export CODJIVA_SELFCHECK_COMPOSE_FILM="${COMPOSE_FILM:-}"
   export CODJIVA_SELFCHECK_LENGTH="${LENGTH:-}"
   export CODJIVA_SELFCHECK_INSTRUCTIONS="${INSTRUCTIONS:-}"
+fi
+if [ -n "${LARGE:-}" ]; then
+  export CODJIVA_SELFCHECK_LARGE="$LARGE"
+  export CODJIVA_SELFCHECK_COPY="${COPY:-}"
+  export CODJIVA_SELFCHECK_GROW="${GROW:-}"
+fi
+if [ -n "${STORM:-}" ]; then
+  export CODJIVA_SELFCHECK_STORM="$STORM"
 fi
 if [ -n "${REPLAY:-}" ]; then
   export CODJIVA_REPLAY_DIR="$(cd "$REPLAY" && pwd)"

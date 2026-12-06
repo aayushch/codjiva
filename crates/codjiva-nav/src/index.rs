@@ -687,11 +687,21 @@ impl Index {
                 })
                 .collect()
         });
-        // The files are read and parsed on the pool's threads, each as soon
-        // as a thread is free. What they define is handed to this thread,
-        // which adds it to the index a group at a time, so that the index is
-        // locked for writing only briefly and one slow file holds up no
-        // other.
+        self.read_and_put(&changed);
+        if self.closed.load(Ordering::SeqCst) {
+            return;
+        }
+        self.complete.store(true, Ordering::SeqCst);
+    }
+
+    /// Reads and parses each file of `changed` and records what it defines
+    /// under the stamp that is given with it.
+    ///
+    /// The files are read and parsed on the pool's threads, each as soon as
+    /// a thread is free. What they define is handed to the calling thread,
+    /// which adds it to the index a group at a time, so that the index is
+    /// locked for writing only briefly and one slow file holds up no other.
+    fn read_and_put(&self, changed: &[(&String, Stamp)]) {
         let (parsed, arriving) = std::sync::mpsc::channel();
         std::thread::scope(|scope| {
             scope.spawn(|| {
@@ -719,10 +729,49 @@ impl Index {
                 }
             }
         });
-        if self.closed.load(Ordering::SeqCst) {
+    }
+
+    /// Reads again each code file of `paths` whose size or modification
+    /// time is not the recorded one, and takes out each that no longer
+    /// exists. A path that is not a code file is skipped. The list of files
+    /// that `refresh` was given stays as it is.
+    ///
+    /// Does nothing while there is no index to look definitions up in
+    /// (`is_ready`). The files are read on the threads of the pool, so the
+    /// call belongs on a background thread.
+    pub fn refresh_paths(&self, paths: &[String]) {
+        if !self.is_ready() || self.closed.load(Ordering::SeqCst) {
             return;
         }
-        self.complete.store(true, Ordering::SeqCst);
+        let mut gone: Vec<&String> = Vec::new();
+        let mut changed: Vec<(&String, Stamp)> = Vec::new();
+        {
+            let inner = self.inner();
+            for path in paths.iter().filter(|p| family_of(p).is_some()) {
+                let recorded = inner
+                    .numbers
+                    .get(path.as_str())
+                    .map(|n| &inner.entries[*n as usize])
+                    .filter(|entry| entry.present)
+                    .map(|entry| entry.stamp);
+                match stamp_of(&self.root.join(path)) {
+                    Some(stamp) if recorded != Some(stamp) => {
+                        changed.push((path, stamp));
+                    }
+                    None if recorded.is_some() => gone.push(path),
+                    _ => {}
+                }
+            }
+        }
+        if !gone.is_empty() {
+            let mut inner = self.inner_mut();
+            for path in gone {
+                inner.remove(path);
+            }
+        }
+        if !changed.is_empty() {
+            self.read_and_put(&changed);
+        }
     }
 
     /// Reads again each of `paths` whose size or modification time is not
@@ -1041,6 +1090,48 @@ mod tests {
         fs::remove_file(dir.path().join("gauge.py")).unwrap();
         index.refresh(vec!["meter.py".to_string()]);
         assert!(index.definitions_named("show", "python").is_empty());
+    }
+
+    #[test]
+    fn the_paths_of_a_report_are_read_again_when_they_changed() {
+        let (dir, index) = workspace(&[
+            ("meter.py", "def read():\n    return 1\n"),
+            ("gauge.py", "def show():\n    pass\n"),
+            ("dial.py", "def turn():\n    pass\n"),
+            ("notes.txt", "def note():\n"),
+        ]);
+        // The file gets a longer content, so its size differs even when the
+        // clock has not moved on.
+        fs::write(
+            dir.path().join("meter.py"),
+            "import os\n\n\ndef read():\n    return 1\n\n\ndef reset():\n    \
+             pass\n",
+        )
+        .unwrap();
+        fs::remove_file(dir.path().join("gauge.py")).unwrap();
+        // `dial.py` also changes and is not among the paths, so it is not
+        // read again.
+        fs::write(dir.path().join("dial.py"), "def spin():\n    pass\n\n")
+            .unwrap();
+        let paths: Vec<String> = ["meter.py", "gauge.py", "notes.txt"]
+            .map(String::from)
+            .to_vec();
+        index.refresh_paths(&paths);
+        assert_eq!(
+            places(&index.definitions_named("reset", "python")),
+            vec!["meter.py:8"]
+        );
+        assert!(index.definitions_named("show", "python").is_empty());
+        assert_eq!(
+            places(&index.definitions_named("turn", "python")),
+            vec!["dial.py:1"]
+        );
+        assert!(index.definitions_named("spin", "python").is_empty());
+        // The list of files is the one that `refresh` was given.
+        assert_eq!(
+            *index.files(),
+            vec!["meter.py", "gauge.py", "dial.py", "notes.txt"]
+        );
     }
 
     #[test]

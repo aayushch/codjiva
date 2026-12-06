@@ -10,6 +10,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { tick } from 'svelte';
 import { api, type NavLookup } from './ipc';
+import { nextSearchTicket } from './source-file';
 import { app } from './state/app.svelte';
 import { diffs } from './state/diffs.svelte';
 
@@ -99,6 +100,482 @@ async function sourceScrollChecks(
 //   - A Markdown file that is opened with the Preview command must be shown
 //     in the same kind of frame, as a page that was built from it.
 // A workspace without such a file skips the check for it.
+// Opens `path`, a file of the workspace of more than 2 MiB, and checks the
+// reader for large files (LargeSourceView.svelte) with it: the file is
+// shown in chunks, its last line can be scrolled to, and the search finds
+// the text of that line. The details of the checks say how long the core
+// and the window took. With `copy` true, the whole file is also copied to
+// the system clipboard, which replaces what the clipboard holds. With
+// `grow` true, lines are added to the end of the file while it is open
+// (see `growTour`).
+async function largeFileTour(
+  path: string,
+  copy: boolean,
+  grow: boolean,
+  record: (name: string, ok: boolean, detail?: string) => void,
+  shot: (name: string) => Promise<void>,
+) {
+  const ms = (since: number) => `${Math.round(performance.now() - since)} ms`;
+  const source = () =>
+    document.querySelector<HTMLElement>('.source[data-reader="chunks"]');
+  const codeOf = (line: number) =>
+    source()
+      ?.querySelector(`.source-line[data-line="${line}"] .source-text`)
+      ?.textContent?.trim() ?? '';
+  let began = performance.now();
+  await app.selectFile(path);
+  await app.setTab('source');
+  const shown = await until(() => codeOf(1) || null);
+  const opened = ms(began);
+  const info = await api.fileOpen(path).catch(() => null);
+  record(
+    'a file of more than 2 MiB is shown by the reader for large files',
+    !!shown && !!info && info.chunks.length > 1,
+    `${info?.bytes} bytes, ${info?.lines} lines, ${info?.chunks.length} chunks, on screen in ${opened}`,
+  );
+  if (!info) return;
+
+  // One chunk from the middle of the file: how long the core takes to read
+  // it and send it, and how long the window takes to split it into lines.
+  began = performance.now();
+  const chunk = await api.fileChunk(path, info.chunks.length >> 1, info.stamp);
+  const read = ms(began);
+  began = performance.now();
+  const lines = chunk.text.split('\n').length;
+  record(
+    'a chunk of the large file is read',
+    chunk.stamp === info.stamp && lines > 1,
+    `${chunk.text.length} characters, ${lines} lines, read in ${read}, split in ${ms(began)}`,
+  );
+
+  // The web engine tells a page that it scrolled only while it draws the
+  // window, which it stops doing while another window covers this one. So
+  // the tour tells the view itself.
+  const scrollTo = (top: number) => {
+    const view = source();
+    if (!view) return;
+    view.scrollTop = top;
+    view.dispatchEvent(new Event('scroll'));
+  };
+  began = performance.now();
+  scrollTo(source()?.scrollHeight ?? 0);
+  const last = await until(() => codeOf(info.lines) || null);
+  record(
+    'scrolled to its end, the large file ends with its last line',
+    !!last,
+    `line ${info.lines} after ${ms(began)}: ${last?.slice(0, 60)}`,
+  );
+  await shot('03c-large-file-end');
+  if (!last) return;
+
+  // The search for the text of the last line. The key and the text reach
+  // the view as they do from the keyboard.
+  scrollTo(0);
+  await until(() => codeOf(1) || null);
+  window.dispatchEvent(
+    new KeyboardEvent('keydown', { key: 'f', metaKey: true, bubbles: true }),
+  );
+  const box = await until(() =>
+    document.querySelector<HTMLInputElement>('.source-find .input'),
+  );
+  began = performance.now();
+  if (box) {
+    box.value = last.slice(0, 80);
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+  const count = await until(() =>
+    / of \d/.test(text('.source-find .find-count'))
+      ? text('.source-find .find-count')
+      : null,
+  );
+  const searched = ms(began);
+  // The first search went to the first place below the view. From there
+  // the place before is the last of the file, which is on the last line.
+  box?.dispatchEvent(
+    new KeyboardEvent('keydown', {
+      key: 'Enter',
+      shiftKey: true,
+      bubbles: true,
+    }),
+  );
+  const marked = await until(() =>
+    codeOf(info.lines) && CSS.highlights?.get('find-current')?.size === 1
+      ? true
+      : null,
+  );
+  record(
+    'the search of the large file finds the text of its last line',
+    !!count && !!marked,
+    `"${count}" after ${searched}`,
+  );
+  await shot('03d-large-file-find');
+
+  if (copy) {
+    began = performance.now();
+    const outcome = await api.fileCopy(path).then(
+      (bytes) => ({ bytes, problem: '' }),
+      (error) => ({ bytes: -1, problem: String(error?.message ?? error) }),
+    );
+    record(
+      'the whole large file is copied to the clipboard',
+      outcome.bytes === info.bytes,
+      `${outcome.bytes} bytes in ${ms(began)} ${outcome.problem}`,
+    );
+  }
+  if (grow && count)
+    await growTour(path, last, count, searched, scrollTo, codeOf, record);
+  window.dispatchEvent(
+    new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+  );
+}
+
+// Adds lines to the end of the large file at `path` while the view shows
+// it and its search is open, as a program that writes a log does, and
+// checks that the app goes on from what it has.
+//   - `last` is the text of the last line of the file. Each added line has
+//     the same text, so the search, which looks for that text, finds every
+//     added line.
+//   - `count` is what the search says before the lines are added, such as
+//     "3 of 3", and `searched` is how long that search took.
+//   - `scrollTo` scrolls the view, and `codeOf` gives the code of a line
+//     that is in the page.
+async function growTour(
+  path: string,
+  last: string,
+  count: string,
+  searched: string,
+  scrollTo: (top: number) => void,
+  codeOf: (line: number) => string,
+  record: (name: string, ok: boolean, detail?: string) => void,
+) {
+  const ADDED = 20;
+  const source = () =>
+    document.querySelector<HTMLElement>('.source[data-reader="chunks"]');
+  const counted = () =>
+    document.querySelector('.source-find .find-count')?.textContent?.trim() ??
+    '';
+  const before = await api.fileOpen(path);
+  // A file whose last line has no line feed gets one first, so that every
+  // added line is a line of its own.
+  const end = await api.fileChunk(path, before.chunks.length - 1, before.stamp);
+  let text = end.tail === end.end ? `${last}\n` : `\n${last}\n`;
+  // The core is asked about the file after each addition, as the view
+  // asks it. `slowest` is the longest it took to answer.
+  let slowest = 0;
+  for (let at = 0; at < ADDED; at++) {
+    await invoke('selfcheck_append', { relPath: path, text });
+    text = `${last}\n`;
+    const began = performance.now();
+    await api.fileOpen(path);
+    slowest = Math.max(slowest, performance.now() - began);
+  }
+  const after = await api.fileOpen(path);
+  record(
+    'a large file that is added to keeps its stamp and gets its new lines',
+    after.stamp === before.stamp && after.lines === before.lines + ADDED,
+    `${before.lines} lines became ${after.lines}; the core answered within ${slowest.toFixed(1)} ms after each of ${ADDED} additions`,
+  );
+
+  // The view learns of the additions from the watcher of the folder.
+  const shown = await until(() => {
+    scrollTo(source()?.scrollHeight ?? 0);
+    return codeOf(after.lines) || null;
+  });
+  record(
+    'the view shows the lines that were added to the large file',
+    shown === last,
+    `line ${after.lines}: ${shown?.slice(0, 60)}`,
+  );
+
+  const total = Number(/ of (\d+)/.exec(count)?.[1] ?? NaN);
+  const grown = await until(() =>
+    counted().includes(` of ${total + ADDED}`) ? counted() : null,
+  );
+  // One more line, to time the search of a file that has grown: the core
+  // maps the added bytes and searches only them.
+  await invoke('selfcheck_append', { relPath: path, text: `${last}\n` });
+  const began = performance.now();
+  const longer = await api.fileOpen(path);
+  const again = await api.fileFind(
+    path,
+    last.slice(0, 80),
+    false,
+    nextSearchTicket(),
+    longer.stamp,
+  );
+  const took = (performance.now() - began).toFixed(1);
+  record(
+    'the search of the large file counts the places in the added lines',
+    !!grown && again.total === total + ADDED + 1,
+    `"${count}" became "${grown}"; the first search took ${searched}, and the search after one more line took ${took} ms with the mapping of that line`,
+  );
+
+  // The log view of the same file. The core looks at the file by itself
+  // and tells the view, which then shows the added lines.
+  const bar = (selector: string) =>
+    document.querySelector(selector)?.textContent?.trim() ?? '';
+  const linesText = (lines: number) => `${lines.toLocaleString('en-US')} lines`;
+  app.toggleLog(path);
+  const inLog = await until(() =>
+    bar('.log-bar-lines') === linesText(longer.lines) ? true : null,
+  );
+  let added = performance.now();
+  await invoke('selfcheck_append', { relPath: path, text: `${last}\n` });
+  const seen = await until(() =>
+    bar('.log-bar-lines') === linesText(longer.lines + 1) ? true : null,
+  );
+  const sawIn = Math.round(performance.now() - added);
+  record(
+    'the log view shows a line that is added to the file',
+    !!inLog && !!seen,
+    `the bar counted the line ${sawIn} ms after it was added`,
+  );
+
+  // With Follow on, the view keeps to the end of the file.
+  document.querySelector<HTMLButtonElement>('.log-follow')?.click();
+  await until(() => codeOf(longer.lines + 1) || null);
+  added = performance.now();
+  await invoke('selfcheck_append', {
+    relPath: path,
+    text: `${last}\n`.repeat(5),
+  });
+  const kept = await until(() => codeOf(longer.lines + 6) || null);
+  record(
+    'the log view keeps to the end of a file it follows',
+    kept === last,
+    `line ${longer.lines + 6} was in view ${Math.round(performance.now() - added)} ms after five lines were added`,
+  );
+
+  // A file that is written over in place is not read again. The bar asks
+  // what to do, and the lines stay on screen.
+  const stamp = (await api.fileOpen(path)).stamp;
+  await invoke('selfcheck_overwrite', { relPath: path });
+  const asked = await until(() =>
+    document.querySelector('.log-changed') ? true : null,
+  );
+  const began2 = performance.now();
+  const answers = [];
+  for (let at = 0; at < 20; at++)
+    answers.push((await api.fileFollow(path, stamp)).state);
+  const each = ((performance.now() - began2) / 20).toFixed(2);
+  record(
+    'a log that was written over in place is not read again',
+    !!asked &&
+      answers.every((state) => state === 'rewritten') &&
+      bar('.log-bar-lines') === linesText(longer.lines + 6) &&
+      codeOf(longer.lines + 6) === last,
+    `the core said "${answers[0]}" in ${each} ms each of 20 times`,
+  );
+  [...document.querySelectorAll<HTMLButtonElement>('.log-changed-button')]
+    .find((button) => button.textContent?.trim() === 'Read again')
+    ?.click();
+  // The view is at the end of the file and stays there.
+  const read = await until(() =>
+    !document.querySelector('.log-changed') &&
+    app.isLog(path) &&
+    codeOf(longer.lines + 6) === last
+      ? true
+      : null,
+  );
+  const now = await api.fileOpen(path);
+  record(
+    'reading the log again maps the file from its start',
+    !!read && now.stamp !== stamp && now.lines === longer.lines + 6,
+    `${now.lines} lines, with another stamp than before`,
+  );
+
+  // The syntax of the log, the marks of its errors and its filter. The
+  // file gets the syntax "levels" for this check, and the list that says
+  // which file gets which syntax is put back afterwards.
+  const listed = await api.syntaxAssociations();
+  const mine = (await api.syntaxOf(path, false)).path;
+  await api.syntaxAssociationsSet([
+    ...listed.filter((one) => one.pattern !== mine),
+    { pattern: mine, syntax: 'levels', force: false },
+  ]);
+  const coloured = await until(() =>
+    document.querySelector(`.source-line.lp-error[data-line="${now.lines}"]`)
+      ? true
+      : null,
+  );
+  record(
+    'the lines of the log have the colours of its syntax',
+    !!coloured,
+    `line ${now.lines} is drawn as an error`,
+  );
+
+  const timed = async <T>(work: () => Promise<T>): Promise<[T, number]> => {
+    const from = performance.now();
+    const answer = await work();
+    return [answer, Math.round(performance.now() - from)];
+  };
+  const addLine = async () => {
+    await invoke('selfcheck_append', { relPath: path, text: `${last}\n` });
+    return api.fileOpen(path);
+  };
+  const [marks, marksFirst] = await timed(() =>
+    api.fileMarks(path, now.stamp, 'levels', nextSearchTicket()),
+  );
+  await addLine();
+  const [marksNext, marksAgain] = await timed(() =>
+    api.fileMarks(path, now.stamp, 'levels', nextSearchTicket()),
+  );
+  record(
+    'the errors of the log are counted, and only added lines are read for more',
+    marks.done && marksNext.errors === marks.errors + 1,
+    `${marks.errors} errors in ${marksFirst} ms, and with one more line in ${marksAgain} ms`,
+  );
+
+  const spec = {
+    query: 'shutting down',
+    regex: false,
+    matchCase: false,
+    invert: false,
+    levels: [],
+  };
+  const [filter, filterFirst] = await timed(() =>
+    api.fileFilter(path, now.stamp, spec, nextSearchTicket()),
+  );
+  const [rows, rowsTook] = await timed(() =>
+    api.fileFilterRows(path, now.stamp, spec, filter.total - 1, 1, 'levels'),
+  );
+  const grownBy = await addLine();
+  const [filterNext, filterAgain] = await timed(() =>
+    api.fileFilter(path, now.stamp, spec, nextSearchTicket()),
+  );
+  record(
+    'the filter of the log finds its lines, and only added lines are read for more',
+    filter.done &&
+      rows[0]?.text === last &&
+      filterNext.total === filter.total + 1 &&
+      filterNext.lines === grownBy.lines,
+    `${filter.total} of ${filter.lines} lines in ${filterFirst} ms, its last row in ${rowsTook} ms, and with one more line in ${filterAgain} ms`,
+  );
+
+  // The same filter typed into the box of the log bar.
+  const box = document.querySelector<HTMLInputElement>('.log-filter-input');
+  if (box) {
+    box.value = spec.query;
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+  const filteredRows = await until(() =>
+    bar('.log-filter-count').startsWith(
+      filterNext.total.toLocaleString('en-US'),
+    ) && document.querySelector('.log-filter .flt-num')
+      ? true
+      : null,
+  );
+  record(
+    'the filtered view shows the matching lines of the log',
+    !!filteredRows,
+    `"${bar('.log-filter-count')}", first row is line ${bar('.log-filter .flt-num')}`,
+  );
+  if (box) {
+    box.value = '';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+
+  // The table of the log: its entries as rows, sorted by a column, and
+  // the values of that column counted.
+  const [table, tableTook] = await timed(() =>
+    api.tableOpen(path, now.stamp, 'levels'),
+  );
+  const level = Math.max(
+    0,
+    table.columns.findIndex((column) => column.name === 'level'),
+  );
+  const view = {
+    sort: { column: level, descending: true },
+    filters: [],
+    search: '',
+  };
+  const [page, sortTook] = await timed(() =>
+    api.tableRows(path, view, 0, 50, nextSearchTicket()),
+  );
+  const [stats, statsTook] = await timed(() =>
+    api.tableStats(path, view, level, nextSearchTicket()),
+  );
+  record(
+    'the table of the log has its entries as rows, sorts them and counts their values',
+    table.rows > 0 &&
+      page.done &&
+      page.total === table.rows &&
+      page.rows.length === Math.min(50, table.rows) &&
+      stats.done &&
+      stats.count + stats.missing === table.rows,
+    `${table.rows} rows of ${table.lines} lines in ${tableTook} ms, sorted by "${table.columns[level]?.name}" in ${sortTook} ms, its values counted in ${statsTook} ms`,
+  );
+
+  // The files the app writes for the log view. Each command below prints
+  // one line, so the files are a few bytes long.
+  //   - The output of a command is written to a file that the core reads
+  //     like any other log.
+  //   - Two such files are merged in the order of their times.
+  //   - A gzip file is unpacked. The gzip file is made by a command in
+  //     the folder of the app itself, so nothing is written among the
+  //     files of the workspace.
+  const ran = async (command: string, dir = '') => {
+    const made = await api.logCommandStart(command, dir);
+    for (let tries = 0; tries < 100; tries++) {
+      const status = await api.logCommandStatus(made);
+      if (status && !status.running) return { path: made, code: status.code };
+      await sleep(100);
+    }
+    return { path: made, code: null };
+  };
+  const firstLine = async (relPath: string) => {
+    const info = await api.fileOpen(relPath);
+    const chunk = await api.fileChunk(relPath, 0, info.stamp);
+    return { lines: info.lines, text: chunk.text.split('\n')[0] };
+  };
+  const later = await ran('echo 2026-12-05 10:00:02 INFO later');
+  const earlier = await ran('echo 2026-12-05 10:00:01 INFO earlier');
+  const printed = await firstLine(later.path);
+  record(
+    'the output of a command is written to a file that the log view reads',
+    later.code === 0 &&
+      printed.lines === 1 &&
+      printed.text === '2026-12-05 10:00:02 INFO later',
+    `${later.path}: "${printed.text}", exit code ${later.code}`,
+  );
+  const spools = [later.path, earlier.path];
+  const fullPaths = await Promise.all(
+    spools.map(async (one) => (await api.syntaxOf(one, false)).path),
+  );
+  await api.syntaxAssociationsSet([
+    ...(await api.syntaxAssociations()),
+    ...fullPaths.map((pattern) => ({
+      pattern,
+      syntax: 'levels',
+      force: false,
+    })),
+  ]);
+  const merged = await firstLine(await api.logMerge(spools));
+  record(
+    'two logs are merged in the order of their times',
+    merged.lines === 2 && merged.text.endsWith('10:00:01 INFO earlier'),
+    `${merged.lines} lines, the first is "${merged.text}"`,
+  );
+  const packed = await ran(
+    'echo packed | gzip -c > selfcheck.log.gz',
+    spools[0].slice(0, spools[0].lastIndexOf('/') + 1),
+  );
+  if (packed.code === 0) {
+    const folder = spools[0].slice(0, spools[0].lastIndexOf('/') + 1);
+    const unpacked = await firstLine(
+      await api.logUnpack(`${folder}selfcheck.log.gz`),
+    );
+    record(
+      'a gzip file is unpacked into a file that the log view reads',
+      unpacked.lines === 1 && unpacked.text === 'packed',
+      `${unpacked.lines} line, "${unpacked.text}"`,
+    );
+  }
+
+  await api.syntaxAssociationsSet(listed);
+  app.toggleLog(path);
+}
+
 async function renderedTour(
   record: (name: string, ok: boolean, detail?: string) => void,
   skip: (name: string, detail: string) => void,
@@ -941,7 +1418,155 @@ type SelfCheckConfig = {
   compose: string[];
   composeFilm: boolean;
   length: number | null;
+  large: string | null;
+  copy: boolean;
+  grow: boolean;
+  storm: boolean;
 };
+
+// Measures how long the app takes to answer, from the moment it is
+// started until `stop` is called.
+//   - `answer` is the longest time a command that does no work took to
+//     come back. The core runs that command on the thread that also draws
+//     the window and reads the mouse and the keys, so a long time means
+//     the window did not react for that long.
+//   - `pause` is the longest time the page itself did not run while it
+//     was shown, read from a timer that is due every PROBE_EVERY
+//     milliseconds.
+// `read` gives both so far, with the share of the time the page was shown,
+// and starts measuring anew.
+const PROBE_EVERY = 25;
+function answerProbe() {
+  let answer = 0;
+  let pause = 0;
+  let running = true;
+  // True when the page was not shown at the last tick of the timer.
+  let hidden = document.visibilityState !== 'visible';
+  // How many times the timer has fired, and how many of those times the
+  // page was shown.
+  let ticks = 0;
+  let shownTicks = 0;
+  let ticked = performance.now();
+  const timer = setInterval(() => {
+    const now = performance.now();
+    // The web engine runs the timers of a page it does not show much less
+    // often, so a pause is counted only while the page is shown.
+    if (document.visibilityState === 'visible' && !hidden)
+      pause = Math.max(pause, now - ticked - PROBE_EVERY);
+    hidden = document.visibilityState !== 'visible';
+    ticks++;
+    if (!hidden) shownTicks++;
+    ticked = now;
+  }, PROBE_EVERY);
+  const asking = (async () => {
+    while (running) {
+      const asked = performance.now();
+      await api.appInfo();
+      answer = Math.max(answer, performance.now() - asked);
+      await sleep(PROBE_EVERY);
+    }
+  })();
+  const read = () => {
+    const found = {
+      answer: Math.round(answer),
+      pause: Math.round(pause),
+      // The share of the time the page was shown, in percent.
+      shown: ticks ? Math.round((100 * shownTicks) / ticks) : 0,
+    };
+    answer = 0;
+    pause = 0;
+    ticks = 0;
+    shownTicks = 0;
+    return found;
+  };
+  return {
+    read,
+    stop: async () => {
+      running = false;
+      clearInterval(timer);
+      await asking;
+      return read();
+    },
+  };
+}
+
+// The longest the app may take to answer during `stormTour`, in
+// milliseconds.
+const STORM_ANSWER_LIMIT = 1000;
+
+// The tour for a workspace in which every file has a film (`config.storm`).
+// `probe` has been measuring since before the folder was opened.
+//
+// The tour selects one file, has a command add a line to every file under
+// `src/`, and waits until the film of the selected file is shown as stale.
+// It records how long the app took to answer while the folder opened and
+// while the files changed, and that only the film of the selected file was
+// checked.
+async function stormTour(
+  probe: ReturnType<typeof answerProbe>,
+  record: (name: string, ok: boolean, detail?: string) => void,
+) {
+  await until(() => app.artifacts.length > 0, 120000);
+  await sleep(1000);
+  const opened = probe.read();
+  record(
+    'the app keeps answering while a folder with many films opens',
+    opened.answer < STORM_ANSWER_LIMIT && opened.pause < STORM_ANSWER_LIMIT,
+    `${app.artifacts.length} films, longest answer ${opened.answer} ms, ` +
+      `longest pause of the page ${opened.pause} ms, ` +
+      `the page was shown ${opened.shown}% of the time`,
+  );
+
+  const film = app.artifacts.find((one) => one.subject[0]?.startsWith('src/'));
+  if (!film) return record('the folder has a film of a file under src/', false);
+  const file = film.subject[0];
+  const filmNow = () => app.artifacts.find((one) => one.id === film.id);
+  await app.selectFile(file);
+  await sleep(1500);
+  record(
+    'the film of the selected file is not stale before the files change',
+    filmNow()?.stale === false,
+    file,
+  );
+  probe.read();
+
+  const began = performance.now();
+  const output = await api.logCommandStart(
+    `for f in src/*/*; do echo '// changed' >> "$f"; done`,
+    '',
+  );
+  // The command has ended when the core says it is not running.
+  let ended = false;
+  while (!ended && performance.now() - began < 120000) {
+    await sleep(200);
+    ended = !(await api.logCommandStatus(output))?.running;
+  }
+  const changed = Math.round(performance.now() - began);
+  const stale = await until(() => filmNow()?.stale, 20000);
+  const marked = Math.round(performance.now() - began);
+  record(
+    'the film of the selected file is shown as stale after every file changed',
+    ended && !!stale,
+    `the files had changed after ${changed} ms, the film was stale after ${marked} ms`,
+  );
+  // The reports of the changes keep arriving for a moment after the last
+  // file was written, and git is asked for the changed files after that.
+  await sleep(15000);
+  const during = await probe.stop();
+  record(
+    'the app keeps answering while every file changes',
+    during.answer < STORM_ANSWER_LIMIT && during.pause < STORM_ANSWER_LIMIT,
+    `longest answer ${during.answer} ms, longest pause of the page ` +
+      `${during.pause} ms, the page was shown ${during.shown}% of the time, ` +
+      `git reports ${app.gitEntries.length} changed files`,
+  );
+  const checked = app.artifacts.filter((one) => one.stale).length;
+  record(
+    'only the films on screen were checked for being stale',
+    checked >= 1 && checked <= 3,
+    `${checked} of ${app.artifacts.length} films are shown as stale`,
+  );
+}
 
 // Starts the tour if the app was started for a self-check. Returns true if
 // it was, without waiting for the tour to end.
@@ -992,7 +1617,14 @@ async function runSelfCheck(config: SelfCheckConfig): Promise<void> {
     );
     await shot('01-welcome');
 
-    if (config.workspace) {
+    if (config.workspace && config.storm) {
+      // The pauses of the page are measured only while the page is shown,
+      // so the folder is opened once the window is on screen.
+      await until(() => document.visibilityState === 'visible', 10000);
+      const probe = answerProbe();
+      await app.openWorkspace(config.workspace);
+      await stormTour(probe, record);
+    } else if (config.workspace) {
       await app.openWorkspace(config.workspace);
       await tick();
       const rows = await until(() => (app.rows.length > 0 ? app.rows : null));
@@ -1082,6 +1714,9 @@ async function runSelfCheck(config: SelfCheckConfig): Promise<void> {
         record('a source file was found to select', false);
       }
     }
+
+    if (config.workspace && config.large)
+      await largeFileTour(config.large, config.copy, config.grow, record, shot);
 
     if (config.workspace && config.visualise)
       await visualiseTour(

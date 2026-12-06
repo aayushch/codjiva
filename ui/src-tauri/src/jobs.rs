@@ -112,7 +112,7 @@ impl JobState {
     /// The environment agents run in. Reading it starts the user's login shell,
     /// which can take a few seconds, so it is done once and only when an agent
     /// is first needed.
-    fn env(&self) -> Arc<ShellEnv> {
+    pub(crate) fn env(&self) -> Arc<ShellEnv> {
         Arc::clone(self.env.get_or_init(|| Arc::new(ShellEnv::capture())))
     }
 

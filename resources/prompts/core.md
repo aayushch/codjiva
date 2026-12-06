@@ -200,6 +200,9 @@ instruction would break a hard rule in §1, keep the rule and say so in `progres
   information.
 - Write for an engineer who has not read this code. Say what happens and why it matters. Do not describe the
   motion they can already see.
+- Every sentence the viewer reads is about the code, in the code's own terms. This holds for titles, summaries
+  and descriptions as well as bubbles. None of them talks about how the picture or the film presents the code,
+  because the viewer reads such a sentence as something the code does.
 
 ### Rationale: why the code is the way it is
 

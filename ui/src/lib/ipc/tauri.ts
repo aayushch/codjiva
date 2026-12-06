@@ -9,11 +9,14 @@ import type {
   Api,
   AppInfo,
   AskEvent,
+  CommandEnded,
   Changes,
+  FileChanged,
   JobEvent,
   NavRefsEvent,
   TextSearchEvent,
   ValidateRequest,
+  FileWatches,
 } from './types';
 import type { Update } from '@tauri-apps/plugin-updater';
 
@@ -43,9 +46,93 @@ export const tauriApi: Api = {
   workspaceSessionGet: () => invoke('workspace_session_get'),
   workspaceSessionSet: (session) =>
     invoke('workspace_session_set', { session }),
-  treeChildren: (relPath) => invoke('tree_children', { relPath }),
+  treeChildren: (relPath, showIgnored) =>
+    invoke('tree_children', { relPath, showIgnored }),
   fileInfo: (relPath) => invoke('file_info', { relPath }),
   fileRead: (relPath) => invoke('file_read', { relPath }),
+  fileOpen: (relPath) => invoke('file_open', { relPath }),
+  fileChunk: (relPath, chunk, stamp, from) =>
+    invoke('file_chunk', { relPath, chunk, stamp, from }),
+  fileFind: (relPath, query, matchCase, ticket, stamp) =>
+    invoke('file_find', { relPath, query, matchCase, ticket, stamp }),
+  fileFindChunk: (relPath, query, matchCase, chunk, stamp) =>
+    invoke('file_find_chunk', { relPath, query, matchCase, chunk, stamp }),
+  fileAnchor: (relPath, marks) => invoke('file_anchor', { relPath, marks }),
+  logFilesSet: (relPaths) => invoke('log_files_set', { relPaths }),
+  fileWatch: (relPath, on) => invoke('file_watch', { relPath, on }),
+  fileFollow: (relPath, stamp) => invoke('file_follow', { relPath, stamp }),
+  syntaxList: () => invoke('syntax_list'),
+  syntaxText: (id) => invoke('syntax_text', { id }),
+  syntaxCheck: (text) => invoke('syntax_check', { text }),
+  syntaxSave: (id, text) => invoke('syntax_save', { id, text }),
+  syntaxDelete: (id) => invoke('syntax_delete', { id }),
+  syntaxAssociations: () => invoke('syntax_associations'),
+  syntaxAssociationsSet: (list) => invoke('syntax_associations_set', { list }),
+  syntaxOf: (relPath, coloured) => invoke('syntax_of', { relPath, coloured }),
+  logUnpack: (relPath) => invoke('log_unpack', { relPath }),
+  logCommandStart: (command, dir) =>
+    invoke('log_command_start', { command, dir }),
+  logCommandStatus: (relPath) => invoke('log_command_status', { relPath }),
+  logCommandStop: (relPath) => invoke('log_command_stop', { relPath }),
+  async onLogCommandEnded(handler) {
+    return listen<CommandEnded>('log-command-ended', (event) =>
+      handler(event.payload),
+    );
+  },
+  logMerge: (relPaths) => invoke('log_merge', { relPaths }),
+  syntaxSample: (relPath) => invoke('syntax_sample', { relPath }),
+  async syntaxGenerate(relPath, askId, onEvent) {
+    const channel = new Channel<AskEvent>();
+    channel.onmessage = onEvent;
+    return invoke('syntax_generate', { relPath, askId, onEvent: channel });
+  },
+  async syntaxRefine(relPath, text, request, askId, onEvent) {
+    const channel = new Channel<AskEvent>();
+    channel.onmessage = onEvent;
+    return invoke('syntax_refine', {
+      relPath,
+      change: { text, request },
+      askId,
+      onEvent: channel,
+    });
+  },
+  filePaint: (relPath, chunk, stamp, syntax, from, carried) =>
+    invoke('file_paint', { relPath, chunk, stamp, syntax, from, carried }),
+  fileFilter: (relPath, stamp, spec, ticket, syntax) =>
+    invoke('file_filter', { relPath, stamp, spec, ticket, syntax }),
+  fileFilterRows: (relPath, stamp, spec, first, count, syntax) =>
+    invoke('file_filter_rows', {
+      relPath,
+      stamp,
+      spec,
+      first,
+      count,
+      syntax,
+    }),
+  fileFilterRow: (relPath, spec, line) =>
+    invoke('file_filter_row', { relPath, spec, line }),
+  fileMarks: (relPath, stamp, syntax, ticket) =>
+    invoke('file_marks', { relPath, stamp, syntax, ticket }),
+  logFields: (relPath, stamp, syntax, ticket) =>
+    invoke('log_fields', { relPath, stamp, syntax, ticket }),
+  logSpan: (relPath, stamp, syntax) =>
+    invoke('log_span', { relPath, stamp, syntax }),
+  watchesList: () => invoke('watches_list'),
+  watchesSet: (relPath, specs) => invoke('watches_set', { relPath, specs }),
+  watchSeen: (relPath, id) => invoke('watch_seen', { relPath, id }),
+  async onWatchesChanged(handler) {
+    return listen<FileWatches[]>('log-watches-changed', (event) =>
+      handler(event.payload),
+    );
+  },
+  tableOpen: (relPath, stamp, syntax) =>
+    invoke('table_open', { relPath, stamp, syntax }),
+  tableRows: (relPath, view, first, count, ticket) =>
+    invoke('table_rows', { relPath, view, first, count, ticket }),
+  tableStats: (relPath, view, column, ticket) =>
+    invoke('table_stats', { relPath, view, column, ticket }),
+  tableRecord: (relPath, row) => invoke('table_record', { relPath, row }),
+  fileCopy: (relPath) => invoke('file_copy', { relPath }),
   fileImage: (relPath) => invoke('file_image', { relPath }),
   filesSearch: (query, limit) => invoke('files_search', { query, limit }),
   filesNamed: (names) => invoke('files_named', { names }),
@@ -80,6 +167,7 @@ export const tauriApi: Api = {
   jobCancel: (jobId) => invoke('job_cancel', { jobId }),
   jobValidated: (token, report) => invoke('job_validated', { token, report }),
   artifactList: () => invoke('artifact_list'),
+  artifactCheck: (id) => invoke('artifact_check', { id }),
   artifactDetail: (id, version) => invoke('artifact_detail', { id, version }),
   artifactSetCurrent: (id, version) =>
     invoke('artifact_set_current', { id, version }),
@@ -107,6 +195,7 @@ export const tauriApi: Api = {
   gitUncommittedChanges: () => invoke('git_uncommitted_changes'),
   gitLog: (skip, limit) => invoke('git_log', { skip, limit }),
   gitBranch: () => invoke('git_branch'),
+  gitHead: () => invoke('git_head'),
   navLookup: (relPath, line, column, declaration) =>
     invoke('nav_lookup', { relPath, line, column, declaration }),
   async navReferences(relPath, line, column, onEvent) {
@@ -147,6 +236,14 @@ export const tauriApi: Api = {
   },
   async onFsChanged(handler) {
     return listen<Changes>('fs-changed', (event) => handler(event.payload));
+  },
+  async onFileChanged(handler) {
+    return listen<FileChanged>('file-changed', (event) =>
+      handler(event.payload),
+    );
+  },
+  async onSyntaxChanged(handler) {
+    return listen('syntax-changed', () => handler());
   },
   async onMenuOpenFolder(handler) {
     return listen('menu-open-folder', () => handler());

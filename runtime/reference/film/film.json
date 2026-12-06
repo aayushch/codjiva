@@ -12,7 +12,7 @@
       "id": "overview",
       "title": "How an order moves through the orders Handler",
       "name": "The assembly line",
-      "desc": "The whole plant, and one order from Submit to the batch",
+      "desc": "One order from Submit to the batch",
       "animLength": 8.4,
       "camera": [{ "cx": 960, "cy": 560, "z": 1 }],
       "bubbles": [
@@ -63,9 +63,9 @@
     },
     {
       "id": "flush",
-      "title": "3 · Rewind, then the flush",
+      "title": "3 · Under the hard limit: the flush",
       "name": "Otherwise: flush",
-      "desc": "Back before the hard limit: the tick writes the batch, and Close repeats it",
+      "desc": "Pending bytes stay under the hard limit: the tick writes the batch, and Close repeats it",
       "animLength": 6.8,
       "camera": [{ "t": 1.7, "dur": 1, "cx": 1480, "cy": 600, "z": 1.3 }],
       "bubbles": [

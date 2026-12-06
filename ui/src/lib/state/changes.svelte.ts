@@ -42,6 +42,13 @@ class ChangesState {
   // How far the list of commits was scrolled, in pixels, when the user
   // left it. The list is scrolled there again when it is shown again.
   commitsTop = 0;
+  // The change whose files the user was looking at when they went back to
+  // the list of commits: the full hash of the commit, or an empty text for
+  // the changes that are not committed. It is null when the user did not
+  // come back from a change. The list of commits takes it when it appears,
+  // sets it to null, and marks the row of that change for a moment
+  // (CommitList.svelte).
+  leftChange: string | null = null;
   // How many times the list of commits on screen was replaced by another
   // one, because the newest commit of the branch is another one now. The
   // list is scrolled to its top whenever this number changes.
@@ -172,6 +179,7 @@ class ChangesState {
   // Shows the list of commits again, in place of the files of a change.
   hide() {
     this.asked++;
+    if (this.listed) this.leftChange = this.listed.commit ?? '';
     this.listed = null;
     this.set = null;
     this.loaded = false;
@@ -187,6 +195,7 @@ class ChangesState {
   // Forgets everything. Called when another folder is opened.
   reset() {
     this.hide();
+    this.leftChange = null;
     this.closed = {};
     this.tabs = {};
     this.tab = 'files';

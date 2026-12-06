@@ -41,13 +41,18 @@
     | 'one-column'
     | 'two-columns'
     | 'pilcrow'
+    | 'log'
     | 'ignore-space'
     | 'branch'
     | 'files'
     | 'search-text'
     | 'commit'
     | 'trail'
-    | 'pin';
+    | 'pin'
+    | 'doc'
+    | 'config'
+    | 'image'
+    | 'build';
 
   let { name, size = 14 }: { name: Name; size?: number } = $props();
 
@@ -118,6 +123,9 @@
     'two-columns': 'M2.5 2.5h11v11h-11z M8 2.5v11',
     // The paragraph sign ¶: show the marks for spaces, tabs and line endings.
     pilcrow: 'M7.5 13.5v-11 M11 13.5v-11 M13 2.5H6.5a3 3 0 0 0 0 6h1',
+    // Lines of text with an arrow down to their end: treat the file as a
+    // log, which is read at its end as it grows.
+    log: 'M2.5 3.5h11 M2.5 7h11 M2.5 10.5h6 M12 9.5v4 M10.25 11.75 12 13.5l1.75-1.75',
     // The sign for a space (an open box) with a line through it: ignore
     // changes to spaces.
     'ignore-space': 'M2.5 8v3.5h11V8 M4.5 2.5l7 7',
@@ -141,6 +149,18 @@
     // branch of a git repository.
     branch:
       'M6 4a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0z M6 12a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0z M13 5.5a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0z M4.5 5.5v5 M11.5 7c0 2.5-7 1-7 3.5',
+    // The four icons below are for kinds of files in the file tree (see
+    // FileIcon.svelte).
+    // A sheet of paper with two lines of writing: a file of text for people.
+    doc: 'M3.5 1.5h6l3 3v10h-9z M9.5 1.5v3h3 M5.5 8.5h5 M5.5 11h5',
+    // Two sliders, each a line with a round knob: a file of settings.
+    config:
+      'M2 4.5h7 M12 4.5h2 M2 11.5h2 M7 11.5h7 M12 4.5a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0z M7 11.5a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0z',
+    // A frame with two hills and a sun: a picture.
+    image:
+      'M2 3h12v10H2z M2 11.5l3.5-3.5 2.5 2.5 2-2 4 4 M11.5 6a1 1 0 1 1-2 0 1 1 0 0 1 2 0z',
+    // A box seen from a corner: a file that says how the project is built.
+    build: 'M8 1.5 14 4.5v7L8 14.5 2 11.5v-7z M2 4.5 8 7.5l6-3 M8 7.5v7',
   };
 </script>
 

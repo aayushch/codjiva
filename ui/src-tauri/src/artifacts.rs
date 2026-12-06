@@ -8,11 +8,24 @@ use std::path::PathBuf;
 use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
 
+/// Every artifact of the open workspace, each with what its last check
+/// found about whether it is stale. The list is made on a thread of its
+/// own, because the first call reads the files of every artifact.
 #[tauri::command]
-pub fn artifact_list(
-    state: State<'_, AppState>,
-) -> Result<Vec<ArtifactSummary>> {
-    Ok(artifacts::list(&*state.workspace()?))
+pub async fn artifact_list(app: AppHandle) -> Result<Vec<ArtifactSummary>> {
+    crate::off_thread(app, |workspace| Ok(artifacts::list(&workspace))).await
+}
+
+/// Works out whether the artifact `id` is stale now, and returns the
+/// artifact with the answer (see `artifacts::check`). It runs on a thread
+/// of its own, because it may read the artifact's source files.
+#[tauri::command]
+pub async fn artifact_check(
+    id: String,
+    app: AppHandle,
+) -> Result<ArtifactSummary> {
+    crate::off_thread(app, move |workspace| artifacts::check(&workspace, &id))
+        .await
 }
 
 #[tauri::command]

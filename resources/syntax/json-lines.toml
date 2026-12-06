@@ -1,0 +1,31 @@
+# Colours for a log in which every line is one JSON object with a level,
+# such as {"time":"2026-12-05T13:27:05Z","level":"error","msg":"..."}.
+name = "JSON lines"
+
+[[rule]]
+name = "error"
+match = '(?i)"(?:level|severity|lvl)"\s*:\s*"(?:error|err|fatal|critical|panic)"'
+paint = "line"
+style = "error"
+
+[[rule]]
+name = "warning"
+match = '(?i)"(?:level|severity|lvl)"\s*:\s*"warn(?:ing)?"'
+paint = "line"
+style = "warn"
+
+[[rule]]
+name = "debug"
+match = '(?i)"(?:level|severity|lvl)"\s*:\s*"(?:debug|trace)"'
+paint = "line"
+style = "debug"
+
+[[rule]]
+name = "key"
+match = '"(?P<key>[^"\\]+)"\s*:'
+paint = "key"
+style = "cyan"
+
+# The table of the log view: the keys of the first lines are its columns.
+[record]
+kind = "json"

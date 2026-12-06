@@ -7,10 +7,24 @@ import lanesView from '../../../../runtime/reference/views/lanes/view.json';
 import mapView from '../../../../runtime/reference/views/map/view.json';
 import schemaView from '../../../../runtime/reference/views/schema/view.json';
 import structureView from '../../../../runtime/reference/views/structure/view.json';
+import { reanchored } from '../bookmarks';
+import { FIND_LIMIT, findMatches } from '../find';
+import { linesOf } from '../highlight-core';
 import { globList } from '../search';
+import { jsPattern, logsMock, parseSyntax } from './mock-logs';
+import { tableMock } from './mock-table';
 import type {
   AgentInfo,
   Api,
+  AskEvent,
+  SyntaxDraft,
+  CommandEnded,
+  CommandStatus,
+  ChunkMatches,
+  FileChunk,
+  FindSummary,
+  LinesInfo,
+  NavSpan,
   ApiProvider,
   AppError,
   ArtifactDetail,
@@ -21,6 +35,8 @@ import type {
   Port,
   ArtifactSummary,
   Changes,
+  FileChanged,
+  FollowedLines,
   FileContent,
   GitChange,
   GitChangedFile,
@@ -89,6 +105,158 @@ func (h *Handler) Flush(ctx context.Context) error {
 }
 `;
 
+// The files of the mock workspace that its ignore file leaves out. The tree
+// lists them only when it asks for ignored entries. They are in no other
+// list. `debug.log` is a long log file, which the end-to-end test opens to
+// see that the source view shows a file of many lines.
+const IGNORED_FILES: Record<string, string> = {
+  'bin/shop': '',
+  'debug.log': '',
+};
+// How many lines the mock's `debug.log` has. At 20 pixels a line that is
+// more than the tallest page a browser scrolls, so the test also covers a
+// file whose scroll bar stands for more pixels than it has.
+const LOG_LINES = 2_000_000;
+// The text of line `number` of `debug.log`, counted from 1. Every 1000th
+// line reports an error.
+const logLine = (number: number) =>
+  number % 1000 === 0
+    ? `2026-01-05 10:00:00 ERROR orders batch ${number / 1000} was refused`
+    : `2026-01-05 10:00:00 INFO  orders line ${number} accepted`;
+// The lines `from` to `to` of `debug.log`, counted from 0 and without `to`,
+// as one text. The whole file is never made as one text.
+function logText(from: number, to: number) {
+  let text = '';
+  for (let at = from; at < Math.min(to, LOG_LINES); at++)
+    text += logLine(at + 1) + '\n';
+  return text;
+}
+// The text of a file of the mock workspace that can be opened, or null. A
+// file of IGNORED_FILES other than `debug.log` cannot be opened.
+const mockText = (relPath: string): string | null =>
+  relPath === 'debug.log' ? logText(0, 200) : (FILES[relPath] ?? null);
+// A file of the mock workspace of more characters than this is a large
+// file: `fileRead` gives only its start. It is the 2 MiB of the core.
+const MOCK_LARGE_FROM = 2 * 1024 * 1024;
+// How many lines a chunk of a mock file has. The core makes chunks of at
+// most 2 MiB. The lines of `debug.log` are about 50 characters long, so
+// its chunks are about that size.
+const MOCK_CHUNK_LINES = 40_000;
+// A file of the mock workspace as LargeSourceView.svelte reads it.
+//   - `lines` is how many lines it has, and `bytes` its size.
+//   - `stamp` stays the same while the file is only added to at its end,
+//     and is another text once the file changed in any other way (see
+//     `stampOf`). The end-to-end test changes files by writing to FILES.
+//   - `text(chunk)` is the text of a chunk.
+//   - `bounds(chunk)` is the place in the file at which a chunk starts and
+//     the place after its end. The mock counts characters where the core
+//     counts bytes. `debug.log` has no places: both are 0.
+//   - `matches(chunk, query, matchCase)` are the places `query` stands at
+//     in a chunk, at most FIND_LIMIT.
+type Chunked = {
+  lines: number;
+  bytes: number;
+  stamp: string;
+  text: (chunk: number) => string;
+  bounds: (chunk: number) => [number, number];
+  matches: (chunk: number, query: string, matchCase: boolean) => NavSpan[];
+};
+// The lines of the mock file that was read in chunks last, so that its
+// text is split into lines once. `starts[k]` is the place in the text at
+// which line `k` starts, counted from 0, and the last entry is the length
+// of the text.
+let splitFile: { text: string; lines: string[]; starts: number[] } | null =
+  null;
+// For each file that was read in chunks: the text it had then, and the
+// number its stamp is made of.
+const mockStamps = new Map<string, { text: string; number: number }>();
+let lastMockStamp = 0;
+// The stamp of the file at `relPath`, whose text is `text`. A file whose
+// text starts with the text it had the last time was only added to, and
+// keeps its stamp. Any other file gets a new one.
+function stampOf(relPath: string, text: string): string {
+  const known = mockStamps.get(relPath);
+  const number =
+    known && text.startsWith(known.text) ? known.number : ++lastMockStamp;
+  mockStamps.set(relPath, { text, number });
+  return `mock-${number}`;
+}
+// The file at `relPath` for LargeSourceView.svelte, or null when the mock
+// workspace has no such file. `debug.log` is never made as one text.
+function chunkedOf(relPath: string): Chunked | null {
+  const log = relPath === 'debug.log';
+  const text = log ? '' : FILES[relPath];
+  if (text == null) return null;
+  if (!log && splitFile?.text !== text) {
+    const split = linesOf(text);
+    const starts = [0];
+    for (const line of split)
+      starts.push(
+        Math.min(text.length, starts[starts.length - 1] + line.length + 1),
+      );
+    splitFile = { text, lines: split, starts };
+  }
+  const lines = log ? LOG_LINES : splitFile!.lines.length;
+  // The lines of a chunk, without their line feeds.
+  const linesOfChunk = (chunk: number) => {
+    const from = chunk * MOCK_CHUNK_LINES;
+    const to = Math.min(lines, from + MOCK_CHUNK_LINES);
+    if (!log) return splitFile!.lines.slice(from, to);
+    const made = [];
+    for (let at = from; at < to; at++) made.push(logLine(at + 1));
+    return made;
+  };
+  return {
+    lines,
+    bytes: log ? LOG_LINES * 50 : text.length,
+    stamp: log ? 'log' : stampOf(relPath, text),
+    text(chunk) {
+      const part = linesOfChunk(chunk);
+      const last = (chunk + 1) * MOCK_CHUNK_LINES >= lines;
+      const feed = part.length && (log || !last || text.endsWith('\n'));
+      return part.join('\n') + (feed ? '\n' : '');
+    },
+    bounds(chunk) {
+      if (log) return [0, 0];
+      const from = Math.min(lines, chunk * MOCK_CHUNK_LINES);
+      const to = Math.min(lines, from + MOCK_CHUNK_LINES);
+      return [splitFile!.starts[from], splitFile!.starts[to]];
+    },
+    matches(chunk, query, matchCase) {
+      const from = chunk * MOCK_CHUNK_LINES;
+      return findMatches(linesOfChunk(chunk), query, matchCase).map(
+        (match) => ({ ...match, line: match.line + from }),
+      );
+    },
+  };
+}
+// Chunk `chunk` of the mock file at `relPath`, as `fileChunk` answers it.
+// With `from` inside the chunk, the text starts at that place.
+function chunkPart(relPath: string, chunk: number, from?: number): FileChunk {
+  const file = chunkedOf(relPath);
+  if (!file) throw fail('not_found', 'Could not read that file.');
+  const [start, end] = file.bounds(chunk);
+  const part = from != null && from >= start && from <= end && end > 0;
+  const whole = file.text(chunk);
+  const text = part ? whole.slice(from - start) : whole;
+  const first = part ? from : start;
+  const feed = text.lastIndexOf('\n');
+  return {
+    stamp: file.stamp,
+    chunk,
+    text,
+    cut: [],
+    start: first,
+    end,
+    tail: text.endsWith('\n') ? end : feed < 0 ? first : first + feed + 1,
+  };
+}
+// The results of the searches of `fileFind`, by the file, its stamp, its
+// size and what was searched for.
+const mockFinds = new Map<string, FindSummary>();
+// How many lines a text has, counted as `linesOf` counts them.
+const lineCount = (text: string) =>
+  text.split('\n').length - (text.endsWith('\n') ? 1 : 0);
 const FILES: Record<string, string> = {
   'README.md':
     '# shop\n\nA made-up workspace for trying the Codjiva interface in a browser.\n',
@@ -166,6 +334,7 @@ const DEFAULT_SETTINGS: Settings = {
   },
   checkForUpdates: true,
   vimKeys: false,
+  showIgnoredFiles: false,
 };
 
 // A small stand-in for the desktop app's pattern matching. It knows the three
@@ -563,6 +732,129 @@ let opened = false;
 let openedRoot = '';
 const sessions = new Map<string, WorkspaceSession>();
 const fsListeners = new Set<(changes: Changes) => void>();
+// How many calls of `artifactList` have not answered yet.
+let mockListsUnderWay = 0;
+// The source files of each mock artifact that `__mockEditFile` changed
+// after the artifact's current version was made, by the artifact's id.
+// `artifactCheck` reads them to say whether the artifact is stale.
+const mockEdited = new Map<string, Set<string>>();
+// The handlers of `onFileChanged`, the files the interface said are logs
+// (`logFilesSet`), and the file it follows (`fileWatch`).
+const fileListeners = new Set<(changed: FileChanged) => void>();
+// The handlers of `onSyntaxChanged`, and the log commands of the mock
+// (see mock-logs.ts).
+const syntaxListeners = new Set<() => void>();
+// A mock file for the filter and the table of the log view: its stamp
+// and its lines. `debug.log` is never made as one text, so it has none.
+function logFile(relPath: string) {
+  const text = relPath === 'debug.log' ? undefined : FILES[relPath];
+  if (text == null) return null;
+  return {
+    stamp: stampOf(relPath, text),
+    lines: text === '' ? [] : linesOf(text),
+  };
+}
+const logs = logsMock({
+  chunk: chunkPart,
+  file: logFile,
+  lines: (relPath) => {
+    const text = relPath === 'debug.log' ? undefined : FILES[relPath];
+    return text ? linesOf(text) : [];
+  },
+  fullPath: (relPath) => `/mock/shop/${relPath}`,
+  changed: () => syntaxListeners.forEach((handler) => handler()),
+});
+let mockLogFiles = new Set<string>();
+// The mock commands whose output the log view follows, by the path of
+// their file, and the handlers of `onLogCommandEnded`.
+const mockCommands = new Map<string, CommandStatus>();
+const commandListeners = new Set<(ended: CommandEnded) => void>();
+let mockCommandsStarted = 0;
+// The syntax the mock agent writes for every log (see `syntaxGenerate`).
+const MOCK_SYNTAX = `name = "Agent log"
+start = '^\\d{4}-'
+
+[[rule]]
+name = "error"
+match = '\\bERROR\\b'
+paint = "line"
+style = "error"
+
+[[rule]]
+name = "request"
+match = 'req=(?P<id>[0-9a-f]+)'
+paint = "id"
+style = "purple"
+
+[record]
+kind = "regex"
+pattern = '^(?P<time>\\S+ \\S+) (?P<level>\\w+)\\s+(?P<message>.*)$'
+`;
+// What the mock agent does for `syntaxGenerate` and `syntaxRefine`: it
+// waits a moment, and answers `text` as the syntax it wrote. The numbers
+// of the answer are counted from `lines`, the lines of the log.
+//   - With `window.__mockSyntaxPoor` set, the answer says that one
+//     thing does not fit and that the agent was sent back once.
+//   - With `window.__mockSyntaxSlow` set, the agent takes ten seconds,
+//     so that the end-to-end test can cancel it.
+// `window.__mockSyntaxAsks` counts the calls.
+async function mockAgentWrites(
+  text: string,
+  lines: string[],
+  askId: string,
+  onEvent: (event: AskEvent) => void,
+): Promise<SyntaxDraft> {
+  (window as any).__mockSyntaxAsks =
+    ((window as any).__mockSyntaxAsks ?? 0) + 1;
+  let cancelled = false;
+  cancelledJobs.set(askId, () => {
+    cancelled = true;
+  });
+  onEvent({ type: 'started', agent: 'Mock Agent', continues: false });
+  const steps = (window as any).__mockSyntaxSlow ? 100 : 2;
+  for (let step = 0; step < steps && !cancelled; step++) await sleep(100);
+  cancelledJobs.delete(askId);
+  if (cancelled) throw fail('cancelled', 'Writing the syntax was cancelled.');
+  const poor = !!(window as any).__mockSyntaxPoor;
+  if (poor)
+    onEvent({
+      type: 'notice',
+      text:
+        'The syntax does not fit the log yet, so the agent is asked to ' +
+        'put it right.',
+    });
+  onEvent({ type: 'text', text });
+  const syntax = parseSyntax(text);
+  const entries = lines.filter(
+    (line) => !syntax.start || syntax.start.test(line),
+  );
+  const { source, flags } = jsPattern(String(syntax.record?.pattern ?? ''));
+  const record = new RegExp(source, flags.replace(/[dg]/g, ''));
+  // A rule has the flag `g`, so it is searched from the start of each
+  // line.
+  const matches = (pattern: RegExp, line: string) => {
+    pattern.lastIndex = 0;
+    return pattern.test(line);
+  };
+  return {
+    text,
+    name: syntax.name,
+    paints: syntax.paints,
+    problems: poor
+      ? [`The rule "panic" matches none of ${lines.length} lines.`]
+      : [],
+    tried: lines.length,
+    coloured: lines.filter((line) =>
+      syntax.rules.some((rule) => matches(rule.pattern, line)),
+    ).length,
+    entries: entries.length,
+    divided: syntax.record
+      ? entries.filter((line) => record.test(line)).length
+      : 0,
+    corrected: poor,
+  };
+}
+let mockFollowed: string | null = null;
 // How to stop each running mock job, by job id.
 const cancelledJobs = new Map<string, () => void>();
 // How many mock jobs have been started. The count is part of each job's id, so
@@ -878,6 +1170,7 @@ export const mockApi: Api = {
         selected: null,
         bookmarks: {},
         pins: {},
+        logFiles: [],
         trail: null,
       }
     );
@@ -902,24 +1195,31 @@ export const mockApi: Api = {
   async workspaceLast() {
     return sessionStorage.getItem('mockLastWorkspace');
   },
-  async treeChildren(relPath) {
+  async treeChildren(relPath, showIgnored) {
     if (!opened) throw fail('no_workspace', 'Open a folder first.');
     const prefix = relPath ? relPath + '/' : '';
     const seen = new Map<string, TreeEntry>();
-    for (const path of Object.keys(FILES)) {
-      if (!path.startsWith(prefix)) continue;
-      const rest = path.slice(prefix.length);
-      const name = rest.split('/')[0];
-      const isDir = rest.includes('/');
-      if (seen.has(name)) continue;
-      seen.set(name, {
-        name,
-        relPath: prefix + name,
-        kind: isDir ? 'dir' : 'file',
-        lang: isDir ? null : langOf(name)[0],
-        size: isDir ? null : FILES[path].length,
-      });
-    }
+    const add = (files: Record<string, string>, ignored: boolean) => {
+      for (const path of Object.keys(files)) {
+        // As in the app, the folder of the app itself is not listed.
+        if (path.startsWith('.codjiva/')) continue;
+        if (!path.startsWith(prefix)) continue;
+        const rest = path.slice(prefix.length);
+        const name = rest.split('/')[0];
+        const isDir = rest.includes('/');
+        if (seen.has(name)) continue;
+        seen.set(name, {
+          name,
+          relPath: prefix + name,
+          kind: isDir ? 'dir' : 'file',
+          lang: isDir ? null : langOf(name)[0],
+          size: isDir ? null : files[path].length,
+          ignored,
+        });
+      }
+    };
+    add(FILES, false);
+    if (showIgnored) add(IGNORED_FILES, true);
     return [...seen.values()].sort(
       (a, b) =>
         Number(a.kind === 'file') - Number(b.kind === 'file') ||
@@ -927,7 +1227,7 @@ export const mockApi: Api = {
     );
   },
   async fileInfo(relPath): Promise<FileInfo> {
-    const text = FILES[relPath];
+    const text = mockText(relPath);
     if (text == null) throw fail('not_found', 'Could not read that file.');
     const name = relPath.split('/').pop()!;
     const [lang, highlighter] = langOf(name);
@@ -937,10 +1237,216 @@ export const mockApi: Api = {
       lang,
       highlighter,
       bytes: text.length,
-      lines: text.split('\n').length - (text.endsWith('\n') ? 1 : 0),
+      lines: relPath === 'debug.log' ? LOG_LINES : lineCount(text),
       hash: 'sha256:mock',
       binary: false,
     };
+  },
+  // The calls of LargeSourceView.svelte (see `chunkedOf`).
+  async fileOpen(relPath): Promise<LinesInfo> {
+    const file = chunkedOf(relPath);
+    if (!file) throw fail('not_found', 'Could not read that file.');
+    const chunks = [];
+    for (let first = 0; first < file.lines; first += MOCK_CHUNK_LINES)
+      chunks.push(first);
+    return {
+      relPath,
+      highlighter: langOf(relPath.split('/').pop()!)[1],
+      bytes: file.bytes,
+      lines: file.lines,
+      stamp: file.stamp,
+      chunks: chunks.length ? chunks : [0],
+    };
+  },
+  // The end-to-end test reads how many times each chunk was read in
+  // `window.__mockChunkReads`, under "path:chunk" for a whole chunk and
+  // under "path:chunk:from" for a chunk that was read from a later place.
+  async fileChunk(relPath, chunk, _stamp, from): Promise<FileChunk> {
+    const answer = chunkPart(relPath, chunk, from);
+    const part = from != null && answer.start === from;
+    const reads = ((window as any).__mockChunkReads ??= {});
+    const key = `${relPath}:${chunk}${part ? ':from' : ''}`;
+    reads[key] = (reads[key] ?? 0) + 1;
+    return answer;
+  },
+  ...logs,
+  ...tableMock({ file: logFile, syntax: logs.syntaxNow }),
+  // The mock has no gzip. A mock file whose name ends with `.gz` holds
+  // plain text, and "unpacking" it copies that text.
+  async logUnpack(relPath) {
+    const text = FILES[relPath];
+    if (text == null || !relPath.endsWith('.gz'))
+      throw fail(
+        'not_gzip',
+        'Only a file whose name ends with .gz can be unpacked.',
+      );
+    const name = relPath.split('/').pop()!.slice(0, -3);
+    const made = `.codjiva/logs/0000aaaa-${name}`;
+    FILES[made] = text;
+    return made;
+  },
+  // The mock runs nothing. The file of a mock command holds one line
+  // that names the command, and the end-to-end test adds lines to it
+  // with `window.__mockSetFile`. A mock command runs until it is stopped.
+  async logCommandStart(command, dir) {
+    if (!command.trim()) throw fail('bad_request', 'Type a command first.');
+    const program = command.trim().split(/\s+/)[0];
+    const made = `.codjiva/logs/cmd-${++mockCommandsStarted}-${program}.log`;
+    FILES[made] = `started ${command.trim()} in ${dir || 'the top folder'}\n`;
+    mockCommands.set(made, {
+      command: command.trim(),
+      running: true,
+      code: null,
+    });
+    return made;
+  },
+  async logCommandStatus(relPath) {
+    return mockCommands.get(relPath) ?? null;
+  },
+  async logCommandStop(relPath) {
+    const status = mockCommands.get(relPath);
+    if (!status?.running) return;
+    mockCommands.set(relPath, { ...status, running: false });
+    commandListeners.forEach((handler) => handler({ relPath, code: null }));
+  },
+  async onLogCommandEnded(handler) {
+    commandListeners.add(handler);
+    return () => commandListeners.delete(handler);
+  },
+  // The mock orders the lines of the files by the first 19 characters of
+  // each line, which hold its time in the mock logs. A line that does
+  // not start with a year has the time of the line before it.
+  async logMerge(relPaths) {
+    if (relPaths.length < 2)
+      throw fail('bad_request', 'Choose at least two logs.');
+    const names = relPaths.map((path) => path.split('/').pop()!);
+    const width = Math.max(...names.map((name) => name.length));
+    const lines = relPaths.flatMap((path, at) => {
+      let time = '';
+      return (logFile(path)?.lines ?? []).map((line) => {
+        if (/^\d{4}-/.test(line)) time = line.slice(0, 19);
+        return { time, text: `${names[at].padEnd(width)} | ${line}` };
+      });
+    });
+    lines.sort((a, b) => (a.time < b.time ? -1 : a.time > b.time ? 1 : 0));
+    const made = `.codjiva/logs/merged-${++mockCommandsStarted}.log`;
+    FILES[made] = lines.map((line) => line.text + '\n').join('');
+    return made;
+  },
+  // The mock sends every line of the file as the sample.
+  async syntaxSample(relPath) {
+    const file = logFile(relPath);
+    if (!file) throw fail('not_found', 'Could not read that file.');
+    const text =
+      `The file has ${file.lines.length} lines.\n\n` +
+      `Lines 1 to ${file.lines.length}:\n${file.lines.join('\n')}\n`;
+    return { lines: file.lines.length, bytes: text.length, text };
+  },
+  // The mock agent always writes the syntax `MOCK_SYNTAX`, whatever the
+  // file holds, and the numbers of the answer are counted from the lines
+  // of the file (see `mockAgentWrites`).
+  async syntaxGenerate(relPath, askId, onEvent) {
+    const file = logFile(relPath);
+    if (!file) throw fail('not_found', 'Could not read that file.');
+    return mockAgentWrites(MOCK_SYNTAX, file.lines, askId, onEvent);
+  },
+  // The mock agent changes a syntax in one way, whatever it is asked: it
+  // adds a rule that gives lines with the word WARN the style `warn`,
+  // with what it was asked as a comment above the rule. The rule is named
+  // "refined" with the number of this call, so that no two rules it adds
+  // have one name. The rule is put in front of the `[record]` part, or at
+  // the end of a text without one. Each call is added to the list
+  // `window.__mockSyntaxRefines`, for the end-to-end test.
+  async syntaxRefine(relPath, text, request, askId, onEvent) {
+    const file = relPath == null ? null : logFile(relPath);
+    if (relPath != null && !file)
+      throw fail('not_found', 'Could not read that file.');
+    const calls = ((window as any).__mockSyntaxRefines ??= []);
+    calls.push({ relPath, text, request });
+    const rule =
+      `# ${request.trim()}\n[[rule]]\nname = "refined ${calls.length}"\n` +
+      `match = '\\bWARN\\b'\npaint = "line"\nstyle = "warn"\n`;
+    const at = text.indexOf('[record]');
+    const changed =
+      at < 0
+        ? `${text.trimEnd()}\n\n${rule}`
+        : `${text.slice(0, at)}${rule}\n${text.slice(at)}`;
+    return mockAgentWrites(changed, file?.lines ?? [], askId, onEvent);
+  },
+  // The whole file is looked through for every new search, as the core
+  // does, and the result is kept for the same search of the same file.
+  async fileFind(relPath, query, matchCase): Promise<FindSummary> {
+    const file = chunkedOf(relPath);
+    if (!file) throw fail('not_found', 'Could not read that file.');
+    const key = `${relPath}\n${file.stamp}\n${file.bytes}\n${matchCase}\n${query}`;
+    const kept = mockFinds.get(key);
+    if (kept) return kept;
+    const summary: FindSummary = {
+      stamp: file.stamp,
+      total: 0,
+      capped: false,
+      superseded: false,
+      chunks: [],
+      ticks: [],
+    };
+    let marked = -1;
+    for (let chunk = 0; chunk * MOCK_CHUNK_LINES < file.lines; chunk++) {
+      const found = file.matches(chunk, query, matchCase);
+      if (!found.length) continue;
+      summary.capped ||= found.length === FIND_LIMIT;
+      found.forEach((match, at) => {
+        const part = Math.floor(((match.line - 1) * 2000) / file.lines);
+        if (part === marked) return;
+        marked = part;
+        summary.ticks.push({ line: match.line, index: summary.total + at });
+      });
+      summary.chunks.push([chunk, found.length]);
+      summary.total += found.length;
+    }
+    mockFinds.set(key, summary);
+    return summary;
+  },
+  async fileFindChunk(relPath, query, matchCase, chunk): Promise<ChunkMatches> {
+    const file = chunkedOf(relPath);
+    if (!file) throw fail('not_found', 'Could not read that file.');
+    return {
+      stamp: file.stamp,
+      matches: file.matches(chunk, query, matchCase),
+    };
+  },
+  // The mock has no clipboard of the system to give a file to. It notes
+  // which file was copied in `window.__mockCopied`, which the end-to-end
+  // test reads.
+  async fileCopy(relPath) {
+    const file = chunkedOf(relPath);
+    if (!file) throw fail('not_found', 'Could not read that file.');
+    (window as any).__mockCopied = relPath;
+    return file.bytes;
+  },
+  async logFilesSet(relPaths) {
+    mockLogFiles = new Set(relPaths);
+  },
+  async fileWatch(relPath, on) {
+    if (on) mockFollowed = relPath;
+    else if (mockFollowed === relPath) mockFollowed = null;
+  },
+  // What happened to a mock file since it was read in chunks last. As in
+  // the core, a file that was written over is not read again here: its
+  // stamp stays the one of its old text until `fileOpen` is called.
+  async fileFollow(relPath, stamp): Promise<FollowedLines> {
+    const text = FILES[relPath];
+    const known = mockStamps.get(relPath);
+    if (text == null) return { state: 'gone', info: null };
+    if (!known || `mock-${known.number}` !== stamp)
+      return { state: 'unknown', info: null };
+    if (text === known.text) return { state: 'same', info: null };
+    if (!text.startsWith(known.text)) return { state: 'rewritten', info: null };
+    return { state: 'grew', info: await this.fileOpen(relPath) };
+  },
+  async fileAnchor(relPath, marks) {
+    const text = mockText(relPath);
+    if (text == null) throw fail('not_found', 'Could not read that file.');
+    return reanchored(marks, linesOf(text));
   },
   // An SVG file of the mock workspace is its own text. Every other image is
   // one picture of 2 by 1 pixels.
@@ -955,13 +1461,18 @@ export const mockApi: Api = {
       };
     return { relPath, dataUrl: MOCK_PICTURE, bytes: 70 };
   },
+  // A file of more than MOCK_LARGE_FROM characters, and the long log, is
+  // answered as the core answers a file of more than 2 MiB: with its start
+  // and `truncated` true.
   async fileRead(relPath): Promise<FileContent> {
     const text = FILES[relPath];
-    if (text == null) throw fail('not_found', 'Could not read that file.');
+    const large = relPath === 'debug.log' || text?.length > MOCK_LARGE_FROM;
+    if (text == null && !large)
+      throw fail('not_found', 'Could not read that file.');
     return {
       relPath,
-      text,
-      truncated: false,
+      text: large ? chunkedOf(relPath)!.text(0) : text,
+      truncated: large,
       highlighter: langOf(relPath.split('/').pop()!)[1],
     };
   },
@@ -969,9 +1480,12 @@ export const mockApi: Api = {
   // commit, made eight days ago. The user is its author on the odd lines.
   // The files under `nav/`, which the end-to-end test adds, are not tracked.
   // Git reports no changes, unless the end-to-end test has put a list of
-  // them in `window.__mockGitStatus`.
+  // them in `window.__mockGitStatus`. The test reads how many times git
+  // was asked in `window.__mockGitAsks`.
   async gitStatus() {
-    return (window as any).__mockGitStatus ?? [];
+    const w = window as any;
+    w.__mockGitAsks = (w.__mockGitAsks ?? 0) + 1;
+    return w.__mockGitStatus ?? [];
   },
   // The changes of a file of the mock workspace (see `mockHistoryOf`).
   async gitFileHistory(relPath) {
@@ -1153,6 +1667,12 @@ export const mockApi: Api = {
   // has put another name in `window.__mockGitBranch`.
   async gitBranch() {
     return (window as any).__mockGitBranch ?? 'main';
+  },
+  // The commit that is checked out is the first one of the history the
+  // end-to-end test has put in `window.__mockGitLog`, so another history
+  // stands for a commit that was made.
+  async gitHead() {
+    return (window as any).__mockGitLog?.[0]?.commit ?? 'a'.repeat(40);
   },
   async gitBlame(relPath, line) {
     if (!(relPath in FILES) || relPath.startsWith('nav/')) return null;
@@ -1826,9 +2346,14 @@ export const mockApi: Api = {
         runtimeVersion: (window as any).__mockRuntime,
       });
       const recorded = extras.get(`${id}/${version}`);
+      // A new version is made from the files as they are now, so the
+      // artifact is not stale.
+      mockEdited.delete(id);
       if (existing) {
         existing.versions.push(entry);
         existing.currentVersion = version;
+        existing.stale = false;
+        existing.staleSources = [];
       } else
         artifacts.push({
           id,
@@ -1885,8 +2410,35 @@ export const mockApi: Api = {
     pendingValidations.get(token)?.(report);
     pendingValidations.delete(token);
   },
+  // The end-to-end test reads how many times the artifacts were asked for
+  // in `__mockArtifactLists`, and the largest number of such calls that
+  // were under way at one time in `__mockArtifactListsAtOnce`. It sets
+  // `__mockArtifactListDelay` to the milliseconds an answer takes.
   async artifactList() {
+    const w = window as any;
+    w.__mockArtifactLists = (w.__mockArtifactLists ?? 0) + 1;
+    mockListsUnderWay++;
+    w.__mockArtifactListsAtOnce = Math.max(
+      w.__mockArtifactListsAtOnce ?? 0,
+      mockListsUnderWay,
+    );
+    if (w.__mockArtifactListDelay)
+      await new Promise((done) => setTimeout(done, w.__mockArtifactListDelay));
+    mockListsUnderWay--;
     return artifacts.map((a) => ({ ...a, versions: [...a.versions] }));
+  },
+  // As in the app, an artifact is stale only once it was checked. The
+  // end-to-end test reads how many checks were asked for in
+  // `__mockArtifactChecks`.
+  async artifactCheck(id) {
+    const w = window as any;
+    w.__mockArtifactChecks = (w.__mockArtifactChecks ?? 0) + 1;
+    const artifact = artifacts.find((a) => a.id === id);
+    if (!artifact) throw fail('not_found', 'That artifact does not exist.');
+    const edited = mockEdited.get(id) ?? new Set<string>();
+    artifact.staleSources = artifact.sources.filter((s) => edited.has(s));
+    artifact.stale = artifact.staleSources.length > 0;
+    return { ...artifact, versions: [...artifact.versions] };
   },
   async artifactDetail(id, version) {
     const summary = artifacts.find((a) => a.id === id);
@@ -2149,6 +2701,14 @@ export const mockApi: Api = {
     fsListeners.add(handler);
     return () => fsListeners.delete(handler);
   },
+  async onFileChanged(handler) {
+    fileListeners.add(handler);
+    return () => fileListeners.delete(handler);
+  },
+  async onSyntaxChanged(handler) {
+    syntaxListeners.add(handler);
+    return () => syntaxListeners.delete(handler);
+  },
   // The browser has no menu bar, so the handler is never called.
   async onMenuOpenFolder() {
     return () => {};
@@ -2193,22 +2753,51 @@ export const mockApi: Api = {
   },
 };
 
+// The paths of the files of the mock workspace as they were when a change
+// was last reported, or when the page was loaded, joined by line breaks.
+let mockReported = Object.keys(FILES).sort().join('\n');
+
 // Lets the end-to-end test simulate an edit to a source file of a mock
-// artifact: the artifact becomes stale and the interface is told the file
-// changed.
+// artifact: the next check of the artifact finds it stale, and the
+// interface is told the file changed.
 if (typeof window !== 'undefined') {
   (window as any).__mockEditFile = (relPath: string) => {
     for (const artifact of artifacts) {
-      if (artifact.sources.includes(relPath)) {
-        artifact.stale = true;
-        artifact.staleSources = [relPath];
-      }
+      if (!artifact.sources.includes(relPath)) continue;
+      const edited = mockEdited.get(artifact.id) ?? new Set<string>();
+      mockEdited.set(artifact.id, edited.add(relPath));
     }
     const dir = relPath.includes('/')
       ? relPath.slice(0, relPath.lastIndexOf('/'))
       : '';
+    // As in the app, a change of a file the user treats as a log is not
+    // reported with the changes of the folders. It is reported to the
+    // view that follows the file, if one does. The end-to-end test reads
+    // how many changes of folders were reported in `__mockFsReports`.
+    // As the core does within a second, the mock looks at the watched
+    // files when a file changed.
+    logs.watchesLook();
+    if (mockLogFiles.has(relPath) && FILES[relPath] != null) {
+      if (mockFollowed === relPath)
+        fileListeners.forEach((listener) => listener({ relPath, gone: false }));
+      return;
+    }
+    (window as any).__mockFsReports =
+      ((window as any).__mockFsReports ?? 0) + 1;
+    // As in the app, the report says whether a file was added or removed
+    // since the last report, or whether only the content of files changed.
+    // The end-to-end test adds and removes files with `__mockSetFile` and
+    // `__mockDeleteFile` and then calls this function for one file.
+    const names = Object.keys(FILES).sort().join('\n');
+    const entriesChanged = names !== mockReported;
+    mockReported = names;
     fsListeners.forEach((listener) =>
-      listener({ dirs: [dir], paths: [relPath] }),
+      listener({
+        dirs: [dir],
+        paths: [relPath],
+        entriesChanged,
+        git: !relPath.endsWith('.ignored'),
+      }),
     );
   };
   // The end-to-end test sets `window.__mockUpdate` to offer a newer version,
@@ -2216,6 +2805,8 @@ if (typeof window !== 'undefined') {
   // Lets the end-to-end test simulate that a file was deleted, and read the
   // settings that were last saved.
   // Lets the end-to-end test give a file other text, for example a long one.
+  // How many files have a watch, for the end-to-end test.
+  (window as any).__mockWatched = async () => (await logs.watchesList()).length;
   (window as any).__mockSetFile = (relPath: string, text: string) => {
     FILES[relPath] = text;
   };

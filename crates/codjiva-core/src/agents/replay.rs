@@ -171,6 +171,7 @@ mod tests {
             effort: None,
             max_budget_usd: None,
             customizations: false,
+            log_tools: false,
             log_path: dir.join("log"),
         }
     }

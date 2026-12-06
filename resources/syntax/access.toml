@@ -1,0 +1,43 @@
+# Colours for the access log of a web server in the "combined" or the
+# "common" notation, as nginx and Apache write it:
+#   10.0.0.1 - - [05/Dec/2026:13:27:05 +0000] "GET /items HTTP/1.1" 200 512
+name = "Web server access log"
+
+[[rule]]
+name = "server error"
+match = '" (?P<status>5\d\d) '
+paint = "line"
+style = "error"
+
+[[rule]]
+name = "client error"
+match = '" (?P<status>4\d\d) '
+paint = "line"
+style = "warn"
+
+[[rule]]
+name = "redirect"
+match = '" (?P<status>3\d\d) '
+paint = "status"
+style = "cyan"
+
+[[rule]]
+name = "time"
+match = '\[{{clf_time}}\]'
+paint = "match"
+style = "dim"
+
+[[rule]]
+name = "request"
+match = '"(?P<method>[A-Z]+) (?P<path>\S+)'
+paint = "path"
+style = "blue"
+
+# The table of the log view. The last two fields are there only in the
+# "combined" notation.
+[record]
+pattern = '^(?P<client>\S+) \S+ (?P<user>\S+) \[(?P<time>[^\]]+)\] "(?P<method>\S+) (?P<path>\S+)[^"]*" (?P<status>\d{3}) (?P<bytes>\S+)(?: "(?P<referrer>[^"]*)" "(?P<agent>[^"]*)")?'
+
+[[record.field]]
+name = "time"
+type = "time"

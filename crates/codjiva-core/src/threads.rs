@@ -385,9 +385,10 @@ fn view(ws: &Workspace, thread: Thread) -> ThreadView {
     ThreadView { thread, scope_now }
 }
 
-/// Every thread of the workspace, the one that was added to last first. A
-/// file in the folder that cannot be read as a thread is left out.
-pub fn list(ws: &Workspace) -> Vec<ThreadView> {
+/// Every thread of the workspace as it is kept on disk, the one that was
+/// added to last first. A file in the folder that cannot be read as a thread
+/// is left out.
+fn stored(ws: &Workspace) -> Vec<Thread> {
     let mut found: Vec<Thread> = std::fs::read_dir(threads_dir(ws))
         .into_iter()
         .flatten()
@@ -401,17 +402,30 @@ pub fn list(ws: &Workspace) -> Vec<ThreadView> {
             .cmp(&a.updated_at)
             .then_with(|| b.id.cmp(&a.id))
     });
-    found.into_iter().map(|thread| view(ws, thread)).collect()
+    found
+}
+
+/// Every thread of the workspace, the one that was added to last first, each
+/// with where its scope is in its file now. A file in the folder that cannot
+/// be read as a thread is left out.
+pub fn list(ws: &Workspace) -> Vec<ThreadView> {
+    stored(ws)
+        .into_iter()
+        .map(|thread| view(ws, thread))
+        .collect()
 }
 
 /// The scopes that the threads and the artifacts of the file at `path`
 /// have, each once. [`scope::for_selection`] is given them, so that a second
 /// selection of the same code finds the scope of the first.
+///
+/// The scopes are read as they are kept on disk. No source file is read to
+/// see where a scope is now or whether an artifact is stale, because the
+/// source view asks for this each time the user selects text.
 pub fn scopes_of_file(ws: &Workspace, path: &str) -> Vec<Scope> {
     let mut scopes: Vec<Scope> = Vec::new();
-    let from_threads = list(ws).into_iter().filter_map(|one| one.thread.scope);
-    let from_artifacts =
-        artifacts::list(ws).into_iter().filter_map(|one| one.scope);
+    let from_threads = stored(ws).into_iter().filter_map(|one| one.scope);
+    let from_artifacts = artifacts::scopes_of_file(ws, path);
     for found in from_threads.chain(from_artifacts) {
         if found.path == path && !scopes.iter().any(|one| one.id == found.id) {
             scopes.push(found);
@@ -926,7 +940,33 @@ fn question(
             values.insert("changeText", cut_code(lines.text.clone()));
         }
     }
-    if let Some(scope) = &thread.scope {
+    let log = ws.is_log_file(&thread.path);
+    if log {
+        if let Ok(overview) = ws.log_overview(&thread.path) {
+            values.insert("logNote", overview.text(&thread.path));
+        }
+    }
+    // The lines of a scope in a log are read from the file by their
+    // numbers. A log can be far larger than `read_text` reads, and its
+    // lines do not move.
+    let log_scope = thread.scope.as_ref().filter(|_| log);
+    if let Some(scope) = log_scope {
+        let count =
+            u64::from(scope.end_line.saturating_sub(scope.start_line)) + 1;
+        if let Ok(lines) =
+            ws.log_lines(&scope.path, u64::from(scope.start_line), count)
+        {
+            let text: Vec<String> =
+                lines.into_iter().map(|(_, text)| text).collect();
+            values.insert("scopeText", cut_code(text.join("\n")));
+            values.insert(
+                "scopeLines",
+                format!("{}–{}", scope.start_line, scope.end_line),
+            );
+            values.insert("scopeName", String::new());
+        }
+    }
+    if let Some(scope) = thread.scope.as_ref().filter(|_| !log) {
         if let Ok(content) = ws.read_text(&scope.path) {
             let now = scope::locate(scope, &content.text);
             let code = cut_code(scope::lines_of(
@@ -1169,6 +1209,7 @@ pub async fn ask(
             effort: options.effort.clone(),
             max_budget_usd: None,
             customizations: options.customizations,
+            log_tools: ws.is_log_file(&thread.path),
             log_path: job_dir.join("agent.log.jsonl"),
         };
         said.lock().expect("the lock is not poisoned").clear();
@@ -1453,6 +1494,7 @@ mod tests {
             subject,
             companions: vec![],
             sources: BTreeMap::new(),
+            source_sizes: BTreeMap::new(),
             instructions: String::new(),
             agent: AgentRecord {
                 kind: "scripted".into(),
@@ -1916,6 +1958,7 @@ mod tests {
             effort: Some("low".into()),
             max_budget_usd: None,
             customizations: false,
+            log_tools: false,
             log_path: job_dir.join("agent.log.jsonl"),
         };
         let tools = Mutex::new(Vec::new());

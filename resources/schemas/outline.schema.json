@@ -27,7 +27,7 @@
           },
           "summary": {
             "type": "string",
-            "description": "one line"
+            "description": "one line: what the code does in this chapter"
           },
           "beats": {
             "type": "array",

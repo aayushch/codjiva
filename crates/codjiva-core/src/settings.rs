@@ -241,6 +241,9 @@ pub struct Settings {
     /// through a file, such as `j`, `k`, `/` and `:`. The interface describes
     /// them in `ui/src/lib/vim.ts`.
     pub vim_keys: bool,
+    /// Whether the file tree also lists the files and folders that an ignore
+    /// file such as `.gitignore` leaves out.
+    pub show_ignored_files: bool,
 }
 
 impl Default for Settings {
@@ -271,6 +274,7 @@ impl Default for Settings {
             layout: Layout::default(),
             check_for_updates: true,
             vim_keys: false,
+            show_ignored_files: false,
         }
     }
 }
@@ -374,6 +378,8 @@ pub struct Bookmark {
 ///   - `pins` are the pinned lines of each file, by the file's path inside
 ///     the workspace. A pinned line is kept like a bookmark. The interface
 ///     lists the pinned lines of every file together.
+///   - `log_files` are the files the user told the app to treat as logs,
+///     by their path inside the workspace (see `Workspace::set_log_files`).
 ///   - `trail` is the code trail: the record of how the user went from one
 ///     place in the code to another. It is `null` for a workspace that has
 ///     none. Only the interface reads what is in it (see
@@ -386,6 +392,7 @@ pub struct WorkspaceSession {
     pub selected: Option<String>,
     pub bookmarks: BTreeMap<String, Vec<Bookmark>>,
     pub pins: BTreeMap<String, Vec<Bookmark>>,
+    pub log_files: Vec<String>,
     pub trail: serde_json::Value,
 }
 
@@ -467,6 +474,7 @@ mod tests {
                     text: "func (s *Store) WriteBatch() error {".to_string(),
                 }],
             )]),
+            log_files: vec!["logs/service.log".to_string()],
             trail: serde_json::json!({
                 "stops": [{ "id": 1, "path": "internal/orders/handler.go" }],
                 "current": 1,
@@ -481,6 +489,7 @@ mod tests {
             selected: Some("README.md".into()),
             bookmarks: BTreeMap::new(),
             pins: BTreeMap::new(),
+            log_files: Vec::new(),
             trail: serde_json::Value::Null,
         };
         remember_workspace(config.path(), &pa, "a").unwrap();

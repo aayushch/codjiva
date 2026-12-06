@@ -11,6 +11,8 @@
   import { FILE_KINDS } from '$lib/artifacts';
   import { asMade, sameScope, scopeTitle, type FileScope } from '$lib/discuss';
   import { linesOf, plainLines } from '$lib/highlight';
+  import { inspect, inspectLabel } from '$lib/inspect';
+  import { largeFiles } from '$lib/large-files.svelte';
   import { sourceCache, type KeptSource } from '$lib/source-cache';
   import { endingsOf, markLine, type LineEnding } from '$lib/whitespace';
   import { hasPrototypes, wordAt } from '$lib/nav';
@@ -287,6 +289,11 @@
       .fileRead(path)
       .then(async (content) => {
         if (cancelled) return;
+        // `truncated` means that the file is larger than the core gives as
+        // one text. Such a file is shown by LargeSourceView.svelte:
+        // App.svelte renders that component in place of this one for every
+        // file in `largeFiles`.
+        if (content.truncated) return void largeFiles.add(key);
         const file = sourceCache.keep(key, content);
         if (file === shown && coloured) return;
         if (!file.html) {
@@ -868,9 +875,13 @@
   function onMenu(event: MouseEvent) {
     const name = nameAt(event.clientX, event.clientY);
     const scope = picked?.scope;
-    // Anywhere but on a name or on selected lines, the webview's own menu
-    // is left to open.
-    if (!name && !scope) return;
+    const selected = window.getSelection()?.toString();
+    // True when the selected text can be read as something else, such as
+    // a Unix time as a date (see lib/inspect.ts).
+    const readable = !!selected && inspect(selected).length > 0;
+    // Anywhere but on a name, on selected lines or on such a text, the
+    // webview's own menu is left to open.
+    if (!name && !scope && !readable) return;
     hover = null;
     const items: MenuItem[] = [];
     if (name) {
@@ -906,12 +917,19 @@
         if (item !== 'separator')
           items.push({ ...item, label: `${item.label} of ${what}…` });
     }
-    const selected = window.getSelection()?.toString();
-    if (selected)
-      items.push('separator', {
+    if (selected) {
+      if (items.length) items.push('separator');
+      const { clientX, clientY } = event;
+      if (readable)
+        items.push({
+          label: inspectLabel(selected),
+          action: () => app.openInspect(clientX, clientY, selected),
+        });
+      items.push({
         label: 'Copy',
         action: () => navigator.clipboard.writeText(selected),
       });
+    }
     app.openMenu(event, items);
   }
 

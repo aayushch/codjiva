@@ -36,6 +36,16 @@ the difference between two versions of a file. The message names the git command
    Then say what a reader should look at: behaviour that changed, a risk, something left unfinished.
 5. Name a place in the new version of a file as `path:line`, with the line number in that version.
 
+## Questions about a log file
+
+The message may say that the question is about a log file. A log can have millions of lines.
+
+1. Never read the whole file. The message gives its size and its first and last lines. Search the file for
+   what the question is about, and read the lines around what you find by their line numbers.
+2. Say what the log shows, and name the lines that show it as `path:line`.
+3. Give numbers when you have them: how many lines match, and between which times.
+4. A log shows what a program reported. When it does not show the cause, say so, and say what it does show.
+
 ## Notes on the drawing
 
 The message may list the parts of a drawing that the developer has on screen. Then you may put notes on

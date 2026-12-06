@@ -7,6 +7,7 @@
   } from '$lib/state/app.svelte';
   import { discuss } from '$lib/state/discuss.svelte';
   import Icon from './Icon.svelte';
+  import LogInfoPanel from './LogInfoPanel.svelte';
   import ScopePanel from './ScopePanel.svelte';
   import Splitter from './Splitter.svelte';
   import SymbolPanel from './SymbolPanel.svelte';
@@ -20,6 +21,12 @@
   //     whole file (ScopePanel.svelte).
   // The two are independent: a click on a name changes only the first, and
   // selecting code changes only the second.
+  //
+  // A file the user treats as a log (`app.isLog`) has no names to look
+  // up. For such a file the first section is "Info" in place of
+  // "References": what the log holds, and the watches of the file
+  // (LogInfoPanel.svelte). The rest of this comment says "references" for
+  // that section too.
   //
   // How the height is shared.
   //   - While both sections have something to show, the upper one has
@@ -41,7 +48,9 @@
       ? scopes.find((one) => sameScope(one.scope, app.scope))?.now
       : undefined,
   );
-  const hasRefs = $derived(!!app.symbol);
+  const isLog = $derived(app.isLog(app.selected));
+  // The info of a log always has something to show.
+  const hasRefs = $derived(isLog || !!app.symbol);
   const fileThreads = $derived(discuss.threadsFor({ path, file: true }).length);
   const hasScope = $derived(
     !!app.scope || app.fileTalk || scopes.length > 0 || fileThreads > 0,
@@ -109,7 +118,9 @@
           onclick={() => (closed[section] = open)}
         >
           <span class="chev">{open ? '▾' : '▸'}</span>
-          {#if section === 'refs'}
+          {#if section === 'refs' && isLog}
+            Info
+          {:else if section === 'refs'}
             References{#if app.symbol}<span class="sp-what"
                 >{app.symbol.lookup.name}</span
               >{/if}
@@ -132,9 +143,9 @@
           {/if}
           <button
             class="tb-btn tip-end"
-            data-tip={app.sourceSwapped
-              ? 'Move the discussion below the references'
-              : 'Move the discussion above the references'}
+            data-tip={`Move the discussion ${
+              app.sourceSwapped ? 'below' : 'above'
+            } the ${isLog ? 'info' : 'references'}`}
             aria-label="Swap the two sections"
             onclick={() => (app.sourceSwapped = !app.sourceSwapped)}
             ><Icon name="swap" /></button
@@ -151,7 +162,13 @@
       </div>
       {#if open}
         <div class="sp-body" class:scope={section === 'scope'}>
-          {#if section === 'refs'}<SymbolPanel />{:else}<ScopePanel />{/if}
+          {#if section === 'scope'}
+            <ScopePanel />
+          {:else if isLog}
+            <LogInfoPanel />
+          {:else}
+            <SymbolPanel />
+          {/if}
         </div>
       {/if}
     </section>

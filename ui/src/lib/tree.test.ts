@@ -14,6 +14,7 @@ const dir = (relPath: string): TreeEntry => ({
   kind: 'dir',
   lang: null,
   size: null,
+  ignored: false,
 });
 const file = (relPath: string): TreeEntry => ({
   name: relPath.split('/').pop()!,
@@ -21,6 +22,7 @@ const file = (relPath: string): TreeEntry => ({
   kind: 'file',
   lang: null,
   size: 1,
+  ignored: false,
 });
 
 describe('flattenTree', () => {

@@ -36,6 +36,11 @@
   // One row is drawn as selected: the row of the commit whose change is on
   // screen in the diff view.
   //
+  // When the user comes back to this list from the files of a change, the
+  // row of that change has a pale tint of the theme's main colour for a
+  // moment, and the tint then fades away. This shows the user which change
+  // they were looking at.
+  //
   // Keys, while the list has focus. The up and down arrow keys move the
   // cursor, and Enter and Space do what a click on the row does.
   //
@@ -55,6 +60,12 @@
   // `rowHeight`), and every row is given it.
   const ROW_HEIGHT = $derived(rowHeight(50, app.settings?.codeFontSize));
   const OVERSCAN = 10;
+  // The change the user came back from, as `changes.leftChange` describes
+  // it, or null. Its row has the fading background. It is taken from
+  // `changes` once, when this list appears, so that the row fades only one
+  // time. It is null again when the fading has ended.
+  let leftChange = $state(changes.leftChange);
+  changes.leftChange = null;
   // The next part is read when fewer than this many rows are below the
   // rows in view.
   const READ_AHEAD = 40;
@@ -270,6 +281,10 @@
           class:selected
           class:cursor={index === cursor}
           class:merge={row?.merge}
+          class:left={leftChange === (row ? row.commit : '')}
+          onanimationend={(event) => {
+            if (event.target === event.currentTarget) leftChange = null;
+          }}
           role="option"
           aria-selected={selected}
           tabindex="-1"

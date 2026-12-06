@@ -1,0 +1,31 @@
+# Colours for a log in the logfmt notation, where a line is pairs of a key
+# and a value: time=2026-12-05T13:27:05Z level=error msg="..."
+name = "logfmt"
+
+[[rule]]
+name = "error"
+match = '(?i)\b(?:level|lvl|severity)=(?:error|err|fatal|critical|panic)\b'
+paint = "line"
+style = "error"
+
+[[rule]]
+name = "warning"
+match = '(?i)\b(?:level|lvl|severity)=warn(?:ing)?\b'
+paint = "line"
+style = "warn"
+
+[[rule]]
+name = "debug"
+match = '(?i)\b(?:level|lvl|severity)=(?:debug|trace)\b'
+paint = "line"
+style = "debug"
+
+[[rule]]
+name = "key"
+match = '(?:^|\s)(?P<key>[A-Za-z_][\w.-]*)='
+paint = "key"
+style = "cyan"
+
+# The table of the log view: the keys of the first lines are its columns.
+[record]
+kind = "logfmt"

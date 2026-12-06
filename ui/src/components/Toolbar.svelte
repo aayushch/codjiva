@@ -550,6 +550,17 @@
                 class="count">{bookmarks.length}</span
               >{/if}</button
           >
+          <button
+            class="tab log-tab tip-end"
+            class:on={app.isLog(app.selected)}
+            data-tip={app.isLog(app.selected)
+              ? 'This file is treated as a log · click to turn that off'
+              : 'Treat this file as a log'}
+            aria-label="Treat this file as a log"
+            aria-pressed={app.isLog(app.selected)}
+            onclick={() => app.selected && app.toggleLog(app.selected)}
+            ><Icon name="log" size={16} /></button
+          >
           {@render whitespaceButton()}
         {/if}
         <button

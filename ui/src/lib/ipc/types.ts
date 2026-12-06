@@ -42,11 +42,15 @@ export type Bookmark = { line: number; text: string };
 // lib/trail.ts), or null for a workspace that has none. It has the type
 // `unknown` because the core returns whatever the settings file holds for
 // it. `trailFromSaved` in lib/trail.ts checks it before the app uses it.
+//
+// `logFiles` are the files the user told the app to treat as logs, by their
+// path inside the workspace (see `logFiles` in lib/state/app.svelte.ts).
 export type WorkspaceSession = {
   openFiles: SessionTab[];
   selected: string | null;
   bookmarks: Record<string, Bookmark[]>;
   pins: Record<string, Bookmark[]>;
+  logFiles: string[];
   trail: unknown;
 };
 
@@ -194,6 +198,9 @@ export type TreeEntry = {
   kind: 'file' | 'dir';
   lang: string | null;
   size: number | null;
+  // True for a file or folder that an ignore file such as `.gitignore` leaves
+  // out. The tree gets such an entry only when it asks for ignored entries.
+  ignored: boolean;
 };
 
 export type FileInfo = {
@@ -214,9 +221,516 @@ export type FileContent = {
   highlighter: string;
 };
 
+// What the source view knows of a large file before it reads chunks of it
+// (see LargeSourceView.svelte). A chunk is a run of whole lines of the file
+// that is at most 2 MiB long.
+//   - `highlighter` is the app's id for the file's language, or "".
+//   - `bytes` is the size of the file.
+//   - `lines` is how many lines the file has. It is at least 1.
+//   - `stamp` is a text that stays the same while the file is only added
+//     to at its end, as a log file is, and is another one once the file
+//     changed in any other way. Every answer about the file carries it.
+//     With the same stamp and more `bytes`, the file has grown: the chunks
+//     the view holds are still right, and only the last of them can have
+//     become longer. With another stamp, nothing the view holds of the
+//     file is right any more.
+//   - `chunks` has one entry for each chunk of the file: the number of the
+//     chunk's first line, counted from 0.
+export type LinesInfo = {
+  relPath: string;
+  highlighter: string;
+  bytes: number;
+  lines: number;
+  stamp: string;
+  chunks: number[];
+};
+
+// One chunk of a large file, as one text.
+//   - `chunk` is the number of the chunk, counted from 0.
+//   - `text` is the lines of the chunk with their line endings, as they are
+//     in the file.
+//   - `cut` has the numbers, counted from 1, of the lines that are longer
+//     than a chunk. `text` holds only the start of each.
+//   - `start` is the byte of the file at which `text` starts: the start
+//     of the chunk, unless the chunk was asked for from a later byte.
+//   - `end` is the byte of the file after the last byte of the chunk.
+//   - `tail` is the byte of the file at which the last line of `text`
+//     starts when that line has no line feed yet, and `end` when `text`
+//     ends with a line feed. A chunk that has grown is asked for from
+//     this byte (`fileChunk` with `from`), and the answer then has only
+//     the lines that are new or longer.
+export type FileChunk = {
+  stamp: string;
+  chunk: number;
+  text: string;
+  cut: number[];
+  start: number;
+  end: number;
+  tail: number;
+};
+
+// What a search of a whole large file found: how many places each chunk
+// holds. The places themselves are asked for one chunk at a time
+// (`fileFindChunk`).
+//   - `total` is how many places the file holds. At most 5000 are counted
+//     for one chunk.
+//   - `capped` is true when some chunk holds more than 5000 places, so the
+//     file holds more than `total`.
+//   - `superseded` is true when a later search was started before this one
+//     was done. The summary then holds nothing.
+//   - `chunks` lists every chunk that holds a place, in the order of the
+//     file, as the number of the chunk and how many places it holds.
+//   - `ticks` are the marks for the right edge of the view, at most 2000.
+//     Each has the line of a place and the position of that place among
+//     all the places of the file, counted from 0.
+export type FindSummary = {
+  stamp: string;
+  total: number;
+  capped: boolean;
+  superseded: boolean;
+  chunks: [number, number][];
+  ticks: { line: number; index: number }[];
+};
+
+// The places a search found in one chunk, in the order of the file.
+export type ChunkMatches = { stamp: string; matches: NavSpan[] };
+
 export type FileHit = { relPath: string; name: string };
 
-export type Changes = { dirs: string[]; paths: string[] };
+// One report of changes on disk in the folders the core watches.
+//   - `dirs` are the folders in which something changed, and `paths` the
+//     files and folders that changed.
+//   - `entriesChanged` is true when a file or folder was added, removed or
+//     renamed, and false when only the content of files changed.
+//   - `git` is true when one of `paths` is a file that git does not ignore,
+//     so that git may report other changed files now.
+export type Changes = {
+  dirs: string[];
+  paths: string[];
+  entriesChanged: boolean;
+  git: boolean;
+};
+
+// What the core says happened to a log file since the source view was told
+// of it last (`fileFollow`).
+//   - 'same': the file is as it was.
+//   - 'grew': the file was only added to at its end. `info` is what
+//     `fileOpen` would answer for it now, with the stamp it had.
+//   - 'rewritten': the file changed in another way than by being added to.
+//     The core has not read it again.
+//   - 'gone': the file is not there any more.
+//   - 'unknown': the core no longer has what it knew of the file, so it
+//     cannot say. The view opens the file again.
+// `info` is set only for 'grew'.
+export type FollowedLines = {
+  state: 'same' | 'grew' | 'rewritten' | 'gone' | 'unknown';
+  info: LinesInfo | null;
+};
+
+// The event for a change of the log file the source view follows
+// (`fileWatch`): the path of the file inside the workspace, and whether
+// the file is gone.
+export type FileChanged = { relPath: string; gone: boolean };
+
+// Line syntax: colours for the lines of a file the user treats as a log.
+// A syntax is a file of rules. Each rule has a pattern and a style, and
+// the lines and the places in lines that the pattern matches are drawn in
+// that style. `resources/syntax/levels.toml` is an example of such a file,
+// and `crates/codjiva-core/src/syntax.rs` describes the notation.
+
+// How what one rule matched is drawn.
+//   - `name` says what the rule is for.
+//   - `style` is one of the names of LINE_STYLES in line-paint.ts, or a
+//     colour such as "#ff8800".
+//   - `fill` gives the line or the place a pale background in the colour.
+//   - `line` is true for a rule that paints whole lines, and false for a
+//     rule that paints places inside lines.
+export type Paint = {
+  name: string;
+  style: string;
+  bold: boolean;
+  italic: boolean;
+  underline: boolean;
+  fill: boolean;
+  line: boolean;
+};
+
+// One syntax, as the lists of the interface show it.
+//   - `id` is the name of its file without ".toml".
+//   - `name` is the name the file gives itself, or `id`.
+//   - `builtin` is true for a syntax that ships with the app and that the
+//     user has no file of their own for.
+//   - `ships` is true when a syntax of this id ships with the app, also
+//     when the user has a file of their own for it.
+//   - `paints` are the rules that can be used, in the order of the file. A
+//     rule has the number of its place in this list plus 1.
+//   - `problems` has one sentence for each thing in the file that cannot
+//     be used.
+//   - `hasRecord` is true when the file also says how the lines of the log
+//     are read as records, for the table of the log view.
+//   - `version` is another text whenever the file changed.
+export type SyntaxInfo = {
+  id: string;
+  name: string;
+  builtin: boolean;
+  ships: boolean;
+  paints: Paint[];
+  problems: string[];
+  hasRecord: boolean;
+  version: string;
+};
+
+// One line of the list that says which file gets which syntax.
+//   - `pattern` names files. The full path of a file names that file. A
+//     pattern with a "/" is compared with the path of a file inside its
+//     workspace, and any other pattern with the name of a file. "*" stands
+//     for any characters.
+//   - `syntax` is the id of the syntax.
+//   - `force` is true when the syntax also replaces the colours of a file
+//     whose language the app colours by itself.
+export type Association = { pattern: string; syntax: string; force: boolean };
+
+// The text of a syntax file. `builtin` is true when it is the text that
+// ships with the app.
+export type SyntaxText = { text: string; builtin: boolean };
+
+// What a text says as a syntax, before it is saved (`syntaxCheck`).
+export type SyntaxCheck = { name: string; paints: Paint[]; problems: string[] };
+
+// What of a log file is sent to the agent that writes a syntax for it
+// (`syntaxSample`): how many lines of the file are in `text`, how many
+// bytes `text` has, and the text itself.
+export type SyntaxSample = { lines: number; bytes: number; text: string };
+
+// The syntax an agent wrote for a log file (`syntaxGenerate`), or the
+// syntax an agent changed (`syntaxRefine`).
+//   - `text` is the text of the syntax file, `name` the name it gives
+//     itself, and `paints` its rules that can be used.
+//   - `problems` has one sentence for each thing that does not fit the
+//     log.
+//   - The app tried the syntax on `tried` lines of the log. A rule
+//     colours `coloured` of them. `entries` of them start an entry, and
+//     the syntax divides `divided` of these into fields.
+//   - `corrected` is true when the agent was told what did not fit and
+//     wrote the file a second time.
+export type SyntaxDraft = {
+  text: string;
+  name: string;
+  paints: Paint[];
+  problems: string[];
+  tried: number;
+  coloured: number;
+  entries: number;
+  divided: number;
+  corrected: boolean;
+};
+
+// What is known about a command whose output is written to a file for
+// the log view (`logCommandStatus`): the command as the user typed it,
+// whether it still runs, and its exit code when it ended with one.
+export type CommandStatus = {
+  command: string;
+  running: boolean;
+  code: number | null;
+};
+
+// A command whose output the log view follows has ended
+// (`onLogCommandEnded`). `relPath` is the file its output was written to.
+export type CommandEnded = { relPath: string; code: number | null };
+
+// Which syntax one file gets: the full path of the file, and the line of
+// the list of associations that applies to it, or null when none does.
+export type SyntaxOf = { path: string; association: Association | null };
+
+// What the filter of the log view looks for.
+//   - `query` is a text, or a pattern when `regex` is true. The pattern
+//     is in the notation of the `regex` crate of Rust, which reads most
+//     of what other programs call a regular expression.
+//   - Capital and small letters count as the same unless `matchCase` is
+//     true.
+//   - With `invert`, the lines that do not match are shown.
+//   - With kinds in `levels`, only the lines that the syntax of the file
+//     paints as one of those kinds are shown: 'error' for a rule with
+//     the style error, and 'warn' for a rule with the style warn. A line
+//     that goes on with an entry of the log above it has the kind of
+//     that entry. `query` is then looked for in those lines only, and an
+//     empty `query` shows all of them.
+export type FilterSpec = {
+  query: string;
+  regex: boolean;
+  matchCase: boolean;
+  invert: boolean;
+  levels: ('error' | 'warn')[];
+};
+
+// What the log view learns when it filters a file (`fileFilter`).
+//   - `total` is how many lines the filter shows, and `lines` how many
+//     lines the file has.
+//   - `done` is false when the filter was stopped because a later one was
+//     started. The view then waits for the answer of the later one.
+export type FilterSummary = {
+  stamp: string;
+  total: number;
+  lines: number;
+  done: boolean;
+};
+
+// One line the filter shows (`fileFilterRows`).
+//   - `line` is the number of the line in the file, counted from 1.
+//   - `text` is the line without its line feed.
+//   - `spans` are the places of the line that match: the column of the
+//     first character of each and the column after its last.
+//   - `rule` and `paint` are set when a syntax was named. `rule` is the
+//     number of the rule that gives the line its style, or 0. `paint` has
+//     the places inside the line that rules paint: the column of the
+//     first character, the column after the last, and the number of the
+//     rule.
+export type FilterRow = {
+  line: number;
+  text: string;
+  spans: [number, number][];
+  rule: number;
+  paint: [number, number, number][];
+};
+
+// Where in a file the lines are that a syntax paints as errors and as
+// warnings (`fileMarks`), for the marks at the right edge of the log view.
+//   - `errors` and `warnings` are how many lines there are of each.
+//   - The file is divided into MARK_PARTS parts of the same number of
+//     lines (see line-paint.ts). `parts` has the parts that hold such a
+//     line: the number of the part, counted from 0, and the kind of its
+//     mark. A part with errors and warnings has the mark of an error.
+//   - `rules` has, for each rule of the syntax that can be used
+//     (`SyntaxInfo.paints`) and in their order, how many lines have the
+//     style of that rule.
+//   - `lastError` and `lastWarning` are the numbers of the last line of
+//     each kind, counted from 1, or null when there is none.
+//   - `done` is false when the reading was stopped because a later one
+//     was started.
+export type LogMarks = {
+  stamp: string;
+  version: string;
+  errors: number;
+  warnings: number;
+  parts: [number, 'error' | 'warn'][];
+  rules: number[];
+  lastError: number | null;
+  lastWarning: number | null;
+  done: boolean;
+};
+
+// What one field holds in the entries of a log (`logFields`).
+//   - `count` entries have a value in the field, and `missing` have none.
+//   - `distinct` is how many different values there are. It is null for a
+//     field with more than 10,000 different values, such as the text of
+//     a message. The core counts such a field without keeping its values,
+//     and `top` is then empty.
+//   - `top` has the values that most entries have, with the number of
+//     entries, the most frequent first.
+//   - `numbers` is set when at least one value reads as a number: how
+//     many do, the least, the greatest and the mean. A field of the type
+//     'time' has them in milliseconds since 1970.
+export type FieldInfo = {
+  name: string;
+  type: TableColumn['type'];
+  count: number;
+  missing: number;
+  distinct: number | null;
+  top: [string, number][];
+  numbers: { count: number; min: number; max: number; mean: number } | null;
+};
+
+// What the fields of a log hold (`logFields`). `lines` lines of the file
+// were read, and they hold `entries` entries. `problems` has one sentence
+// for each thing in the `record` part of the syntax that cannot be used.
+// `done` is false when the reading was stopped because a later one was
+// started.
+export type LogFields = {
+  stamp: string;
+  version: string;
+  lines: number;
+  entries: number;
+  fields: FieldInfo[];
+  problems: string[];
+  done: boolean;
+};
+
+// When the first and the last entry of a log were written (`logSpan`).
+//   - `field` is the name of the field the times are read from, or null
+//     when no field of the first entry reads as a point in time.
+//   - `first` and `last` are the values of that field as they are
+//     written in the log.
+//   - `firstMs` and `lastMs` are the same points in time in milliseconds
+//     since 1970, or null for a value that cannot be read as one.
+export type LogSpan = {
+  field: string | null;
+  first: string | null;
+  last: string | null;
+  firstMs: number | null;
+  lastMs: number | null;
+};
+
+// A watch: a pattern the app looks for in one log file, also while the
+// file is not on screen.
+//   - `id` is a name the interface chooses. No two watches of one file
+//     have the same.
+//   - `name` is what the user calls the watch.
+//   - `query` is a text, or a pattern when `regex` is true, as in
+//     `FilterSpec`. Capital and small letters count as the same unless
+//     `matchCase` is true.
+export type WatchSpec = {
+  id: string;
+  name: string;
+  query: string;
+  regex: boolean;
+  matchCase: boolean;
+};
+
+// What a watch found so far.
+//   - `total` lines of the file hold a match, of the lines that were
+//     read.
+//   - `fresh` of those lines were written after the user last looked at
+//     the watch (`watchSeen`), or after the watch was made.
+//   - `lastLine` is the number of the last line with a match, counted
+//     from 1, and `lastText` its text, of which at most the first 300
+//     characters are kept. Both are null when no line matched.
+//   - `reading` is true while a part of the file is not read yet.
+//   - `problem` says why the pattern cannot be used, or is null.
+export type WatchState = WatchSpec & {
+  total: number;
+  fresh: number;
+  lastLine: number | null;
+  lastText: string | null;
+  reading: boolean;
+  problem: string | null;
+};
+
+// The watches of one file. `relPath` is its path inside the workspace.
+export type FileWatches = { relPath: string; watches: WatchState[] };
+
+// The table of the log view. It shows the entries of a log as rows and
+// their fields as columns. The `record` part of the syntax of the file
+// says how a line is divided into fields
+// (`crates/codjiva-core/src/records.rs` describes it).
+//
+// A table is a picture of the file at one moment: it covers the lines the
+// file had when `tableOpen` was called, and does not change while the
+// file grows.
+
+// One column of a table. With the type 'auto', a value is compared as a
+// number when it reads as one and as text otherwise. A column of the type
+// 'time' holds points in time.
+export type TableColumn = {
+  name: string;
+  type: 'auto' | 'text' | 'number' | 'time';
+};
+
+// What the interface learns when it opens a table (`tableOpen`).
+//   - `rows` is how many rows the table has, and `lines` how many lines
+//     of the file they cover.
+//   - `problems` has one sentence for each thing in the `record` part of
+//     the syntax that cannot be used.
+export type TableInfo = {
+  stamp: string;
+  version: string;
+  rows: number;
+  lines: number;
+  columns: TableColumn[];
+  problems: string[];
+};
+
+// How a filter of a table compares the value of a row with its own.
+//   - 'is' and 'isNot': the value is, or is not, exactly the text.
+//   - 'contains' and 'excludes': the value holds the text, or does not.
+//     Capital and small letters count as the same.
+//   - 'greater' and 'less': two values that read as numbers are compared
+//     as numbers, and two texts by their letters.
+export type TableOp =
+  'is' | 'isNot' | 'contains' | 'excludes' | 'greater' | 'less';
+// One filter of a table. `column` is the index of the column in
+// `TableInfo.columns`.
+export type TableFilter = { column: number; op: TableOp; value: string };
+
+// Which rows of a table are shown, and in which order.
+//   - `sort` orders the rows by a column. Without it they are in the
+//     order of the file.
+//   - A row is shown when every filter lets it through.
+//   - With `search`, a row is shown only when its first line holds that
+//     text.
+export type TableView = {
+  sort: { column: number; descending: boolean } | null;
+  filters: TableFilter[];
+  search: string;
+};
+
+// One row of a table.
+//   - `row` is the number of the row in the table without filters and in
+//     the order of the file, counted from 0.
+//   - `line` is the number of its first line in the file, counted from 1.
+//   - `more` is how many more lines the entry of the log has.
+//   - `cells` has the value of each column, empty where there is none.
+export type TableRow = {
+  row: number;
+  line: number;
+  more: number;
+  cells: string[];
+};
+
+// Some rows of a view of a table (`tableRows`). `total` is how many rows
+// the view shows. `done` is false when the reading was stopped because a
+// later one was started.
+export type TablePage = { total: number; rows: TableRow[]; done: boolean };
+
+// What a column holds in the rows of a view (`tableStats`).
+//   - `count` rows have a value, and `missing` rows have none.
+//   - `distinct` is how many different values there are.
+//   - `top` has the values that most rows have, with the number of rows.
+//   - `numbers` is set when at least one value reads as a number: how
+//     many do, the least, the greatest, the mean, and the values that 50,
+//     95 and 99 of 100 values are not greater than. A column of the type
+//     'time' has them in milliseconds since 1970.
+export type ColumnStats = {
+  count: number;
+  missing: number;
+  distinct: number;
+  top: [string, number][];
+  numbers: {
+    count: number;
+    min: number;
+    max: number;
+    mean: number;
+    p50: number;
+    p95: number;
+    p99: number;
+  } | null;
+  done: boolean;
+};
+
+// One entry of the log with all its lines (`tableRecord`).
+export type TableRecord = { line: number; text: string };
+
+// What the rules of a syntax match in a chunk of a file (`filePaint`).
+//   - `stamp` is the stamp of the file, and `version` that of the syntax.
+//   - `start` is the byte of the file at which the painted lines start,
+//     and `tail` the byte from which the chunk is asked for when the file
+//     has grown, as in FileChunk.
+//   - `complete` is how many of the painted lines end with a line feed.
+//   - `lines` has the number of the rule that gives each line its style,
+//     or 0 for none.
+//   - `spans` has the places inside lines, ordered by line and column: the
+//     index of the line in `lines`, the column of the first character, the
+//     column after the last, and the number of the rule. No two places of
+//     a line overlap.
+export type PaintedChunk = {
+  stamp: string;
+  version: string;
+  chunk: number;
+  start: number;
+  tail: number;
+  complete: number;
+  lines: number[];
+  spans: [number, number, number, number][];
+};
 
 export type Settings = {
   agent: string | null;
@@ -256,6 +770,9 @@ export type Settings = {
   // Whether the source view takes the keys of the Vim editor that move
   // through a file (see lib/vim.ts).
   vimKeys: boolean;
+  // Whether the file tree also lists the files and folders that an ignore
+  // file such as `.gitignore` leaves out.
+  showIgnoredFiles: boolean;
 };
 
 // A newer version of the app that the latest release offers. `notes` is the
@@ -1172,9 +1689,290 @@ export interface Api {
   // used, and keeping the ones that are open now for the next time.
   workspaceSessionGet(): Promise<WorkspaceSession>;
   workspaceSessionSet(session: WorkspaceSession): Promise<void>;
-  treeChildren(relPath: string): Promise<TreeEntry[]>;
+  // The entries of one folder. With `showIgnored` the list also holds the
+  // entries that an ignore file leaves out, each with `ignored` set.
+  treeChildren(relPath: string, showIgnored: boolean): Promise<TreeEntry[]>;
   fileInfo(relPath: string): Promise<FileInfo>;
   fileRead(relPath: string): Promise<FileContent>;
+  // The calls of LargeSourceView.svelte, which shows the files that are
+  // larger than `fileRead` gives as one text.
+  //   - `fileOpen` says how many lines a file has and where its chunks
+  //     start. Fails for a file that is not text.
+  //   - `fileChunk` reads chunk `chunk`, counted from 0. `stamp` is the
+  //     stamp `fileOpen` gave. While the core still has the map with that
+  //     stamp, it reads the chunk without looking whether the file
+  //     changed. Otherwise the answer has another stamp. With `from`, the
+  //     text of the answer starts at that byte of the file (see
+  //     `FileChunk.tail`).
+  //   - `fileFind` searches the whole file for `query` and says how many
+  //     places each chunk holds. Capital and small letters count as the
+  //     same unless `matchCase` is true. The core keeps the result, so the
+  //     same search of the unchanged file is answered at once. `ticket` is
+  //     a number that is greater for every search that is started. A
+  //     search stops when a later one has been started. `stamp` is the
+  //     stamp `fileOpen` gave: the file is searched as far as `fileOpen`
+  //     saw it last. When the file has grown since the same search was
+  //     made, only what was added is read.
+  //   - `fileFindChunk` gives the places of one chunk. `stamp` is the stamp
+  //     `fileFind` answered with.
+  //   - `fileAnchor` returns the bookmarks `marks` of the file, each put
+  //     on the line that has its text now (see `reanchored` in
+  //     lib/bookmarks.ts for the rules).
+  //   - `fileCopy` puts the whole text of the file on the system
+  //     clipboard, as it is on disk, and returns how many bytes it has.
+  //     The core reads the file and gives it to the clipboard, so the text
+  //     does not pass through the window, and the app sets no limit of its
+  //     own. It fails with what the operating system reported.
+  fileOpen(relPath: string): Promise<LinesInfo>;
+  fileCopy(relPath: string): Promise<number>;
+  fileChunk(
+    relPath: string,
+    chunk: number,
+    stamp: string,
+    from?: number,
+  ): Promise<FileChunk>;
+  fileFind(
+    relPath: string,
+    query: string,
+    matchCase: boolean,
+    ticket: number,
+    stamp: string,
+  ): Promise<FindSummary>;
+  fileFindChunk(
+    relPath: string,
+    query: string,
+    matchCase: boolean,
+    chunk: number,
+    stamp: string,
+  ): Promise<ChunkMatches>;
+  fileAnchor(relPath: string, marks: Bookmark[]): Promise<Bookmark[]>;
+  // The files the user treats as logs (see LargeSourceView.svelte).
+  //   - `logFilesSet` tells the core which files of the workspace those
+  //     are. The core then leaves their changes out of what `onFsChanged`
+  //     reports, because a log is written to many times a second.
+  //   - `fileWatch` with `on` true starts to follow the file at `relPath`
+  //     in place of the file that was followed before. With `on` false it
+  //     stops following that file, and does nothing when another file is
+  //     followed. The core looks at the followed file four times a second
+  //     and calls the handlers of `onFileChanged` when its size or the
+  //     time of its last change is another one.
+  //   - `fileFollow` says what happened to the file since `fileOpen` or
+  //     `fileFollow` told the view of it last. `stamp` is the stamp
+  //     `fileOpen` gave. A file that was only added to is mapped from
+  //     where its map ended. A file that changed in any other way is not
+  //     read.
+  logFilesSet(relPaths: string[]): Promise<void>;
+  fileWatch(relPath: string, on: boolean): Promise<void>;
+  fileFollow(relPath: string, stamp: string): Promise<FollowedLines>;
+
+  // Line syntax, for the log view.
+  //   - `syntaxList` gives every syntax: the ones that ship with the app
+  //     and the files of the user.
+  //   - `syntaxText` gives the text of the file of one syntax, and
+  //     `syntaxCheck` says what a text means as a syntax without saving
+  //     it. `syntaxCheck` fails when the text is not a syntax at all.
+  //   - `syntaxSave` writes `text` as the file of the user for the syntax
+  //     `id`, and answers the id. With `id` null it makes a new syntax,
+  //     whose id is made from the name the text gives itself.
+  //   - `syntaxDelete` removes the file of the user for a syntax. A syntax
+  //     that ships with the app is then as it shipped.
+  //   - `syntaxAssociations` and `syntaxAssociationsSet` read and write
+  //     the list that says which file gets which syntax.
+  //   - `syntaxOf` says which line of that list applies to one file.
+  //     `coloured` is true when the app colours the language of the file
+  //     by itself. Only lines with `force` apply to such a file.
+  //   - `filePaint` says what the rules of the syntax `syntax` match in a
+  //     chunk of a file. With `from`, only the lines from that byte of
+  //     the file on are painted, for a chunk that has grown. `from` is the
+  //     `tail` of the earlier answer for the chunk, and `carried` the rule
+  //     that answer gave for the last line in front of `from`.
+  // The syntaxes are files in the folder the app keeps its own files in,
+  // and are the same for every workspace.
+  syntaxList(): Promise<SyntaxInfo[]>;
+  syntaxText(id: string): Promise<SyntaxText>;
+  syntaxCheck(text: string): Promise<SyntaxCheck>;
+  syntaxSave(id: string | null, text: string): Promise<string>;
+  syntaxDelete(id: string): Promise<void>;
+  syntaxAssociations(): Promise<Association[]>;
+  syntaxAssociationsSet(list: Association[]): Promise<void>;
+  syntaxOf(relPath: string, coloured: boolean): Promise<SyntaxOf>;
+  // `syntaxSample` gives what of a log file would be sent to the agent
+  // that writes a syntax for it, so that the user sees how much it is
+  // before anything is sent.
+  //
+  // `syntaxGenerate` sends it to the agent that is chosen in Settings and
+  // answers the syntax the agent wrote. Nothing is saved. What the agent
+  // does meanwhile arrives on `onEvent`. `askId` is a name the caller
+  // chooses. Passing it to `jobCancel` stops the agent, and the promise
+  // is then rejected with the code `cancelled`.
+  //
+  // `syntaxRefine` lets that agent change a syntax that exists. `text` is
+  // the text of the syntax file as it is now, and `request` is what the
+  // user wants changed. With `relPath`, the agent also gets what
+  // `syntaxSample` gives for that file, and the app tries the answer on
+  // lines of it. With `relPath` null, no part of a file is sent, and the
+  // numbers of the answer are 0. Nothing is saved. `askId` and `onEvent`
+  // are as for `syntaxGenerate`.
+  // Files the app writes for the log view. Each of these answers the
+  // path of a file in the folder `.codjiva/logs` of the workspace, which
+  // is then shown like any other log.
+  //   - `logUnpack` writes the content of the gzip file at `relPath`.
+  //   - `logCommandStart` runs `command` with the shell in the folder
+  //     `dir` of the workspace and writes what the command prints.
+  //     `logCommandStatus` says what is known about the command whose
+  //     output is the file at `relPath`, or null for any other file.
+  //     `logCommandStop` stops that command. `onLogCommandEnded` calls
+  //     `handler` when such a command has ended.
+  //   - `logMerge` writes the entries of the logs at `relPaths` in the
+  //     order of their times. Each of them needs a syntax with a field
+  //     of the type time.
+  logUnpack(relPath: string): Promise<string>;
+  logCommandStart(command: string, dir: string): Promise<string>;
+  logCommandStatus(relPath: string): Promise<CommandStatus | null>;
+  logCommandStop(relPath: string): Promise<void>;
+  onLogCommandEnded(
+    handler: (ended: CommandEnded) => void,
+  ): Promise<() => void>;
+  logMerge(relPaths: string[]): Promise<string>;
+  syntaxSample(relPath: string): Promise<SyntaxSample>;
+  syntaxGenerate(
+    relPath: string,
+    askId: string,
+    onEvent: (event: AskEvent) => void,
+  ): Promise<SyntaxDraft>;
+  syntaxRefine(
+    relPath: string | null,
+    text: string,
+    request: string,
+    askId: string,
+    onEvent: (event: AskEvent) => void,
+  ): Promise<SyntaxDraft>;
+  filePaint(
+    relPath: string,
+    chunk: number,
+    stamp: string,
+    syntax: string,
+    from?: number,
+    carried?: number,
+  ): Promise<PaintedChunk>;
+
+  // The filter of the log view, which shows only the lines of a file that
+  // match a pattern. The core reads the file and keeps what it found.
+  //   - `fileFilter` finds the lines that `spec` shows. For the same
+  //     filter of a file that was only added to since, the core reads only
+  //     the lines that were added. `ticket` is a number that is greater
+  //     for each filter that is started (`nextSearchTicket`), and a filter
+  //     stops when a later one has been started. It fails for a pattern
+  //     that cannot be read. `syntax` is the id of the syntax of the
+  //     file. A filter with `FilterSpec.levels` needs it, and fails
+  //     without it.
+  //   - `fileFilterRows` gives the rows `first` to `first + count` of what
+  //     `fileFilter` found for the same file and the same filter, counted
+  //     from 0. With `syntax`, each row also says what the rules of that
+  //     syntax paint in it.
+  //   - `fileFilterRow` gives the row that shows line `line`, counted
+  //     from 1, or the first row after it. It gives null when `fileFilter`
+  //     was called for another file or another filter since.
+  //   - `fileMarks` says where the lines are that the syntax `syntax`
+  //     paints as errors and as warnings. `ticket` works as in
+  //     `fileFilter`.
+  fileFilter(
+    relPath: string,
+    stamp: string,
+    spec: FilterSpec,
+    ticket: number,
+    syntax?: string,
+  ): Promise<FilterSummary>;
+  fileFilterRows(
+    relPath: string,
+    stamp: string,
+    spec: FilterSpec,
+    first: number,
+    count: number,
+    syntax?: string,
+  ): Promise<FilterRow[]>;
+  fileFilterRow(
+    relPath: string,
+    spec: FilterSpec,
+    line: number,
+  ): Promise<number | null>;
+  fileMarks(
+    relPath: string,
+    stamp: string,
+    syntax: string,
+    ticket: number,
+  ): Promise<LogMarks>;
+
+  // The info panel of the log view (LogInfoPanel.svelte).
+  //   - `logFields` says what the fields of the entries of a log hold.
+  //     `syntax` is the id of the syntax of the file, whose `record` part
+  //     divides an entry into fields. The core reads every entry once
+  //     and keeps what it counted. For a file that was only added to
+  //     since, it reads only the lines that were added. `ticket` is a
+  //     number that is greater when another file or another syntax is
+  //     asked about (`nextSearchTicket`), and a reading stops when a
+  //     later one has been started.
+  //   - `logSpan` says when the first and the last entry of a log were
+  //     written. It reads only the start and the end of the file.
+  logFields(
+    relPath: string,
+    stamp: string,
+    syntax: string,
+    ticket: number,
+  ): Promise<LogFields>;
+  logSpan(relPath: string, stamp: string, syntax: string): Promise<LogSpan>;
+
+  // Watches (see `WatchSpec`). The core looks at every watched file of
+  // the workspace about once a second, on a thread of its own, and reads
+  // only what was added to a file.
+  //   - `watchesList` gives the watches of every watched file.
+  //   - `watchesSet` makes `specs` the watches of the file at `relPath`,
+  //     and saves them. A watch the file already has under the same id,
+  //     and that looks for the same thing, keeps what it counted. With
+  //     an empty list the file is not watched any more.
+  //   - `watchSeen` says that the user has looked at the watch `id` of
+  //     the file: `fresh` is 0 afterwards. It answers the watches of the
+  //     file, or null when the file has no such watch.
+  //   - `onWatchesChanged` calls `handler` with the watches of every file
+  //     whose watches found something.
+  watchesList(): Promise<FileWatches[]>;
+  watchesSet(relPath: string, specs: WatchSpec[]): Promise<FileWatches>;
+  watchSeen(relPath: string, id: string): Promise<FileWatches | null>;
+  onWatchesChanged(
+    handler: (found: FileWatches[]) => void,
+  ): Promise<() => void>;
+
+  // The table of the log view.
+  //   - `tableOpen` opens the table of a file with the `record` part of
+  //     the syntax `syntax`. It fails when that syntax has no such part.
+  //     Called again for the same file, it takes in the lines that were
+  //     added since.
+  //   - `tableRows` gives the rows `first` to `first + count` of a view of
+  //     the table that was opened for the file, counted from 0. The core
+  //     reads the whole file once for a view with a filter, a search or a
+  //     sort, and keeps the rows of the view it was asked for last.
+  //   - `tableStats` says what the column with the index `column` holds
+  //     in the rows of a view. The core reads the whole file for it.
+  //   - `tableRecord` gives one entry of the log with all its lines.
+  //     `row` is `TableRow.row`.
+  // `ticket` is a number that is greater for each reading that is
+  // started (`nextSearchTicket`). A reading stops when a later one has
+  // been started.
+  tableOpen(relPath: string, stamp: string, syntax: string): Promise<TableInfo>;
+  tableRows(
+    relPath: string,
+    view: TableView,
+    first: number,
+    count: number,
+    ticket: number,
+  ): Promise<TablePage>;
+  tableStats(
+    relPath: string,
+    view: TableView,
+    column: number,
+    ticket: number,
+  ): Promise<ColumnStats>;
+  tableRecord(relPath: string, row: number): Promise<TableRecord>;
   // Reads an image file for the viewer. Fails for a file that is not an
   // image, and for an image larger than 20 MB.
   fileImage(relPath: string): Promise<ImageContent>;
@@ -1232,7 +2030,14 @@ export interface Api {
   jobEstimate(request: JobRequest): Promise<Estimate | null>;
   jobCancel(jobId: string): Promise<void>;
   jobValidated(token: string, report: ValidationReport): Promise<void>;
+  // Every artifact of the workspace. `stale` and `staleSources` of each
+  // say what its last check found (`artifactCheck`), and are false and
+  // empty for an artifact that was never checked. No source file is read.
   artifactList(): Promise<ArtifactSummary[]>;
+  // Works out whether one artifact is stale now and answers with the
+  // artifact. The core keeps the answer, so `artifactList` gives it from
+  // then on.
+  artifactCheck(id: string): Promise<ArtifactSummary>;
   artifactDetail(id: string, version?: number): Promise<ArtifactDetail>;
   artifactSetCurrent(id: string, version: number): Promise<void>;
   artifactDelete(id: string): Promise<void>;
@@ -1254,6 +2059,12 @@ export interface Api {
   // Calls `handler` whenever watched folders change on disk. Returns a function
   // that stops it.
   onFsChanged(handler: (changes: Changes) => void): Promise<() => void>;
+  // Calls `handler` whenever the file that `fileWatch` follows changed on
+  // disk. Returns a function that stops it.
+  onFileChanged(handler: (changed: FileChanged) => void): Promise<() => void>;
+  // Calls `handler` whenever a syntax file or the list of associations
+  // changed, also when the user saved a syntax file in another program.
+  onSyntaxChanged(handler: () => void): Promise<() => void>;
   // Calls `handler` when the user chooses "Open Folder…" in the File menu of
   // the menu bar, which only macOS has. Returns a function that stops it.
   onMenuOpenFolder(handler: () => void): Promise<() => void>;
@@ -1298,6 +2109,9 @@ export interface Api {
   // the commit that is checked out when no branch is. Null when git cannot
   // say, for example for a folder that is not inside a repository.
   gitBranch(): Promise<string | null>;
+  // The full hash of the commit that is checked out. It is another one
+  // after a commit or a checkout. Null when git cannot say.
+  gitHead(): Promise<string | null>;
   // Says what the name at a place of a file is and where it is defined.
   // `declaration` asks for prototypes before bodies. Returns null when there
   // is no name at that place.

@@ -29,8 +29,8 @@ code {
 .titlebar.mac {
   padding-left: 82px;
 }
-/* The branch that is checked out, after the name of the app in the title
-   bar. A name that is too long for the bar is cut short with an ellipsis.
+/* The branch that is checked out, after the name of the open folder in the
+   title bar. A name that is too long for the bar is cut short with an ellipsis.
    The cut is made on the inner element `.name`. The label of `data-tip` is
    drawn as a part of the outer element, and it would be cut off too if the
    outer element hid what does not fit. */
@@ -330,6 +330,1172 @@ html.dragging-handle iframe {
   position: relative;
   min-width: max-content;
 }
+
+/* ---- the log view (LargeSourceView.svelte) */
+/* The bar above the code of a file the user treats as a log. The name and
+   the number of lines are on the left. The Follow button is at the right
+   end and has a fixed width, so it stays in its place when the number of
+   new lines appears beside it. */
+.log-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 30px;
+  padding: 0 10px 0 14px;
+  border-bottom: 1px solid var(--shell-border-soft);
+  background: var(--shell-bar);
+  color: var(--muted);
+  font-size: calc(12px * var(--ui-scale));
+}
+.log-bar .spacer {
+  flex: 1;
+}
+/* When the bar is too narrow for everything in it, only the box of the
+   filter gets narrower. The buttons keep their width and their text on
+   one line. */
+.log-bar > button {
+  flex: none;
+  white-space: nowrap;
+}
+.log-bar-name {
+  color: var(--second);
+  font-weight: 600;
+}
+.log-bar-lines {
+  flex: none;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.log-new,
+.log-follow,
+.log-syntax,
+.log-table-toggle,
+.tbl-button,
+.log-changed-button {
+  height: 22px;
+  padding: 0 9px;
+  border: 1px solid var(--shell-border);
+  border-radius: var(--radius-s);
+  background: none;
+  color: var(--second);
+  font: inherit;
+  cursor: pointer;
+}
+.log-new:hover,
+.log-follow:hover,
+.log-syntax:hover,
+.log-table-toggle:hover:not(:disabled),
+.tbl-button:hover:not(:disabled),
+.log-changed-button:hover {
+  background: var(--shell-button);
+}
+.log-new {
+  border-color: var(--accent);
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.log-follow {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 78px;
+}
+/* The dot of the Follow button is filled while the view keeps to the end
+   of the file. */
+.log-follow-dot {
+  width: 7px;
+  height: 7px;
+  border: 1px solid var(--muted);
+  border-radius: 50%;
+}
+.log-follow.on {
+  border-color: var(--accent);
+  color: var(--first, var(--second));
+}
+.log-follow.on .log-follow-dot {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+/* The button that names the syntax of the log and opens the menu of
+   syntaxes. A long name is cut with "…". */
+.log-syntax {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 240px;
+}
+.log-syntax-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---- line syntax (line-paint.ts) */
+/* The colour of each style a rule of a line syntax can name. The dark
+   theme is declared first and the light theme after it. */
+:root {
+  --lp-error: #ff7b72;
+  --lp-warn: #f2b33d;
+  --lp-info: #7ee787;
+  --lp-debug: #8b949e;
+  --lp-trace: #6e7681;
+  --lp-dim: #7d8590;
+  --lp-red: #ff7b72;
+  --lp-orange: #ffa657;
+  --lp-yellow: #e3b341;
+  --lp-green: #7ee787;
+  --lp-cyan: #56d4dd;
+  --lp-blue: #79c0ff;
+  --lp-purple: #d2a8ff;
+  --lp-pink: #f778ba;
+}
+:root[data-theme='light'] {
+  --lp-error: #cf222e;
+  --lp-warn: #9a6700;
+  --lp-info: #1a7f37;
+  --lp-debug: #6e7781;
+  --lp-trace: #8c959f;
+  --lp-dim: #6e7781;
+  --lp-red: #cf222e;
+  --lp-orange: #bc4c00;
+  --lp-yellow: #9a6700;
+  --lp-green: #1a7f37;
+  --lp-cyan: #1b7c83;
+  --lp-blue: #0969da;
+  --lp-purple: #8250df;
+  --lp-pink: #bf3989;
+}
+.lp-error {
+  --lp: var(--lp-error);
+}
+.lp-warn {
+  --lp: var(--lp-warn);
+}
+.lp-info {
+  --lp: var(--lp-info);
+}
+.lp-debug {
+  --lp: var(--lp-debug);
+}
+.lp-trace {
+  --lp: var(--lp-trace);
+}
+.lp-dim {
+  --lp: var(--lp-dim);
+}
+.lp-red {
+  --lp: var(--lp-red);
+}
+.lp-orange {
+  --lp: var(--lp-orange);
+}
+.lp-yellow {
+  --lp: var(--lp-yellow);
+}
+.lp-green {
+  --lp: var(--lp-green);
+}
+.lp-cyan {
+  --lp: var(--lp-cyan);
+}
+.lp-blue {
+  --lp: var(--lp-blue);
+}
+.lp-purple {
+  --lp: var(--lp-purple);
+}
+.lp-pink {
+  --lp: var(--lp-pink);
+}
+/* A whole line a rule paints, in the lines of the file (`.source-text`)
+   and in the filtered view (`.flt-text`): its text has the colour of the
+   rule. A place inside the line that another rule paints keeps its own
+   colour. */
+.lp-row > :is(.source-text, .flt-text) {
+  color: var(--lp);
+}
+.lp-row.lp-fill {
+  background: color-mix(in srgb, var(--lp) 14%, transparent);
+}
+.lp-row.lp-bold > :is(.source-text, .flt-text) {
+  font-weight: 600;
+}
+.lp-row.lp-italic > :is(.source-text, .flt-text) {
+  font-style: italic;
+}
+.lp-row.lp-underline > :is(.source-text, .flt-text) {
+  text-decoration: underline;
+}
+
+/* ---- the filter of the log view */
+/* The box of the filter in the log bar, with the three buttons that say
+   how its text is read. */
+.log-filter-box {
+  display: flex;
+  align-items: center;
+  flex: 0 1 280px;
+  min-width: 80px;
+  height: 22px;
+  border: 1px solid var(--shell-border);
+  border-radius: var(--radius-s);
+  background: var(--ground);
+}
+.log-filter-box:focus-within {
+  border-color: var(--accent);
+}
+.log-filter-box.bad {
+  border-color: var(--lp-error);
+}
+.log-filter-input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0 7px;
+  border: 0;
+  outline: 0;
+  background: none;
+  color: var(--second);
+  font: inherit;
+  font-family: var(--mono, ui-monospace, monospace);
+}
+.log-filter-toggle {
+  flex: none;
+  width: 22px;
+  height: 18px;
+  margin-right: 1px;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: calc(11px * var(--ui-scale));
+  cursor: pointer;
+}
+.log-filter-toggle:hover {
+  background: var(--shell-button);
+}
+.log-filter-toggle.on {
+  background: var(--cyandim);
+  color: var(--second);
+}
+/* How many lines the filter shows. A click pauses the filter and shows
+   every line of the file, and the text is then crossed out. */
+.log-filter-count {
+  height: 22px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--radius-s);
+  background: none;
+  color: var(--second);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.log-filter-count:hover {
+  background: var(--shell-button);
+}
+.log-filter-count.paused {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+.log-filter-problem {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--lp-error);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.log-bar-levels {
+  display: inline-flex;
+  gap: 4px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+/* The number of errors, and the number of warnings: a button that shows
+   only the lines of its kind while it is on. It has the colour of its
+   kind (`.lp-error`, `.lp-warn`), and a frame of that colour while it is
+   on. LogInfoPanel.svelte shows the same two buttons. */
+.log-level {
+  height: 22px;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-s);
+  background: none;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.log-level:hover:not(:disabled) {
+  background: var(--shell-button);
+}
+.log-level.on {
+  border-color: currentColor;
+  background: color-mix(in srgb, currentColor 14%, transparent);
+}
+.log-level:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+/* While the filtered view is on screen, the lines of the file take no
+   room. They stay laid out, so that they are scrolled where they were
+   when the filter is turned off. */
+.source.filtered {
+  flex: 0 0 0;
+  height: 0;
+  visibility: hidden;
+}
+/* The filtered view (LogFilterView.svelte). It scrolls as the lines of the
+   file do, and its rows have the measures of those lines. */
+.log-filter {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--ground);
+  font-size: var(--source-font-size, 13px);
+  line-height: var(--source-line-height, 20px);
+  font-variant-ligatures: none;
+}
+.log-filter-sizer {
+  position: relative;
+  min-width: max-content;
+}
+.log-filter-rows {
+  position: absolute;
+  left: 0;
+  min-width: 100%;
+  width: max-content;
+}
+.flt-row {
+  display: block;
+  height: var(--source-line-height, 20px);
+  white-space: pre;
+}
+/* The number a row has in the file. A click shows the line in the file. */
+.flt-num {
+  display: inline-block;
+  box-sizing: content-box;
+  height: 100%;
+  margin-left: 16px;
+  padding: 0 2ch 0 1ch;
+  border: 0;
+  background: none;
+  color: var(--shell-tick);
+  font: inherit;
+  text-align: right;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.flt-num:hover {
+  color: var(--accent);
+}
+.flt-text {
+  display: inline-block;
+  tab-size: 4;
+  color: var(--ink);
+  padding-right: 24px;
+}
+.flt-hit {
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--accent) 35%, transparent);
+  color: inherit;
+}
+/* ---- the table of the log view (LogTable.svelte) */
+.log-table-toggle.on {
+  border-color: var(--accent);
+  background: var(--cyandim);
+}
+.log-table-toggle:disabled,
+.tbl-button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.log-table {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--ground);
+  font-size: var(--source-font-size, 13px);
+}
+/* While the lines of the file are on screen in place of the table, the
+   table takes no room and stays as it is. */
+.log-table.paused {
+  display: none;
+}
+.tbl-bar,
+.tbl-form {
+  flex: none;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  padding: 5px 10px 5px 14px;
+  border-bottom: 1px solid var(--shell-border-soft);
+  color: var(--muted);
+  font-size: calc(12px * var(--ui-scale));
+}
+.tbl-bar .spacer {
+  flex: 1;
+}
+.tbl-search,
+.tbl-select {
+  height: 22px;
+  padding: 0 7px;
+  border: 1px solid var(--shell-border);
+  border-radius: var(--radius-s);
+  background: var(--ground);
+  color: var(--second);
+  font: inherit;
+}
+.tbl-search {
+  width: 200px;
+  font-family: var(--mono, ui-monospace, monospace);
+}
+.tbl-search:focus,
+.tbl-select:focus {
+  border-color: var(--accent);
+  outline: 0;
+}
+/* One filter of the table, with the button that removes it. */
+.tbl-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 2px 0 8px;
+  border-radius: 11px;
+  background: var(--chip);
+  color: var(--second);
+  white-space: nowrap;
+}
+.tbl-chip-x {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  cursor: pointer;
+}
+.tbl-chip-x:hover {
+  background: var(--shell-hover);
+  color: var(--second);
+}
+.tbl-count,
+.tbl-added {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.tbl-added {
+  color: var(--accent);
+}
+.tbl-problem {
+  flex: none;
+  padding: 4px 14px;
+  color: var(--lp-error);
+  font-size: calc(12px * var(--ui-scale));
+}
+.tbl-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+/* The names of the columns. They stay at the top while the rows scroll
+   under them. The head and every row are grids with the same columns
+   (`--tbl-cols`), so the cells of a column are one under the other. */
+.tbl-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: var(--tbl-cols);
+  min-width: max-content;
+  height: calc(var(--tbl-row) + 6px);
+  border-bottom: 1px solid var(--shell-border);
+  background: var(--shell-bar);
+}
+.tbl-th {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  padding: 0 4px 0 8px;
+  color: var(--muted);
+}
+.tbl-th.num {
+  justify-content: flex-end;
+  padding: 0 2ch 0 0;
+}
+/* A column whose name is being dragged to another place is pale. The
+   column in front of which it would be put has a line at its left edge,
+   and the last column has that line at its right edge when the dragged
+   column would be put after it. */
+.tbl-th.dragging {
+  opacity: 0.45;
+}
+.tbl-th.drop-before {
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.tbl-th.drop-after {
+  box-shadow: inset -2px 0 0 var(--accent);
+}
+.tbl-sort {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  background: none;
+  color: var(--second);
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.tbl-arrow {
+  margin-left: 5px;
+  color: var(--accent);
+  font-size: 0.75em;
+}
+.tbl-sigma {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  cursor: pointer;
+}
+.tbl-sigma:hover,
+.tbl-sigma.on {
+  background: var(--shell-button);
+  color: var(--accent);
+}
+.tbl-sizer {
+  position: relative;
+  min-width: max-content;
+}
+.tbl-rows {
+  position: absolute;
+  left: 0;
+  min-width: 100%;
+  width: max-content;
+}
+.tbl-row {
+  display: grid;
+  grid-template-columns: var(--tbl-cols);
+  height: var(--tbl-row);
+  line-height: var(--tbl-row);
+  cursor: default;
+}
+.tbl-row:hover {
+  background: var(--fainter);
+}
+.tbl-row.picked {
+  background: var(--faint);
+}
+.tbl-td {
+  min-width: 0;
+  padding: 0 8px;
+  overflow: hidden;
+  color: var(--ink);
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+/* The number of the first line of a row. A click shows the line in the
+   file. */
+.tbl-td.num {
+  padding: 0 2ch 0 0;
+  border: 0;
+  background: none;
+  color: var(--shell-tick);
+  font: inherit;
+  text-align: right;
+  cursor: pointer;
+}
+.tbl-td.num:hover {
+  color: var(--accent);
+}
+/* How many more lines the entry of a row has. */
+.tbl-more {
+  margin-left: 8px;
+  padding: 0 5px;
+  border-radius: 8px;
+  background: var(--chip);
+  color: var(--muted);
+  font-size: 0.85em;
+}
+/* What a column holds. The panel lies over the top right corner of the
+   rows. */
+.tbl-panel {
+  position: absolute;
+  top: 70px;
+  right: 14px;
+  z-index: 3;
+  width: 340px;
+  max-height: calc(100% - 90px);
+  overflow: auto;
+  padding: 10px 12px 12px;
+  border: 1px solid var(--shell-border);
+  border-radius: var(--radius-s);
+  background: var(--shell-bar);
+  box-shadow: 0 10px 30px var(--drop);
+  color: var(--second);
+  font-size: calc(12px * var(--ui-scale));
+}
+.tbl-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+.tbl-panel-name {
+  font-weight: 600;
+}
+.tbl-panel-line {
+  color: var(--muted);
+}
+.tbl-numbers,
+.tbl-fields {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 2px 12px;
+  margin: 8px 0 0;
+}
+.tbl-numbers dt,
+.tbl-fields dt {
+  color: var(--muted);
+}
+.tbl-numbers dd,
+.tbl-fields dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.tbl-top {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 10px;
+}
+/* One of the most frequent values of a column, with the number of its
+   rows. The bar behind the text is as wide as the share of those rows. */
+.tbl-top-row {
+  position: relative;
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  height: 22px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 3px;
+  background: none;
+  color: var(--second);
+  font: inherit;
+  line-height: 22px;
+  text-align: left;
+  cursor: pointer;
+}
+.tbl-top-row:hover {
+  background: var(--shell-button);
+}
+.tbl-top-value {
+  position: relative;
+  z-index: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tbl-top-count {
+  position: relative;
+  z-index: 1;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.tbl-top-bar {
+  position: absolute;
+  inset: 2px auto 2px 0;
+  border-radius: 3px;
+  background: var(--cyandim);
+  opacity: 0.6;
+}
+/* The entry of the row the user clicked: its fields and all its lines. */
+.tbl-detail {
+  flex: none;
+  max-height: 40%;
+  overflow: auto;
+  padding: 8px 14px 12px;
+  border-top: 1px solid var(--shell-border);
+  background: var(--shell-bar);
+  color: var(--second);
+  font-size: calc(12px * var(--ui-scale));
+}
+.tbl-text {
+  margin: 10px 0 0;
+  color: var(--ink);
+  font: inherit;
+  font-family: var(--mono, ui-monospace, monospace);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+/* The tick of a part of the file that holds a line the syntax paints as
+   an error or a warning. These ticks have a lane of their own, left of
+   the lane of the uses of the selected name. */
+.source-tick.level {
+  right: 48px;
+  width: 5px;
+  border-radius: 1px;
+  background: var(--lp-warn);
+  opacity: 0.75;
+}
+.source-tick.level.error {
+  background: var(--lp-error);
+}
+.source-tick.level:hover {
+  width: 5px;
+  opacity: 1;
+}
+/* A place inside a line that a rule paints. */
+.lp {
+  color: var(--lp);
+}
+.lp.lp-fill {
+  background: color-mix(in srgb, var(--lp) 22%, transparent);
+  border-radius: 2px;
+}
+.lp.lp-bold {
+  font-weight: 600;
+}
+.lp.lp-italic {
+  font-style: italic;
+}
+.lp.lp-underline {
+  text-decoration: underline;
+}
+
+/* ---- the "Log syntax" section of Settings (LogSyntaxSettings.svelte) */
+/* The section has two parts, "Syntaxes" and "File associations". Each is
+   a `.syntax-area` with a heading of its own, a short text that says what
+   the part is, and one list. A line and a wide gap divide the second
+   part from the first. */
+.syntax-area {
+  margin-top: 18px;
+}
+.syntax-area + .syntax-area {
+  margin-top: 30px;
+  padding-top: 22px;
+  border-top: 1px solid var(--shell-border);
+}
+.syntax-area-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 26px;
+}
+.syntax-area-head h4 {
+  margin: 0;
+  font-size: calc(14px * var(--ui-scale));
+  color: var(--second);
+}
+.syntax-area > .why {
+  margin: 4px 0 10px;
+  font-size: calc(11px * var(--ui-scale));
+  line-height: 1.5;
+  color: var(--muted);
+}
+.syntax-area > .syntax-list + .why {
+  margin: 10px 0 0;
+}
+.syntax-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--shell-border);
+  border-radius: var(--radius-s);
+}
+.syntax-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+}
+.syntax-row + .syntax-row {
+  border-top: 1px solid var(--shell-border-soft);
+}
+.syntax-list > .why {
+  padding: 8px 10px;
+  font-size: calc(12px * var(--ui-scale));
+  color: var(--muted);
+}
+.syntax-about {
+  flex: 1;
+  min-width: 0;
+}
+.syntax-name {
+  color: var(--second);
+  font-weight: 600;
+}
+.syntax-kind {
+  margin-left: 8px;
+  color: var(--muted);
+  font-size: calc(12px * var(--ui-scale));
+}
+/* The names of the rules of a syntax, each drawn in the style of its
+   rule. */
+.syntax-rules {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin-top: 4px;
+  font-size: calc(12px * var(--ui-scale));
+}
+.syntax-problem {
+  margin-top: 4px;
+  color: var(--lp-error);
+  font-size: calc(12px * var(--ui-scale));
+}
+/* A line of "File associations": the name or pattern, an arrow, and the
+   syntax the files with that name get. The two texts have columns of one
+   width in every line, and in the last line, which holds the boxes for a
+   new line, so the arrows are under each other. */
+.syntax-files .syntax-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 16px minmax(0, 1fr) 72px;
+  gap: 10px;
+}
+.syntax-files .syntax-row > .btn {
+  justify-self: end;
+}
+.syntax-pattern {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--second);
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: calc(12px * var(--ui-scale));
+}
+.syntax-arrow {
+  color: var(--muted);
+  text-align: center;
+}
+.syntax-gets {
+  min-width: 0;
+  color: var(--ink);
+}
+.syntax-add {
+  background: var(--shell-window);
+}
+.syntax-add .input {
+  width: 100%;
+  min-width: 0;
+}
+.syntax-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+/* ---- the dialog for the text of one syntax (LogSyntaxEditor.svelte) */
+/* The dialog is drawn over the Settings dialog. It has a fixed size. Its
+   heading and its row of buttons do not scroll: the heading is the first
+   row, the two columns are the second row and take the room that is
+   left, and the buttons are the last row. */
+.scrim.syntax-editor-scrim {
+  z-index: 60;
+}
+.dialog.syntax-editor {
+  width: min(1120px, 95vw);
+  height: min(780px, 90vh);
+  max-height: none;
+  padding: 0;
+  overflow: hidden;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+}
+.syntax-editor-head {
+  padding: 18px 22px 12px;
+  border-bottom: 1px solid var(--shell-border-soft);
+}
+.syntax-editor-head .lead {
+  margin: 0;
+}
+.dialog.syntax-editor .foot {
+  margin: 0;
+  padding: 12px 22px;
+  border-top: 1px solid var(--shell-border-soft);
+}
+/* The left column takes the room the right column leaves. The right
+   column is 340 pixels wide and scrolls by itself. */
+.syntax-editor-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 340px;
+  min-height: 0;
+}
+/* The text of the syntax fills the left column down to the names of the
+   rules under it, and scrolls inside its own box. */
+.syntax-editor-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  padding: 14px 16px 12px 22px;
+}
+.dialog.syntax-editor .syntax-text {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  resize: none;
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: calc(12px * var(--ui-scale));
+  line-height: 1.5;
+  white-space: pre;
+}
+/* What the core says of the text: at most 96 pixels tall, and it scrolls
+   when a text has more that cannot be used than fits. */
+.syntax-editor-check {
+  flex: none;
+  min-height: 26px;
+  max-height: 96px;
+  overflow: auto;
+  margin-top: 6px;
+}
+.syntax-rules-label {
+  color: var(--muted);
+}
+.syntax-editor-side {
+  min-height: 0;
+  overflow: auto;
+  padding: 14px 22px 14px 6px;
+}
+.syntax-editor-side h3 {
+  margin: 0 0 8px;
+  font-size: calc(13px * var(--ui-scale));
+  color: var(--second);
+}
+.syntax-editor-side .why {
+  margin-top: 8px;
+  font-size: calc(11px * var(--ui-scale));
+  line-height: 1.5;
+  color: var(--muted);
+}
+.syntax-assist {
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--shell-border-soft);
+}
+.syntax-assist > .input {
+  display: block;
+  width: 100%;
+  resize: vertical;
+}
+.syntax-with-log {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-top: 8px;
+  font-size: calc(12px * var(--ui-scale));
+  color: var(--ink);
+}
+.syntax-assist .syntax-agent-doing,
+.syntax-answer {
+  margin: 8px 0 0;
+  font-size: calc(12px * var(--ui-scale));
+  line-height: 1.6;
+}
+.syntax-answer {
+  color: var(--ink);
+}
+.syntax-assist .syntax-problem {
+  white-space: pre-wrap;
+}
+/* The short description of the notation: each word of the notation with
+   what it means under it. */
+.syntax-notation {
+  padding-top: 14px;
+}
+.syntax-notation dl {
+  margin: 0;
+  font-size: calc(12px * var(--ui-scale));
+  line-height: 1.5;
+}
+.syntax-notation dt {
+  margin-top: 8px;
+}
+.syntax-notation dt:first-child {
+  margin-top: 0;
+}
+.syntax-notation dd {
+  margin: 2px 0 0;
+  color: var(--shell-text-2);
+}
+.syntax-notation code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--chip);
+  font-size: 0.92em;
+}
+
+/* The control of the log bar for a file that is the output of a
+   command. It has one width while the command runs and after it ended,
+   so that nothing in the bar moves when the command ends. */
+.log-command {
+  flex: none;
+  width: 64px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--shell-border);
+  border-radius: var(--radius-s);
+  background: none;
+  color: var(--second);
+  font: inherit;
+  text-align: center;
+  line-height: 20px;
+  cursor: pointer;
+}
+button.log-command:hover {
+  background: var(--shell-button);
+}
+.log-command.ended {
+  border-color: transparent;
+  color: var(--muted);
+  cursor: default;
+  font-variant-numeric: tabular-nums;
+}
+
+/* The dialogs of the log view for a command and for merging logs
+   (LogCommandDialog.svelte, LogMergeDialog.svelte). */
+.dialog.log-dialog {
+  width: min(560px, 92vw);
+}
+.log-merge-list {
+  display: grid;
+  border: 1px solid var(--shell-border-soft);
+  border-radius: 8px;
+  max-height: 220px;
+  overflow: auto;
+  margin: 0 0 12px;
+}
+.log-merge-row {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr);
+  gap: 10px;
+  align-items: center;
+  padding: 7px 12px;
+  cursor: pointer;
+  border-bottom: 1px solid var(--shell-border-soft);
+}
+.log-merge-row:last-child {
+  border-bottom: 0;
+}
+.log-merge-row span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: calc(12px * var(--ui-scale));
+}
+
+/* The dialog in which the agent writes a syntax for a log
+   (LogSyntaxAgent.svelte). It is drawn over everything else of the
+   window. */
+.scrim.syntax-agent-scrim {
+  z-index: 60;
+}
+.dialog.syntax-agent {
+  width: min(720px, 92vw);
+  max-height: 88vh;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.syntax-agent-size,
+.syntax-agent-tried,
+.syntax-agent-doing {
+  margin: 0 0 12px;
+  font-size: calc(12px * var(--ui-scale));
+  line-height: 1.6;
+  color: var(--ink);
+}
+.syntax-agent-size .btn {
+  margin-left: 8px;
+}
+.syntax-agent-doing {
+  font-family: var(--mono, ui-monospace, monospace);
+  color: var(--shell-text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dialog.syntax-agent .syntax-agent-text {
+  width: 100%;
+  height: 300px;
+  min-height: 80px;
+  flex: 0 1 auto;
+  resize: vertical;
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: calc(12px * var(--ui-scale));
+  line-height: 1.5;
+  white-space: pre;
+}
+/* The box of that dialog for what the agent should change. */
+.dialog.syntax-agent .syntax-agent-request {
+  display: block;
+  width: 100%;
+  flex: none;
+  margin: 0 0 8px;
+  resize: vertical;
+}
+.dialog.syntax-agent .syntax-agent-text + .syntax-agent-request {
+  margin-top: 10px;
+}
+.dialog.syntax-agent .warn-box ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+.dialog.syntax-agent .warn-box li {
+  white-space: pre-wrap;
+}
+
+/* The bar that says the file changed in another way than by being added
+   to, with the two things the user can do about it. */
+.log-changed {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px 7px 14px;
+  border-bottom: 1px solid var(--shell-border-soft);
+  background: color-mix(in srgb, var(--main) 12%, var(--shell-bar));
+  color: var(--second);
+  font-size: calc(12px * var(--ui-scale));
+  line-height: 1.4;
+}
+.log-changed-text {
+  flex: 1;
+}
+.log-changed-button {
+  flex: none;
+}
 /* The lines in view. They are placed at their distance from the top of the
    file, and take no room of their own: the height of `.source-sizer` alone
    decides how far the view scrolls. */
@@ -455,6 +1621,14 @@ html.dragging-handle iframe {
   align-items: center;
   padding-left: 24px;
   color: var(--main);
+}
+/* The note at the end of a line that is longer than the core gives the
+   source view. It is not part of the code, so it cannot be selected. */
+.source-long {
+  margin-left: 2ch;
+  color: var(--main);
+  user-select: none;
+  -webkit-user-select: none;
 }
 /* The marks of code navigation in the source view. SourceView.svelte gives
    each of these names the ranges of text it covers.
@@ -1908,6 +3082,19 @@ html.dragging-handle iframe {
   font-size: calc(11px * var(--ui-scale));
   font-weight: 700;
 }
+/* A file or folder that an ignore file such as `.gitignore` leaves out. The
+   tree lists it only while the eye button in the head of the Files tab is on.
+   Its icon and its name are pale, so it can be told from the other rows. */
+.row.ignored .ico,
+.row.ignored .name {
+  opacity: 0.5;
+}
+/* The eye button that shows and hides ignored files is left of the "Go to
+   file" button. The two are 2px apart, like the tabs at the other end of the
+   head, so that the head still fits a sidebar of the smallest width. */
+.side-head .ignored-toggle {
+  margin-right: -6px;
+}
 
 /* ---- the library: a heading that opens and closes it, a list that scrolls, an
    edge to drag */
@@ -2232,6 +3419,84 @@ iframe {
   height: 1px;
   margin: 4px 6px;
   background: var(--shell-border-soft);
+}
+
+/* ---- what a selected text stands for (InspectPopover.svelte) */
+/* The box is as wide as the window allows, up to 540px, and scrolls when
+   its readings are taller than the window. */
+.inspect {
+  position: fixed;
+  z-index: 60;
+  width: 540px;
+  max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
+  padding: 4px 0;
+  background: var(--shell-bar);
+  border: 1px solid var(--shell-border);
+  border-radius: var(--radius-m);
+  box-shadow: 0 12px 30px var(--drop);
+  font-size: calc(12px * var(--ui-scale));
+  line-height: 1.45;
+  outline: none;
+}
+.inspect-reading {
+  padding: 6px 10px 8px;
+}
+.inspect-reading + .inspect-reading {
+  border-top: 1px solid var(--shell-border-soft);
+}
+.inspect-title {
+  margin: 0 0 4px;
+  color: var(--muted);
+  font-size: calc(11px * var(--ui-scale));
+  font-weight: 600;
+}
+/* A row has the label, the value and the button that copies the value.
+   The label and the button have a fixed width, so the values of all rows
+   start and end in line. */
+.inspect-row {
+  display: grid;
+  grid-template-columns: 172px minmax(0, 1fr) 52px;
+  align-items: start;
+  gap: 8px;
+  padding: 2px 0;
+}
+.inspect-label {
+  color: var(--muted);
+}
+.inspect-value {
+  color: var(--second);
+  font-family: var(--mono);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  user-select: text;
+}
+/* A value of several lines, such as formatted JSON, scrolls inside the
+   row when it is taller than 220px. */
+.inspect-value.several {
+  max-height: 220px;
+  overflow: auto;
+  padding: 4px 6px;
+  border: 1px solid var(--shell-border-soft);
+  border-radius: var(--radius-s);
+}
+.inspect-copy {
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-s);
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: calc(11px * var(--ui-scale));
+  cursor: pointer;
+}
+.inspect-copy:hover,
+.inspect-copy:focus-visible {
+  background: var(--shell-button);
+  color: var(--second);
+  outline: none;
 }
 
 /* ---- the detail of a selected part, in the inspector */
@@ -2668,6 +3933,312 @@ iframe {
   overscroll-behavior: contain;
   padding: 12px 16px;
 }
+/* ---------- the info of a log (LogInfoPanel.svelte) ----------
+   A column of parts, each with a small heading: Overview, Levels, Watches,
+   Fields and Rules. */
+.log-info {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  font-size: calc(12px * var(--ui-scale));
+}
+.li-part h5 {
+  margin: 0 0 6px;
+  font-size: calc(11px * var(--ui-scale));
+  font-weight: 600;
+  color: var(--shell-text-2);
+}
+.li-hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: calc(12px * var(--ui-scale));
+}
+/* Pairs of a label and a value, one pair to a row. */
+.li-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 3px 12px;
+  margin: 0;
+}
+.li-facts dt {
+  color: var(--muted);
+}
+.li-facts dd {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.li-facts dd.mono {
+  font-family: var(--mono);
+}
+/* A button that looks like a link. */
+.li-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  cursor: pointer;
+}
+.li-link:hover {
+  text-decoration: underline;
+}
+.li-levels {
+  display: flex;
+  gap: 4px;
+  margin-left: -6px;
+}
+/* The strip that shows where in the file the errors and the warnings
+   are. The left end is the first line of the file. Each tick is one part
+   of the file that holds such a line, in the colour of its kind. */
+.li-strip {
+  position: relative;
+  height: 12px;
+  margin: 6px 0;
+  border-radius: 2px;
+  background: var(--shell-button);
+  overflow: hidden;
+}
+.li-strip-tick {
+  position: absolute;
+  top: 0;
+  width: 2px;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: var(--lp);
+  cursor: pointer;
+}
+/* One watch: a button with its name and its numbers, a button that
+   removes it, and under them the text it looks for and the last line it
+   found. A watch that found lines the user has not looked at has a line
+   of the accent colour at its left edge. */
+.li-watch {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0 4px;
+  margin: 0 -8px 4px;
+  padding: 2px 4px 4px 8px;
+  border-left: 2px solid transparent;
+  border-radius: var(--radius-s);
+}
+.li-watch.fresh {
+  border-left-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+.li-watch-open {
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--second);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.li-watch-open:disabled {
+  cursor: default;
+}
+.li-watch-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+.li-watch-open:hover:not(:disabled) .li-watch-name {
+  text-decoration: underline;
+}
+/* How many lines a watch found since the user last looked at it. The
+   number grows for a moment each time it changes. */
+.li-watch-new {
+  flex: none;
+  padding: 0 6px;
+  border-radius: 8px;
+  background: var(--accent);
+  color: var(--ground);
+  font-size: calc(11px * var(--ui-scale));
+  font-variant-numeric: tabular-nums;
+  animation: li-watch-flare 0.6s ease-out;
+}
+@keyframes li-watch-flare {
+  from {
+    transform: scale(1.15);
+  }
+  to {
+    transform: scale(1);
+  }
+}
+.li-watch-total {
+  flex: none;
+  margin-left: auto;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.li-watch-query,
+.li-watch-last,
+.li-watch-problem {
+  grid-column: 1 / -1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: calc(11px * var(--ui-scale));
+}
+.li-watch-query {
+  color: var(--muted);
+  font-family: var(--mono);
+}
+.li-watch-problem {
+  color: var(--lp-error);
+  white-space: normal;
+}
+.li-watch-last {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--shell-text-2);
+  font-family: var(--mono);
+  text-align: left;
+  cursor: pointer;
+}
+.li-watch-last:hover {
+  color: var(--second);
+}
+.li-watch-line {
+  color: var(--muted);
+}
+/* The two rows in which a watch is written: the text with its two
+   switches, and the name with the button that adds the watch. */
+.li-watch-add {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 8px;
+}
+.li-watch-box {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 24px;
+}
+.li-watch-box:first-child {
+  padding-right: 2px;
+  border: 1px solid var(--shell-border);
+  border-radius: var(--radius-s);
+}
+.li-watch-box:first-child:focus-within {
+  border-color: var(--accent);
+}
+.li-watch-input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0 7px;
+  border: 0;
+  outline: 0;
+  background: none;
+  color: var(--second);
+  font: inherit;
+}
+.li-watch-box:last-child .li-watch-input {
+  margin-right: 4px;
+  border: 1px solid var(--shell-border);
+  border-radius: var(--radius-s);
+}
+.li-watch-box:last-child .li-watch-input:focus {
+  border-color: var(--accent);
+}
+/* One field of the entries: its name, what it holds, and its most
+   frequent values. */
+.li-field {
+  margin-bottom: 10px;
+}
+.li-field-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.li-field-name {
+  font-family: var(--mono);
+  font-weight: 600;
+  color: var(--second);
+}
+.li-field-about,
+.li-field-numbers {
+  color: var(--muted);
+  font-size: calc(11px * var(--ui-scale));
+  font-variant-numeric: tabular-nums;
+}
+/* One value of a field with the number of entries that have it. The bar
+   behind the text is as wide as the share of the entries with that value
+   (`--share`). */
+.li-value {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 20px;
+  margin-top: 1px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 2px;
+  background: linear-gradient(
+    to right,
+    var(--shell-button) var(--share),
+    transparent var(--share)
+  );
+  color: var(--second);
+  font: inherit;
+  font-family: var(--mono);
+  font-size: calc(11px * var(--ui-scale));
+  text-align: left;
+  cursor: pointer;
+}
+.li-value:hover {
+  outline: 1px solid var(--shell-border);
+}
+.li-value-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.li-value-count {
+  flex: none;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.li-rule {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  height: 20px;
+}
+.li-rule-count {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+/* The dot on the tab of a file, and on its row in the tree, whose watches
+   found lines the user has not looked at. */
+.watch-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
 /* The line between the two sections. The handle that changes their shares
    lies on it. */
 .sp-split {
@@ -2838,6 +4409,22 @@ iframe {
   font-size: calc(12px * var(--ui-scale));
   line-height: 1.4;
 }
+/* The note LargeSourceView.svelte shows while the whole file is copied to
+   the clipboard. It is in the top left corner of the view, inside
+   `.source-find-holder`, clear of the box of the search on the right. */
+.source-busy {
+  position: absolute;
+  top: 8px;
+  left: 22px;
+  padding: 5px 10px;
+  border: 1px solid var(--shell-border);
+  border-radius: 8px;
+  background: var(--shell-bar);
+  box-shadow: 0 6px 18px var(--drop);
+  color: var(--muted);
+  font-size: calc(12px * var(--ui-scale));
+  line-height: 1.4;
+}
 .source-find .input {
   width: 220px;
   padding: 4px 8px;
@@ -2986,6 +4573,57 @@ iframe {
 .source-tick.use:hover {
   width: 8px;
   opacity: 1;
+}
+/* The strip the ticks of LargeSourceView.svelte are drawn on. It is at the
+   right edge of the view, as tall as the view, and has the background of
+   the view, so the text of a long line ends at its left edge and no text
+   is under a tick. LargeSourceView.svelte sets its width (`tickStrip`):
+   the strip is as wide as the lanes that have a tick need. The strip
+   takes the pointer, so a click on it does not select the text under
+   it. */
+.source-tick-margin {
+  position: absolute;
+  top: 0;
+  right: 0;
+  border-left: 1px solid var(--shell-border-soft);
+  background: var(--ground);
+  pointer-events: auto;
+}
+/* The lanes of the ticks in that view. They are narrower and closer to
+   each other than in SourceView.svelte, so the strip covers little of the
+   view. The first 12 pixels from the right edge stay free for the scroll
+   bar that macOS draws over the view while it scrolls. From there to the
+   left:
+     - errors and warnings, 4 pixels wide, 12 pixels from the edge,
+     - bookmarks, pinned lines and places the search found, 6 pixels wide,
+       18 pixels from the edge,
+     - uses of the selected name, 4 pixels wide, 26 pixels from the edge.
+   A tick keeps its width while the pointer is over it, and only gets its
+   full colour. `tickStrip` in LargeSourceView.svelte is worked out from
+   these measures. */
+.source[data-reader='chunks'] .source-tick.level,
+.source[data-reader='chunks'] .source-tick.level:hover {
+  right: 12px;
+  width: 4px;
+}
+.source[data-reader='chunks'] .source-tick,
+.source[data-reader='chunks'] .source-tick:hover,
+.source[data-reader='chunks'] .source-tick.found,
+.source[data-reader='chunks'] .source-tick.found:hover {
+  right: 18px;
+  width: 6px;
+  border-radius: 1px;
+}
+.source[data-reader='chunks'] .source-tick.use,
+.source[data-reader='chunks'] .source-tick.use:hover {
+  right: 26px;
+  width: 4px;
+}
+/* In that view the room after the end of a line is as wide as the widest
+   strip, which is 33 pixels, and 24 pixels more, so the end of the
+   longest line can be scrolled out from under the strip. */
+.source[data-reader='chunks'] .source-text {
+  padding-right: 57px;
 }
 /* The bookmark button of the toolbar, with the number of bookmarks of the
    file beside its icon. */
@@ -3984,6 +5622,20 @@ button.diff-hash:hover {
 }
 .commit-log:focus-visible .log-row.cursor {
   box-shadow: inset 0 0 0 1px var(--shell-border);
+}
+/* The row of the change whose files the user has just come back from. It
+   starts with a pale tint of the theme's main colour, keeps it for a moment,
+   and then fades to the background the row has otherwise. The tint is not
+   the grey of a row under the pointer, so the two rows can be told apart
+   while the pointer is over another row. */
+.log-row.left {
+  animation: log-row-left 1800ms ease-out;
+}
+@keyframes log-row-left {
+  0%,
+  30% {
+    background: color-mix(in srgb, var(--main) 16%, transparent);
+  }
 }
 .log-title {
   display: flex;

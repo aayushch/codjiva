@@ -9,7 +9,7 @@
       "beats": [{ "t": 1.5, "what": "invalid order dropped" }, { "t": 3.6, "what": "priority order skips the batch" }] },
     { "id": "budget", "title": "2 · The pending-bytes budget", "summary": "Soft limit starts shedding; the hard limit stops intake.",
       "beats": [{ "t": 2, "what": "soft limit, ModeShedding, low-value order shed" }, { "t": 5.4, "what": "hard limit, ErrOverloaded travels to intake" }] },
-    { "id": "flush", "title": "3 · Rewind, then the flush", "summary": "Back before the hard limit: the tick writes the batch.", "rewind": true,
-      "beats": [{ "t": 1.6, "what": "rewind to before the fork" }, { "t": 3.8, "what": "batch flushed, bytes released" }, { "t": 5.8, "what": "Close repeats the flush at the end" }] }
+    { "id": "flush", "title": "3 · Under the hard limit: the flush", "summary": "Pending bytes stay under the hard limit: the tick writes the batch.", "rewind": true,
+      "beats": [{ "t": 1.6, "what": "the hard-limit events play backwards" }, { "t": 3.8, "what": "batch flushed, bytes released" }, { "t": 5.8, "what": "Close repeats the flush at the end" }] }
   ]
 }

@@ -445,6 +445,15 @@ pub fn log(ws: &Workspace, skip: usize, limit: usize) -> Option<Log> {
     })
 }
 
+/// The full hash of the commit that is checked out in the repository of
+/// the workspace. It is another one after a commit, a checkout or a change
+/// of the last commit. Returns `None` when git cannot say (see [`branch`]).
+pub fn head(ws: &Workspace) -> Option<String> {
+    git(ws, &["rev-parse", "HEAD"])
+        .map(|hash| hash.trim().to_string())
+        .filter(|hash| !hash.is_empty())
+}
+
 /// The name of the branch that is checked out in the repository of the
 /// workspace. When no branch is checked out, it is the start of the hash of
 /// the commit that is checked out.

@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 
 /// Raised whenever a change to the prompt files could change what agents
 /// produce. It is recorded in every manifest.
-pub const PROMPT_VERSION: &str = "1.11.0";
+pub const PROMPT_VERSION: &str = "1.12.0";
 
 macro_rules! prompt_file {
     ($name:literal) => {
@@ -49,6 +49,8 @@ const USER_SUGGEST: &str = prompt_file!("user-suggest.md");
 const ASK: &str = prompt_file!("ask.md");
 const USER_ASK: &str = prompt_file!("user-ask.md");
 const USER_DISCUSSION: &str = prompt_file!("user-discussion.md");
+const SYNTAX: &str = prompt_file!("syntax.md");
+const USER_SYNTAX: &str = prompt_file!("user-syntax.md");
 
 /// The values a prompt's placeholders are filled with.
 pub type Values = BTreeMap<&'static str, String>;
@@ -153,6 +155,26 @@ pub fn system_ask() -> &'static str {
 
 pub fn user_ask(values: &Values) -> String {
     render(USER_ASK, values)
+}
+
+/// The system prompt for writing a syntax for a log file (see
+/// `syntax_agent.rs`). It stands alone, like [`system_ask`].
+pub fn system_syntax() -> &'static str {
+    SYNTAX
+}
+
+/// The user prompt for writing a syntax, or for changing one.
+///   - With a `current` value the prompt asks for a change. It holds that
+///     value, which is the text of a syntax file, and the `request` value,
+///     which is what the user wants changed. Without a `current` value it
+///     asks for a new syntax for the file named by the `path` value.
+///   - The `sample` value is the part of the log the agent sees. Without
+///     it, the prompt says that there is no sample.
+///   - With a `report` value the prompt also holds the `earlier` value,
+///     which is the file the agent wrote before, and the `report` value,
+///     which says what did not fit in that file.
+pub fn user_syntax(values: &Values) -> String {
+    render(USER_SYNTAX, values)
 }
 
 /// The paragraph that is added to the user prompt of a job that was started

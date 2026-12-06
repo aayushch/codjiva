@@ -117,7 +117,8 @@ impl Backend for ApiBackend {
         on_event: &(dyn Fn(AgentEvent) + Send + Sync),
     ) -> Result<TurnOutcome> {
         let workspace = Arc::new(Workspace::open(&turn.workspace_root)?);
-        let toolbox = ToolBox::new(workspace, turn.artifact_dir.clone());
+        let toolbox = ToolBox::new(workspace, turn.artifact_dir.clone())
+            .with_log_tools(turn.log_tools);
 
         // Continue the job's conversation if there is one, otherwise start a
         // new one.
@@ -426,6 +427,7 @@ mod tests {
             effort: None,
             max_budget_usd: None,
             customizations: false,
+            log_tools: false,
             log_path: root.join("log"),
         };
         let received = Arc::new(Mutex::new(Vec::new()));

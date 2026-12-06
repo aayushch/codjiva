@@ -1,5 +1,5 @@
 // Chapter 3: the way the run really goes. For the first 1.6 seconds the budget chapter plays
-// backwards, from the end of the fork to the moment before the hard limit. Then the flush tick
+// backwards, from the end of that chapter to the moment before the hard limit. Then the flush tick
 // writes the batch to the Store and the pending bytes fall. Close repeats this flush at the end.
 const { seg, eio, eo, eob, lerp, clamp01 } = CJ;
 
@@ -22,7 +22,7 @@ CJ.scene('flush', {
     this.rh = ctx.q('rh');
   },
   render(t, ctx) {
-    // Rewind: `u` is the time of the budget chapter that is shown, running from 7.8 back to 4.4.
+    // While `rewinding`, `u` is the time of the budget chapter that is shown, running from 7.8 back to 4.4.
     const rewinding = t < 1.6;
     const u = rewinding ? lerp(7.8, 4.4, eio(t / 1.6)) : 4.4;
 
@@ -44,7 +44,7 @@ CJ.scene('flush', {
     this.rs.style.opacity = 0;
     this.rh.style.opacity = rewinding && u > 5.2 && u < 6.2 ? 0.8 * Math.sin(seg(u, 5.2, 6.2) * Math.PI) : 0;
 
-    // The warning of the fork travels back along the wire and shrinks into the hard mark.
+    // The ErrOverloaded warning travels back along the wire and shrinks into the hard mark.
     const pop = seg(u, 5.5, 6.0);
     CJ.place(this.wn, ctx.routes.error(eio(seg(u, 5.8, 7.3))), lerp(0.3, 1.25, eob(pop, 1.8)), rewinding && pop > 0 ? 1 - eo(seg(u, 7.3, 7.7)) : 0);
 

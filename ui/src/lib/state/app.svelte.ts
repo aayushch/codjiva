@@ -28,6 +28,7 @@ import {
   type ChangeLines,
   type Scope,
   type Settings,
+  type SyntaxInfo,
   type TreeEntry,
   type ViewName,
   type ViewSuggestion,
@@ -59,6 +60,7 @@ import {
   type TrailStop,
 } from '$lib/trail';
 import { isPicture, previewKindOf, type PreviewKind } from '$lib/preview';
+import { GitPace } from '$lib/git-pace';
 import { gitMarks, NO_MARKS } from '$lib/gitStatus';
 import {
   isChangeTab,
@@ -70,6 +72,7 @@ import {
 import { changes } from './changes.svelte';
 import { diffs } from './diffs.svelte';
 import { search } from './search.svelte';
+import { watches } from './watches.svelte';
 import {
   newJob,
   reduceJob,
@@ -254,6 +257,10 @@ export type TrailVia =
   | { kind: 'follow'; from: string; to: Followed; parent?: number | null }
   | { kind: 'stop'; id: number };
 
+// How long no source file of a shown artifact must have changed before the
+// artifact is checked again for being stale.
+const STALE_QUIET_MS = 1000;
+
 // The name the user selected in the source view, with what navigation knows
 // about it.
 //   - `path` is the file the name was selected in.
@@ -365,6 +372,11 @@ class AppState {
   // removes it.
   menu = $state<Menu | null>(null);
 
+  // The text whose readings InspectPopover.svelte shows, and the point of
+  // the window its box opens at. Null while that box is closed.
+  // `openInspect` shows the box and `closeInspect` removes it.
+  inspecting = $state<{ x: number; y: number; text: string } | null>(null);
+
   dialog = $state<Dialog>(null);
   // What to do after the user has answered the .gitignore question.
   private afterGitignore: (() => void) | null = null;
@@ -388,7 +400,10 @@ class AppState {
   apiProviders = $state<ApiProvider[]>([]);
 
   // Every artifact of the open workspace.
-  artifacts = $state<ArtifactSummary[]>([]);
+  // The list is replaced as a whole and is never changed in place, so it
+  // is kept without the tracking of each artifact's fields. A folder can
+  // have thousands of artifacts.
+  artifacts = $state.raw<ArtifactSummary[]>([]);
   // The visual and the film of the selected file, where they have been made.
   // An artifact with a `scope` is about a part of a file and is none of
   // these. It is shown in the panel beside the source view (see `scope`).
@@ -781,6 +796,17 @@ class AppState {
         this.validateQueue.push(request);
       });
       await api.onMenuOpenFolder(() => this.pickAndOpen());
+      await api.onSyntaxChanged(() => void this.loadSyntaxes());
+      await api.onLogCommandEnded((ended) => {
+        this.commandsEnded++;
+        const name = ended.relPath.split('/').pop();
+        this.notify(
+          ended.code == null
+            ? `The command of ${name} was stopped`
+            : `The command of ${name} ended with exit code ${ended.code}`,
+        );
+      });
+      void this.loadSyntaxes();
       // The folder that was open when the app last stopped is opened again,
       // with the tabs it had then (see `restoreSession`).
       const last = await api.workspaceLast();
@@ -803,7 +829,121 @@ class AppState {
     this.agentsLoaded = true;
   }
 
-  async reloadArtifacts() {
+  // The read of the artifacts that is under way, or null when none is.
+  private artifactsReading: Promise<void> | null = null;
+  // True when `reloadArtifacts` was called while a read was under way.
+  private artifactsAgain = false;
+
+  // Reads the artifacts of the open workspace again, with whether each is
+  // stale. The core takes a moment for this in a folder with many
+  // artifacts, so it is asked by one call at a time.
+  //   - When no read is under way, one is started.
+  //   - When a read is under way, no second one is started beside it. The
+  //     artifacts are read once more when that read is done, because they
+  //     may have changed after the core read them.
+  // The promise that is returned is settled when a read that began after
+  // the call is done, so the caller can use `artifacts` after it.
+  reloadArtifacts(): Promise<void> {
+    if (this.artifactsReading) {
+      this.artifactsAgain = true;
+      return this.artifactsReading;
+    }
+    this.artifactsReading = (async () => {
+      try {
+        do {
+          this.artifactsAgain = false;
+          await this.readArtifacts();
+        } while (this.artifactsAgain);
+      } finally {
+        this.artifactsReading = null;
+      }
+    })();
+    return this.artifactsReading;
+  }
+
+  // The ids of the artifacts whose staleness the window shows as it is
+  // now, joined by line breaks:
+  //   - every artifact of the selected file or folder, and of a part of
+  //     the selected file,
+  //   - the artifact on screen (`currentArtifact`), which can be a pipeline,
+  //   - the visual in the panel beside the source view (`scopeArtifactId`).
+  // Whether any other artifact is stale is what its last check found. The
+  // value is one text, so that what reads it runs again only when the set
+  // of ids is another one.
+  shownArtifactKey = $derived.by(() => {
+    const ids = new Set<string>();
+    const selected = this.selected;
+    if (selected)
+      for (const artifact of this.artifacts)
+        if (
+          artifact.kind !== 'pipeline' &&
+          (artifact.subject.includes(selected) ||
+            artifact.scope?.path === selected)
+        )
+          ids.add(artifact.id);
+    if (this.currentArtifact) ids.add(this.currentArtifact.id);
+    if (this.scopeArtifactId) ids.add(this.scopeArtifactId);
+    return [...ids].sort().join('\n');
+  });
+
+  // The artifacts of `shownArtifactKey`.
+  private shownArtifacts(): ArtifactSummary[] {
+    const ids = new Set(this.shownArtifactKey.split('\n'));
+    return this.artifacts.filter((artifact) => ids.has(artifact.id));
+  }
+
+  // Called by App.svelte when `shownArtifactKey` has changed: each shown
+  // artifact is checked for being stale, and the folders of its source
+  // files are watched from now on.
+  artifactsShown() {
+    for (const artifact of this.shownArtifacts())
+      void this.checkArtifact(artifact.id);
+    void this.syncWatched();
+  }
+
+  // Asks the core whether the artifact `id` is stale now and puts the
+  // answer in `artifacts`. Nothing changes when the artifact is as the
+  // list has it, and when it has been deleted meanwhile.
+  async checkArtifact(id: string) {
+    const root = this.workspace?.root;
+    try {
+      const now = await api.artifactCheck(id);
+      if (this.workspace?.root !== root) return;
+      const at = this.artifacts.findIndex((one) => one.id === id);
+      if (at < 0) return;
+      if (JSON.stringify(this.artifacts[at]) === JSON.stringify(now)) return;
+      this.artifacts = this.artifacts.map((one, i) => (i === at ? now : one));
+    } catch {
+      // An artifact that was deleted meanwhile cannot be checked. The next
+      // read of the artifacts leaves it out.
+    }
+  }
+
+  // The ids of the shown artifacts of which a source file has changed on
+  // disk and that have not been checked since.
+  private staleDue = new Set<string>();
+  private staleTimer: ReturnType<typeof setTimeout> | null = null;
+
+  // Called with the files of a report of changes on disk. A shown artifact
+  // that was made from one of them is checked again once no such file has
+  // changed for STALE_QUIET_MS. A file that is written to all the time is
+  // then not read again for every write.
+  private sourcesChanged(paths: Set<string>) {
+    for (const artifact of this.shownArtifacts())
+      if (artifact.sources.some((source) => paths.has(source)))
+        this.staleDue.add(artifact.id);
+    if (!this.staleDue.size) return;
+    if (this.staleTimer) clearTimeout(this.staleTimer);
+    this.staleTimer = setTimeout(() => {
+      this.staleTimer = null;
+      const due = [...this.staleDue];
+      this.staleDue.clear();
+      for (const id of due) void this.checkArtifact(id);
+    }, STALE_QUIET_MS);
+  }
+
+  // The work of `reloadArtifacts`: one read of the artifacts.
+  private async readArtifacts() {
     if (!this.workspace) return;
     try {
       this.artifacts = await api.artifactList();
@@ -1061,6 +1201,7 @@ class AppState {
         selected: selected && isChangeTab(selected) ? null : selected,
         bookmarks: $state.snapshot(this.bookmarks),
         pins: $state.snapshot(this.pins),
+        logFiles: Object.keys(this.logFiles),
         trail: this.trail,
       })
       .catch(() => {});
@@ -1255,6 +1396,101 @@ class AppState {
   pins = $state<Record<string, Bookmark[]>>({});
   allPins = $derived(listedPins(this.pins));
 
+  // The files of the open workspace that the user told the app to treat
+  // as logs, by their path inside the workspace. The user turns this on
+  // and off for a file with the log button of the toolbar. The app never
+  // decides by itself that a file is a log.
+  //
+  // What it changes for a file:
+  //   - Its Source view is LargeSourceView.svelte whatever its size, with
+  //     the bar of the log view above the code.
+  //   - That view follows the file while it is on screen: lines that are
+  //     added to the file on disk appear in the view (`api.fileWatch`).
+  //   - The core leaves the changes of the file out of what
+  //     `api.onFsChanged` reports, so `onFsChanged` does not run for it
+  //     (`api.logFilesSet`).
+  //
+  // The list is kept with the file tabs on this computer, and is not
+  // written into the workspace.
+  logFiles = $state<Record<string, true>>({});
+
+  // The line syntaxes: the ones that ship with the app and the files of
+  // the user (see `SyntaxInfo` in ipc/types.ts). `loadSyntaxes` reads them.
+  syntaxes = $state.raw<SyntaxInfo[]>([]);
+  // Goes up whenever a syntax file or the list that says which file gets
+  // which syntax changed. The log view then asks again which syntax its
+  // file gets.
+  syntaxTick = $state(0);
+  // The section the Settings dialog shows when it is opened next, or null
+  // for its first section. Settings.svelte reads it once and clears it.
+  settingsSection = $state<string | null>(null);
+
+  // Reads the line syntaxes from the core again.
+  async loadSyntaxes() {
+    try {
+      this.syntaxes = await api.syntaxList();
+    } catch {
+      // The log view shows its lines without the colours of a syntax.
+    }
+    this.syntaxTick++;
+  }
+
+  // Opens the Settings dialog on the section with the id `section` (see
+  // SECTIONS in Settings.svelte).
+  openSettings(section: string) {
+    this.settingsSection = section;
+    this.dialog = 'settings';
+  }
+
+  // True when the user treats the file at `path` as a log.
+  isLog(path: string | null): boolean {
+    return !!path && !!this.logFiles[path];
+  }
+
+  // The dialog of the log view that is open, or null.
+  //   - `command`: LogCommandDialog.svelte, in which the user types a
+  //     command that runs in the folder `dir`.
+  //   - `merge`: LogMergeDialog.svelte, in which the user chooses the
+  //     logs that are merged with the log at `path`.
+  logDialog = $state<
+    { kind: 'command'; dir: string } | { kind: 'merge'; path: string } | null
+  >(null);
+  // The file whose log view keeps to the end of the file from the moment
+  // it is shown, or null. LargeSourceView.svelte sets it to null when it
+  // has shown that file.
+  followOnOpen: string | null = null;
+  // Counts the commands that ended whose output the log view follows.
+  // LargeSourceView.svelte reads the state of its command again when the
+  // count changes.
+  commandsEnded = $state(0);
+
+  // Shows the file at `path`, which the app wrote in `.codjiva/logs`, in
+  // the log view. With `follow`, the view keeps to the end of the file.
+  openSpool(path: string, follow = false) {
+    if (!this.logFiles[path]) this.toggleLog(path);
+    this.followOnOpen = follow ? path : null;
+    void this.selectFile(path);
+  }
+
+  // Unpacks the gzip file at `path` and shows its content in the log
+  // view.
+  async unpackLog(path: string) {
+    this.notify(`Unpacking ${path.split('/').pop()}…`);
+    try {
+      this.openSpool(await api.logUnpack(path));
+    } catch (error) {
+      this.fail(error);
+    }
+  }
+
+  // Turns the log view of the file at `path` on, or off when it is on.
+  toggleLog(path: string) {
+    if (this.logFiles[path]) delete this.logFiles[path];
+    else this.logFiles[path] = true;
+    void api.logFilesSet(Object.keys(this.logFiles)).catch(() => {});
+    this.saveSession();
+  }
+
   // The pinned lines of the file at `path`. A file without any gives the
   // same empty list every time.
   pinsOf(path: string): Bookmark[] {
@@ -1339,6 +1575,10 @@ class AppState {
       selected = session.selected;
       this.bookmarks = session.bookmarks ?? {};
       this.pins = session.pins ?? {};
+      this.logFiles = Object.fromEntries(
+        (session.logFiles ?? []).map((path) => [path, true as const]),
+      );
+      void api.logFilesSet(Object.keys(this.logFiles)).catch(() => {});
       this.trail = trailFromSaved(session.trail);
     } catch {
       return;
@@ -1357,7 +1597,7 @@ class AppState {
   private async tabExists(path: string) {
     if (!path.endsWith('/')) return this.fileOrPipelineExists(path);
     try {
-      await api.treeChildren(path.slice(0, -1));
+      await api.treeChildren(path.slice(0, -1), false);
       return true;
     } catch {
       return false;
@@ -1568,6 +1808,16 @@ class AppState {
 
   closeMenu() {
     this.menu = null;
+  }
+
+  // Shows what `text` stands for in a box at the point (`x`, `y`) of the
+  // window (see InspectPopover.svelte).
+  openInspect(x: number, y: number, text: string) {
+    this.inspecting = { x, y, text };
+  }
+
+  closeInspect() {
+    this.inspecting = null;
   }
 
   // Puts the path of a file or folder of the workspace on the clipboard.
@@ -2335,9 +2585,17 @@ class AppState {
   );
   // True while git is being asked for the changes.
   private gitAsking = false;
-  // How many times git has answered `refreshGit` for the open workspace.
-  // The list of commits in the sidebar is read again whenever this number
-  // changes, because a commit may have been made meanwhile.
+  // What git answered last for the open workspace: the changed files, the
+  // branch and the commit that is checked out, as one text. Empty before
+  // the first answer.
+  private gitAnswer = '';
+  // Decides when git is asked after files changed on disk (see
+  // lib/git-pace.ts).
+  private gitPace = new GitPace(() => void this.refreshGit());
+  // How many times git has given `refreshGit` another answer than the
+  // time before, for the open workspace. The list of commits in the
+  // sidebar is read again whenever this number changes, because a commit
+  // may have been made meanwhile.
   gitChecks = $state(0);
   // True when `refreshGit` was called while git was being asked. Git is
   // then asked once more when the answer arrives, because the files may
@@ -2346,9 +2604,9 @@ class AppState {
 
   // Asks git for the changed files of the workspace and for the branch that
   // is checked out, and keeps the answers in `gitEntries` and `gitBranch`.
-  // It is called when a folder is opened, when a watched folder changes on
-  // disk, and when the window comes to the front. Git is asked by one call
-  // at a time.
+  // It is called when a folder is opened and when the window comes to the
+  // front. After changes on disk, `gitPace` decides when it is called. Git
+  // is asked by one call at a time.
   async refreshGit() {
     if (!this.workspace) return;
     if (this.gitAsking) {
@@ -2360,12 +2618,18 @@ class AppState {
     try {
       // A failure to read the branch leaves the title bar without one. The
       // changed files are still shown.
-      const [entries, branch] = await Promise.all([
+      const [entries, branch, head] = await Promise.all([
         api.gitStatus(),
         api.gitBranch().catch(() => null),
+        api.gitHead().catch(() => null),
       ]);
       // The answer is dropped when another folder was opened meanwhile.
-      if (this.workspace?.root === root) {
+      // It is also dropped when git says what it said last time, so that
+      // the file tree and the list of commits are not made again for
+      // nothing.
+      const answer = JSON.stringify([entries, branch, head]);
+      if (this.workspace?.root === root && answer !== this.gitAnswer) {
+        this.gitAnswer = answer;
         this.gitEntries = entries ?? [];
         this.gitRepo = entries != null;
         this.gitBranch = branch ?? '';
@@ -2404,6 +2668,7 @@ class AppState {
   async openWorkspace(path: string) {
     try {
       const info = await api.workspaceOpen(path);
+      void watches.load();
       this.children = {};
       this.expanded = {};
       this.selected = null;
@@ -2411,10 +2676,14 @@ class AppState {
       this.openFiles = [];
       this.bookmarks = {};
       this.pins = {};
+      this.logFiles = {};
       this.forgetTrail();
       this.gitEntries = [];
       this.gitRepo = false;
       this.gitBranch = '';
+      this.gitAnswer = '';
+      this.gitPace.reset();
+      this.staleDue.clear();
       this.diffs = {};
       diffs.reset();
       changes.reset();
@@ -2451,16 +2720,21 @@ class AppState {
 
   async closeWorkspace() {
     await api.workspaceClose();
+    watches.clear();
     this.workspace = null;
     this.selected = null;
     this.fileInfo = null;
     this.openFiles = [];
     this.bookmarks = {};
     this.pins = {};
+    this.logFiles = {};
     this.forgetTrail();
     this.gitEntries = [];
     this.gitRepo = false;
     this.gitBranch = '';
+    this.gitAnswer = '';
+    this.gitPace.reset();
+    this.staleDue.clear();
     this.diffs = {};
     diffs.reset();
     changes.reset();
@@ -2475,22 +2749,68 @@ class AppState {
   }
 
   private async loadDir(dir: string) {
-    this.children[dir] = await api.treeChildren(dir);
+    this.children[dir] = await api.treeChildren(
+      dir,
+      !!this.settings?.showIgnoredFiles,
+    );
   }
 
-  // Tells the core which folders to watch: the root, every expanded folder, and
-  // the folder of every file an artifact was made from, so that an edit to such
-  // a file is noticed even when its folder is closed in the tree.
-  private async syncWatched() {
-    const dirs = new Set<string>([
-      '',
-      ...Object.keys(this.expanded).filter((dir) => this.expanded[dir]),
-    ]);
-    for (const artifact of this.artifacts)
-      for (const source of artifact.sources) dirs.add(parentOf(source));
-    if (this.selectedIsFolder && this.selected)
-      dirs.add(this.selected.slice(0, -1));
-    await api.watchDirs([...dirs]);
+  // Switches between a file tree that leaves out what the ignore files such
+  // as `.gitignore` name, and a tree that lists those files and folders too.
+  // The choice is kept in the settings. Every folder the tree has loaded is
+  // read again, so the rows change at once.
+  async toggleIgnoredFiles() {
+    if (!this.settings) return;
+    await this.saveSettings({
+      ...this.settings,
+      showIgnoredFiles: !this.settings.showIgnoredFiles,
+    });
+    await Promise.all(
+      Object.keys(this.children).map((dir) =>
+        // A folder that is gone, or that is inside a folder the tree no
+        // longer lists, is skipped.
+        this.loadDir(dir).catch(() => {}),
+      ),
+    );
+  }
+
+  // The call of `syncWatched` that is under way, or null when none is.
+  private watchSyncing: Promise<void> | null = null;
+  // True when `syncWatched` was called while a call was under way.
+  private watchAgain = false;
+
+  // Tells the core which folders to watch: the root, every expanded folder,
+  // the selected folder, and the folder of every source file of the shown
+  // artifacts (`shownArtifactKey`), so that an edit to such a file is
+  // noticed even when its folder is closed in the tree.
+  //
+  // The core is told by one call at a time. A call while one is under way
+  // makes the folders be sent once more when it is done, so the core always
+  // ends with the newest set.
+  private syncWatched(): Promise<void> {
+    if (this.watchSyncing) {
+      this.watchAgain = true;
+      return this.watchSyncing;
+    }
+    this.watchSyncing = (async () => {
+      try {
+        do {
+          this.watchAgain = false;
+          const dirs = new Set<string>([
+            '',
+            ...Object.keys(this.expanded).filter((dir) => this.expanded[dir]),
+          ]);
+          for (const artifact of this.shownArtifacts())
+            for (const source of artifact.sources) dirs.add(parentOf(source));
+          if (this.selectedIsFolder && this.selected)
+            dirs.add(this.selected.slice(0, -1));
+          await api.watchDirs([...dirs]);
+        } while (this.watchAgain);
+      } finally {
+        this.watchSyncing = null;
+      }
+    })();
+    return this.watchSyncing;
   }
 
   async toggleDir(dir: string) {
@@ -2710,10 +3030,17 @@ class AppState {
   // for the changed files again. The core is also asked to look for changed
   // files, at most once in five seconds.
   windowFocused() {
-    void this.refreshGit();
+    this.gitPace.focused();
     if (!this.workspace || Date.now() - this.lastNavRefresh < 5000) return;
     this.lastNavRefresh = Date.now();
     api.navRefresh().catch(() => {});
+  }
+
+  // Called when the window stops being the front window. Git is asked for
+  // the changed files then only while reports of changes on disk have no
+  // effect on it (see lib/git-pace.ts).
+  windowBlurred() {
+    this.gitPace.blurred();
   }
 
   // Opens the quick-open dialog. With `symbols` it starts as a search for
@@ -2899,41 +3226,96 @@ class AppState {
     }
   }
 
-  private async onFsChanged(changes: Changes) {
-    // A file that changed on disk may have another git status now.
-    void this.refreshGit();
+  // The reports of changes on disk that have arrived and are not handled
+  // yet, as one: the folders and the files of all of them, and whether one
+  // of them had `entriesChanged` or `git`. Null when there is none.
+  private fsPending: {
+    dirs: Set<string>;
+    paths: Set<string>;
+    entriesChanged: boolean;
+    git: boolean;
+  } | null = null;
+  // True while `handleFsChanges` runs.
+  private fsHandling = false;
+
+  // Called for every report of changes on disk. The report is added to
+  // `fsPending`. Reports that arrive while earlier ones are being handled
+  // are handled together afterwards, so many reports in a short time, as
+  // after a checkout of another branch, do not each start work of their
+  // own.
+  private onFsChanged(changes: Changes) {
+    const pending = (this.fsPending ??= {
+      dirs: new Set(),
+      paths: new Set(),
+      entriesChanged: false,
+      git: false,
+    });
+    for (const dir of changes.dirs) pending.dirs.add(dir);
+    for (const path of changes.paths) pending.paths.add(path);
+    pending.entriesChanged ||= changes.entriesChanged;
+    pending.git ||= changes.git;
+    if (!this.fsHandling) void this.handleFsChanges();
+  }
+
+  // Handles `fsPending` until no report is left.
+  private async handleFsChanges() {
+    this.fsHandling = true;
     try {
-      for (const dir of changes.dirs) {
-        if (this.children[dir]) await this.loadDir(dir);
+      while (this.fsPending) {
+        const { dirs, paths, entriesChanged, git } = this.fsPending;
+        this.fsPending = null;
+        // A changed file that git does not ignore may have another git
+        // status now.
+        if (git) this.gitPace.changed();
+        this.sourcesChanged(paths);
+        await this.applyFsChanges(dirs, paths, entriesChanged);
       }
-      // A file that was deleted loses its file tab. Whether a file is still
-      // there is read from the entries of its folder, so a file whose folder
-      // is not loaded is left alone. If the deleted file was on screen,
+    } finally {
+      this.fsHandling = false;
+    }
+  }
+
+  // Brings the file tree, the file tabs and the file on screen up to date
+  // with changes on disk in the folders `dirs` to the files `paths`.
+  private async applyFsChanges(
+    dirs: Set<string>,
+    paths: Set<string>,
+    entriesChanged: boolean,
+  ) {
+    try {
+      // A folder of the tree is read again when a file was added to it,
+      // removed from it or renamed in it. It is also read again when an
+      // ignore file changed, because the tree shows which entries are
+      // ignored. A change of the content of other files leaves the rows
+      // of the tree as they are.
+      const rules = [...paths].some((path) => path.endsWith('.gitignore'));
+      if (entriesChanged || rules)
+        for (const dir of dirs) if (this.children[dir]) await this.loadDir(dir);
+      // A file that was deleted loses its file tab. A file can only be gone
+      // when the names in a folder changed. Whether a file is still there
+      // is read from the entries of its folder, so a file whose folder is
+      // not loaded is left alone. If the deleted file was on screen,
       // closing its tab shows the tab next to it.
-      for (const path of changes.paths) {
-        if (!this.openFiles.some((file) => file.path === path)) continue;
-        const siblings = this.children[parentOf(path)];
-        if (!siblings || siblings.some((e) => e.relPath === path)) continue;
-        await this.closeOpenFile(path);
+      for (const file of entriesChanged ? [...this.openFiles] : []) {
+        if (!paths.has(file.path)) continue;
+        const siblings = this.children[parentOf(file.path)];
+        if (!siblings || siblings.some((e) => e.relPath === file.path))
+          continue;
+        await this.closeOpenFile(file.path);
       }
       // A change tab that compares with the file on disk reads the file
       // again when it changed.
       const onDisk = this.selectedChange?.file.new;
-      if (onDisk?.commit === null && changes.paths.includes(onDisk.path))
+      if (onDisk?.commit === null && paths.has(onDisk.path))
         this.sourceRefresh++;
-      if (this.selected && changes.paths.includes(this.selected)) {
-        this.fileInfo = await api.fileInfo(this.selected);
+      const selected = this.selected;
+      if (selected && paths.has(selected)) {
+        const info = await api.fileInfo(selected);
+        if (this.selected !== selected) return;
+        this.fileInfo = info;
         this.sourceRefresh++;
-        void this.loadSuggestion(this.selected);
+        void this.loadSuggestion(selected);
       }
-      // A changed source file may have made an artifact stale, or current
-      // again.
-      if (
-        this.artifacts.some((a) =>
-          a.sources.some((source) => changes.paths.includes(source)),
-        )
-      )
-        await this.reloadArtifacts();
     } catch {
       // A folder that was deleted while it was being re-read is not worth
       // reporting: the next change event for its parent removes it from the

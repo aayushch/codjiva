@@ -134,6 +134,81 @@ pub fn of_workspace(ws: &Workspace) -> Option<Vec<StatusEntry>> {
     Some(parse(&output, prefix.trim_end_matches(['\n', '\r'])))
 }
 
+/// The paths of `paths` that git ignores, or `None` when git cannot say:
+/// git is not installed, or the workspace folder is not inside a
+/// repository. A file that git tracks is never among them, whatever the
+/// ignore files say, because git does not treat a tracked file as ignored.
+fn ignored_among(ws: &Workspace, paths: &[&String]) -> Option<Vec<String>> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let mut child = Command::new("git")
+        .arg("-C")
+        .arg(ws.root())
+        .args(["check-ignore", "-z", "--stdin"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut stdin = child.stdin.take()?;
+    let asked: Vec<u8> = paths
+        .iter()
+        .flat_map(|path| path.bytes().chain([0]))
+        .collect();
+    // The paths are written on another thread, so that git cannot block
+    // on a full pipe of its answers while this thread still writes.
+    let writer = std::thread::spawn(move || {
+        let _ = stdin.write_all(&asked);
+    });
+    let output = child.wait_with_output().ok()?;
+    let _ = writer.join();
+    // Git exits with 1 when it ignores none of the paths, and with
+    // another number when it cannot answer.
+    matches!(output.status.code(), Some(0 | 1)).then(|| {
+        String::from_utf8_lossy(&output.stdout)
+            .split('\0')
+            .filter(|path| !path.is_empty())
+            .map(str::to_string)
+            .collect()
+    })
+}
+
+/// True when at least one of `paths` is a file that git does not ignore.
+/// The app asks this for the files of a report of changes on disk, to
+/// decide whether `git status` may say something else now.
+///
+/// Whether git ignores a path is asked of git once and is then kept, so a
+/// file that changes all the time costs one question. What is kept is
+/// dropped when one of `paths` is a `.gitignore` file, because that file
+/// decides the answers. Returns false when git cannot say (see
+/// `ignored_among`).
+pub fn has_unignored(ws: &Workspace, paths: &[String]) -> bool {
+    let kept = || ws.git_ignored.lock().expect("the lock is not poisoned");
+    let is_rules =
+        |path: &String| path.rsplit('/').next() == Some(".gitignore");
+    if paths.iter().any(is_rules) {
+        kept().clear();
+    }
+    let unknown: Vec<&String> = {
+        let kept = kept();
+        paths
+            .iter()
+            .filter(|path| !kept.contains_key(*path))
+            .collect()
+    };
+    if !unknown.is_empty() {
+        let Some(ignored) = ignored_among(ws, &unknown) else {
+            return false;
+        };
+        let mut kept = kept();
+        for path in unknown {
+            kept.insert(path.clone(), ignored.contains(path));
+        }
+    }
+    let kept = kept();
+    paths.iter().any(|path| kept.get(path) == Some(&false))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -264,6 +339,44 @@ mod tests {
                 entry("src/staged.go", FileStatus::Added),
             ]
         );
+    }
+
+    #[test]
+    fn a_report_of_ignored_files_only_does_not_ask_for_the_status() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        run(root, &["init", "-q"]);
+        fs::create_dir_all(root.join("logs")).unwrap();
+        fs::write(root.join(".gitignore"), "*.log\n").unwrap();
+        fs::write(root.join("tracked.log"), "kept\n").unwrap();
+        fs::write(root.join("a.go"), "package a\n").unwrap();
+        run(root, &["add", "-f", "tracked.log", "a.go", ".gitignore"]);
+        let ws = Workspace::open(root).unwrap();
+        let asks = |paths: &[&str]| {
+            let paths: Vec<String> =
+                paths.iter().map(|p| p.to_string()).collect();
+            has_unignored(&ws, &paths)
+        };
+        assert!(!asks(&["logs/app.log", "debug.log"]));
+        assert!(asks(&["logs/app.log", "a.go"]));
+        assert!(asks(&["new.txt"]));
+        // Git tracks this file, so it is not ignored, whatever its name.
+        assert!(asks(&["tracked.log"]));
+        // The answer is kept, so it stays the same while the ignore file
+        // has other content and no report has named that file.
+        fs::write(root.join(".gitignore"), "*.txt\n").unwrap();
+        assert!(!asks(&["debug.log"]));
+        assert!(asks(&[".gitignore"]));
+        assert!(asks(&["debug.log"]));
+        assert!(!asks(&["new.txt"]));
+    }
+
+    #[test]
+    fn a_folder_without_a_repository_asks_for_no_status() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("a.go"), "package a\n").unwrap();
+        let ws = Workspace::open(dir.path()).unwrap();
+        assert!(!has_unignored(&ws, &["a.go".to_string()]));
     }
 
     #[test]

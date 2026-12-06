@@ -1,0 +1,35 @@
+# Colours for a log whose lines name a level, such as ERROR or WARN.
+# A line that names no level is left as it is.
+name = "Log levels"
+
+[[rule]]
+name = "error"
+words = ["ERROR", "ERR", "FATAL", "CRITICAL", "CRIT", "PANIC", "SEVERE"]
+paint = "line"
+style = "error"
+
+[[rule]]
+name = "warning"
+words = ["WARN", "WARNING"]
+paint = "line"
+style = "warn"
+
+[[rule]]
+name = "debug"
+words = ["DEBUG", "TRACE"]
+paint = "line"
+style = "debug"
+
+[[rule]]
+name = "time"
+match = '{{iso8601}}'
+paint = "match"
+style = "dim"
+
+# The table of the log view: a time, a level and the rest of the line.
+[record]
+pattern = '^(?P<time>{{iso8601}})\s+(?P<level>{{level}})\s+(?P<message>.*)$'
+
+[[record.field]]
+name = "time"
+type = "time"

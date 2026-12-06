@@ -27,6 +27,17 @@
 //!     have a visual.
 //!   - `CODJIVA_SELFCHECK_COMPOSE_FILM`: set to 1 to make that pipeline a film,
 //!     not a still pipeline.
+//!   - `CODJIVA_SELFCHECK_LARGE`: a file of that workspace of more than
+//!     2 MiB, to check the reader for large files with.
+//!   - `CODJIVA_SELFCHECK_GROW`: set to 1 to also add lines to the end of
+//!     that file while it is open, as a program that writes a log does.
+//!     This changes the file.
+//!   - `CODJIVA_SELFCHECK_STORM`: set to 1 for a workspace in which every
+//!     file has a film. The tour then measures how long the app takes to
+//!     answer while the folder opens and while a command changes every
+//!     file under `src/`. This changes the files.
+//!   - `CODJIVA_SELFCHECK_COPY`: set to 1 to also copy that file to the
+//!     system clipboard. This replaces what the clipboard holds.
 //!
 //! The job runs with whatever agent the app would use. Setting
 //! `CODJIVA_REPLAY_DIR` as well makes that a recorded session, so the whole
@@ -54,6 +65,10 @@ pub struct SelfCheckConfig {
     compose: Vec<String>,
     compose_film: bool,
     length: Option<u32>,
+    large: Option<String>,
+    copy: bool,
+    grow: bool,
+    storm: bool,
 }
 
 /// Returns the self-check settings, or `None` when the app was started
@@ -80,6 +95,12 @@ pub fn selfcheck_config(app: AppHandle) -> Option<SelfCheckConfig> {
         cancel_after: std::env::var("CODJIVA_SELFCHECK_CANCEL_AFTER")
             .ok()
             .and_then(|v| v.parse().ok()),
+        copy: std::env::var("CODJIVA_SELFCHECK_COPY").is_ok_and(|v| v == "1"),
+        grow: std::env::var("CODJIVA_SELFCHECK_GROW").is_ok_and(|v| v == "1"),
+        storm: std::env::var("CODJIVA_SELFCHECK_STORM").is_ok_and(|v| v == "1"),
+        large: std::env::var("CODJIVA_SELFCHECK_LARGE")
+            .ok()
+            .filter(|v| !v.is_empty()),
         compose_film: std::env::var("CODJIVA_SELFCHECK_COMPOSE_FILM")
             .is_ok_and(|v| v == "1"),
         length: std::env::var("CODJIVA_SELFCHECK_LENGTH")
@@ -142,6 +163,63 @@ pub fn selfcheck_edit_file(
         .map_err(|e| AppError::io("read the file", e))?;
     text.push_str("\n// edited by the self-check\n");
     std::fs::write(&path, text).map_err(|e| AppError::io("change the file", e))
+}
+
+/// Adds `text` to the end of a file of the open workspace, as a program
+/// that writes a log does, so the tour can check what the app does with a
+/// file that grows. It only works during a self-check.
+#[tauri::command]
+pub fn selfcheck_append(
+    rel_path: String,
+    text: String,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<()> {
+    out_dir().ok_or_else(|| {
+        AppError::new(
+            "not_in_selfcheck",
+            "The app is not running its self-check.",
+        )
+    })?;
+    let path = state.workspace()?.resolve(&rel_path)?;
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .and_then(|mut file| {
+            std::io::Write::write_all(&mut file, text.as_bytes())
+        })
+        .map_err(|e| AppError::io("add to the file", e))
+}
+
+/// Writes the first byte of a file of the open workspace again, with the
+/// value it has. The file then has the same size and the same text, and a
+/// new time of its last change, as a file has that a program wrote over
+/// in place. The tour checks with it what the app does with a log file
+/// that changed in another way than by being added to. It only works
+/// during a self-check.
+#[tauri::command]
+pub fn selfcheck_overwrite(
+    rel_path: String,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<()> {
+    use std::io::{Read, Seek, SeekFrom, Write};
+    out_dir().ok_or_else(|| {
+        AppError::new(
+            "not_in_selfcheck",
+            "The app is not running its self-check.",
+        )
+    })?;
+    let path = state.workspace()?.resolve(&rel_path)?;
+    let write = || -> std::io::Result<()> {
+        let mut file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)?;
+        let mut first = [0u8; 1];
+        file.read_exact(&mut first)?;
+        file.seek(SeekFrom::Start(0))?;
+        file.write_all(&first)
+    };
+    write().map_err(|e| AppError::io("write over the file", e))
 }
 
 /// Writes the tour's report and quits the app. The exit code is 0 when every

@@ -26,6 +26,7 @@ tauri-plugin-process = "2.4"
 tokio.workspace = true
 tokio-util.workspace = true
 async-trait.workspace = true
+tauri-plugin-clipboard-manager = "2.5"
 
 # The system webview's own snapshot call, used to capture what the window shows.
 [target.'cfg(target_os = "macos")'.dependencies]

@@ -5,6 +5,7 @@
   import { app, codeFontSize, TEXT_SIZES } from '$lib/state/app.svelte';
   import { updater } from '$lib/state/updater.svelte';
   import ApiProviders from './ApiProviders.svelte';
+  import LogSyntaxSettings from './LogSyntaxSettings.svelte';
 
   // The Settings dialog. The list on the left names the sections, and the area
   // on the right shows the section that is chosen. Every change is saved at
@@ -30,6 +31,11 @@
     ],
     ['editor', 'Source code', 'How files open in your own editor.'],
     [
+      'logs',
+      'Log syntax',
+      'The colours of the lines of a file you treat as a log.',
+    ],
+    [
       'appearance',
       'Appearance',
       'The colours of the app and the size of its text.',
@@ -42,7 +48,12 @@
     ['updates', 'Updates', 'Newer versions of Codjiva.'],
   ] as const;
   type Section = (typeof SECTIONS)[number][0];
-  let section = $state<Section>('agent');
+  // The dialog opens on the section `app.openSettings` named, or on its
+  // first section.
+  let section = $state<Section>(
+    SECTIONS.find(([id]) => id === app.settingsSection)?.[0] ?? 'agent',
+  );
+  app.settingsSection = null;
   const current = $derived(SECTIONS.find(([id]) => id === section)!);
 
   const lengths: [Settings['filmLength'], string][] = [
@@ -423,6 +434,8 @@
               <code>{'{line}'}</code> by the line number.
             </div>
           </div>
+        {:else if section === 'logs'}
+          <LogSyntaxSettings />
         {:else if section === 'appearance'}
           <div class="field">
             <span class="label">Theme</span>

@@ -7,6 +7,7 @@
   import { app, type MenuItem } from '$lib/state/app.svelte';
   import { changes } from '$lib/state/changes.svelte';
   import { labelsOf } from '$lib/tabs';
+  import { watches } from '$lib/state/watches.svelte';
   import Icon from './Icon.svelte';
 
   // The row of file tabs above the toolbar. `app.openFiles` holds one tab for
@@ -296,6 +297,10 @@
       {#if busy.has(file.path)}<span
           class="busy"
           title="A job is running for this file"
+        ></span>{/if}
+      {#if watches.fresh(file.path) > 0}<span
+          class="watch-dot"
+          title="A watch of this file found new lines"
         ></span>{/if}
     </div>
   {/each}

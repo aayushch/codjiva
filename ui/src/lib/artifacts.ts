@@ -157,9 +157,15 @@ export function lastMade(artifact: Pick<ArtifactSummary, 'versions'>): number {
 export function newestFirst<
   T extends Pick<ArtifactSummary, 'versions' | 'title'>,
 >(artifacts: T[]): T[] {
-  return [...artifacts].sort(
-    (a, b) => lastMade(b) - lastMade(a) || a.title.localeCompare(b.title),
-  );
+  // The time of each artifact is worked out once, and not again for every
+  // comparison of the sort.
+  return artifacts
+    .map((artifact) => ({ artifact, made: lastMade(artifact) }))
+    .sort(
+      (a, b) =>
+        b.made - a.made || a.artifact.title.localeCompare(b.artifact.title),
+    )
+    .map((one) => one.artifact);
 }
 
 // Splits the text of a rationale into plain words and identifiers. An

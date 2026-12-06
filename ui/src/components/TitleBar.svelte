@@ -45,9 +45,7 @@
   {/if}
   <Logo />
   {#if app.workspace}
-    <span class="ws" data-tauri-drag-region>{app.workspace.name}</span><span
-      data-tauri-drag-region>— Codjiva</span
-    >
+    <span class="ws" data-tauri-drag-region>{app.workspace.name}</span>
     {#if app.gitBranch}
       <span
         class="title-branch"

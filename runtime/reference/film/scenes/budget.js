@@ -1,7 +1,7 @@
 // Chapter 2: the pending-bytes budget. Bytes rise past the soft mark and the Handler switches to
 // ModeShedding, so a low-value order is only counted. The bytes then rise past the hard mark:
-// the Handler switches to ModeStopped and ErrOverloaded travels back to the intake side. This is
-// a fork; the next chapter rewinds it.
+// the Handler switches to ModeStopped and ErrOverloaded travels back to the intake side. This
+// branch ends the run. The next chapter plays it backwards and then follows the other path.
 const { seg, eio, eo, eob, lerp } = CJ;
 
 CJ.scene('budget', {

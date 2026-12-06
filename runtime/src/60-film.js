@@ -253,14 +253,14 @@ Each scene:
 | Field | Meaning |
 |-------|---------|
 | `id` | Lower-case letters, digits and dashes. Names `scenes/<id>.js` and prefixes its classes. |
-| `title` | The numbered chapter title shown in the title band: `2 · The pending-bytes budget`. One line, at most 64 characters. The first scene uses the film's title. |
-| `name` | A short name for the scrubber: `Soft and hard limit`. |
-| `desc` | One line for the app's chapter list. It is not drawn in the film. |
+| `title` | The numbered chapter title shown in the title band: `2 · The pending-bytes budget`. One line, at most 64 characters. It names what the code does in the chapter, never how the film shows it. The first scene uses the film's title. |
+| `name` | A short name for the scrubber, in the code's terms: `Soft and hard limit`. |
+| `desc` | One line for the app's chapter list, saying what the code does in the chapter. It is not drawn in the film. |
 | `animLength` | How many animation seconds `render` runs for. End it about 1 second after the last event. |
 | `camera` | The camera moves: `{ t, dur, cx, cy, z }`. The camera is centred on world point `cx, cy`; `z` is 1.0 for the whole sheet, 1.1 to 1.3 for a region, 1.6 to 1.85 for a close-up. Every scene starts on the framing the previous scene ended on, so list only moves. Start the first move at `t: 0.05` with `dur` 0.8 to 1.2. Leave a hold between moves. Only the first scene may begin with a key that has no `t`: its starting framing. |
 | `bubbles` | The explanations, in the order they appear (below). |
 | `cues` | Sound effects at event times: `{ at, fx, vel }` with `fx` one of `tick` (a step), `click` (a gate), `thud` (a landing or a limit hit), `chime` (a mode switch), `boing`, `whoosh` (a camera move; optional `dur` up to 2, `into: true` reverses it) and `crash` (the one big failure). The sound of a bubble appearing is played automatically; do not add a cue for it. At most one cue per second. |
-| `rewind` | `{ "until": 2.0 }` on the scene that follows a fork: for the first `until` animation seconds the runtime shows scan lines and a "REWIND" tag while your `render` plays the fork's events backwards. Otherwise omit it. |
+| `rewind` | `{ "until": 2.0 }` on the scene that follows a branch that ends the run: for the first `until` animation seconds the runtime shows scan lines and a tag while your `render` plays that branch's events backwards. The runtime's tag is the only thing that tells the viewer the film went back. No `title`, `name`, `desc` or bubble mentions it. Otherwise omit it. |
 
 Each bubble:
 

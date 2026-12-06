@@ -26,6 +26,8 @@ Asking: beside every blueprint, film and view there is an Ask tab. A question go
 
 A part of a file: in the source view the user can select one function, one type or any lines, and then start a discussion about only that code or make any of the six views of only that code. A mark in the margin shows which code has a discussion or a picture. A part that is a definition is found again by its name when the file changes, and its picture is marked stale only when that definition changes.
 
+Logs: Codjiva also shows log files of any size, read in pieces. A syntax, a small text file of rules, colours the lines and divides them into fields. Five ship with the app (log levels, logfmt, JSON lines, syslog, web server access log), and the agent can write one for the user's own log from a part of the file that the user sees before it is sent. The log view filters lines by text or pattern or to the errors and warnings, shows the entries as a table that can be sorted and filtered, and has an Info panel with where the errors are and the most frequent values of each field. A watch looks for a text in a log, also while the log is not on screen, and puts a dot on the file when a new line holds it. The view can follow a growing file or the output of a command, and merge several logs by time.
+
 ## How a job works
 
 1. The user picks a file and can say what the picture should show.

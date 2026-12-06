@@ -15,7 +15,7 @@ use tauri::{AppHandle, State};
 
 /// Every discussion of the open workspace, the one that was added to last
 /// first.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn thread_list(state: State<'_, AppState>) -> Result<Vec<ThreadView>> {
     Ok(threads::list(&*state.workspace()?))
 }
@@ -74,7 +74,7 @@ pub fn thread_delete(id: String, state: State<'_, AppState>) -> Result<()> {
 /// `rel_path` can stand for: the lines themselves, and the definition
 /// around them when there is one. A selection that a discussion or a visual
 /// already exists for gives the scope of that discussion or visual.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn scope_for_selection(
     rel_path: String,
     start_line: u32,

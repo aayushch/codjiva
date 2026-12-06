@@ -121,3 +121,14 @@ pub async fn git_branch(app: AppHandle) -> Result<Option<String>> {
     .await
     .map_err(stopped)?
 }
+
+/// The hash of the commit that is checked out (see `git_changes::head`).
+#[tauri::command]
+pub async fn git_head(app: AppHandle) -> Result<Option<String>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let workspace = app.state::<AppState>().workspace()?;
+        Ok(git_changes::head(&workspace))
+    })
+    .await
+    .map_err(stopped)?
+}

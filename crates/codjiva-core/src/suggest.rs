@@ -262,6 +262,7 @@ pub async fn ask(
         effort: Some("low".to_string()),
         max_budget_usd: None,
         customizations,
+        log_tools: false,
         log_path: job_dir.join("agent.log.jsonl"),
     };
 

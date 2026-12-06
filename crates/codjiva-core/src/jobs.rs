@@ -2327,6 +2327,7 @@ async fn run_inner(
             effort: ctx.effort.map(|e| e.as_str().to_string()),
             max_budget_usd: ctx.max_budget_usd,
             customizations: ctx.agent_customizations,
+            log_tools: false,
             log_path: paths.version_dir.join("agent.log.jsonl"),
         };
         let phase = match (iteration, request.kind) {
@@ -2568,6 +2569,10 @@ async fn run_inner(
         }),
         subject: plan.subject.clone(),
         companions,
+        source_sizes: match &plan.base {
+            Some(base) => base.source_sizes.clone(),
+            None => artifacts::sizes_of(ws, &sources),
+        },
         sources,
         instructions: plan.instructions.clone(),
         agent: AgentRecord {
@@ -2935,7 +2940,7 @@ mod tests {
                 if text == "Read src/handler.go"
         )));
 
-        let listed = artifacts::list(&s.ws);
+        let listed = artifacts::list_checked(&s.ws);
         assert_eq!(listed.len(), 1);
         assert_eq!(
             (listed[0].title.as_str(), listed[0].stale),
@@ -3019,9 +3024,9 @@ mod tests {
         let file = s.ws.root().join("src/handler.go");
         let code = std::fs::read_to_string(&file).unwrap();
         std::fs::write(&file, format!("// orders\n{code}")).unwrap();
-        assert!(!artifacts::list(&s.ws)[0].stale);
+        assert!(!artifacts::list_checked(&s.ws)[0].stale);
         std::fs::write(&file, code.replace("queue()", "queue(1)")).unwrap();
-        assert!(artifacts::list(&s.ws)[0].stale);
+        assert!(artifacts::list_checked(&s.ws)[0].stale);
 
         // A second job for the same part adds a version to the same
         // artifact, and records the part as it is now.
@@ -3032,7 +3037,7 @@ mod tests {
             Some(JobEvent::Result { artifact_id: again, version: 2, .. })
                 if *again == artifact_id
         ));
-        assert!(!artifacts::list(&s.ws)[0].stale);
+        assert!(!artifacts::list_checked(&s.ws)[0].stale);
 
         // A selection that is no longer in the file is refused.
         let mut gone = request;
@@ -3144,7 +3149,7 @@ mod tests {
         assert_eq!(new.sources, old.sources);
         assert_eq!(new.instructions, old.instructions);
         assert_eq!((new.cost_usd, new.feedback.as_deref()), (None, None));
-        assert_eq!(artifacts::list(&s.ws)[0].current_version, 2);
+        assert_eq!(artifacts::list_checked(&s.ws)[0].current_version, 2);
         let dir = artifacts::version_dir(&s.ws, &artifact_id, 2).unwrap();
         assert!(dir.join("index.html").is_file());
         assert!(dir.join("src/plant.js").is_file());
@@ -3161,7 +3166,7 @@ mod tests {
         assert!(!artifacts::version_dir(&s.ws, &artifact_id, 3)
             .unwrap()
             .exists());
-        assert_eq!(artifacts::list(&s.ws)[0].current_version, 2);
+        assert_eq!(artifacts::list_checked(&s.ws)[0].current_version, 2);
         assert_eq!(
             rebuild(&s.ws, &passing, &artifact_id, 9)
                 .await
@@ -3454,10 +3459,13 @@ mod tests {
             !fix.contains("\"count\""),
             "counters are not part of what the agent needs"
         );
-        let manifest =
-            artifacts::detail(&s.ws, &artifacts::list(&s.ws)[0].id, None)
-                .unwrap()
-                .manifest;
+        let manifest = artifacts::detail(
+            &s.ws,
+            &artifacts::list_checked(&s.ws)[0].id,
+            None,
+        )
+        .unwrap()
+        .manifest;
         assert_eq!(manifest.validation.iterations, 1);
         // Both turns' costs are added up.
         assert_eq!(manifest.cost_usd, Some(0.11 + 0.12));
@@ -3480,7 +3488,7 @@ mod tests {
             "{:?}",
             events.last()
         );
-        let listed = artifacts::list(&s.ws);
+        let listed = artifacts::list_checked(&s.ws);
         assert_eq!(
             (listed[0].versions[0].passed, listed[0].versions[0].errors),
             (false, 1)
@@ -3544,10 +3552,13 @@ mod tests {
         let second = std::fs::read_to_string(jobs.join("user-3.md")).unwrap();
         assert!(first.contains("round 1 of 2"), "{first}");
         assert!(second.contains("round 2 of 2"), "{second}");
-        let manifest =
-            artifacts::detail(&s.ws, &artifacts::list(&s.ws)[0].id, None)
-                .unwrap()
-                .manifest;
+        let manifest = artifacts::detail(
+            &s.ws,
+            &artifacts::list_checked(&s.ws)[0].id,
+            None,
+        )
+        .unwrap()
+        .manifest;
         assert_eq!(manifest.validation.iterations, 2);
     }
 
@@ -3682,7 +3693,7 @@ mod tests {
         };
         assert_eq!(code, "build_failed");
         assert!(message.contains("fetch"), "{message}");
-        assert!(artifacts::list(&s.ws).is_empty());
+        assert!(artifacts::list_checked(&s.ws).is_empty());
         assert_eq!(
             artifacts::next_version(
                 &s.ws,
@@ -4299,7 +4310,7 @@ mod tests {
             "\"placements\":{\"routing\":[{\"h\":143,\"w\":536,\"x\":381,\"y\":747}]}"
         ));
         // The file now has two artifacts: the visual and the film.
-        assert_eq!(artifacts::list(&s.ws).len(), 2);
+        assert_eq!(artifacts::list_checked(&s.ws).len(), 2);
 
         let jobs_dir = s.ws.dot_dir().join("jobs");
         let prompt = std::fs::read_dir(&jobs_dir)
@@ -4467,7 +4478,7 @@ mod tests {
             "Queues an order"
         );
         assert_eq!(v2.manifest.sources, v1_sources);
-        assert!(artifacts::list(&s.ws)[0].stale);
+        assert!(artifacts::list_checked(&s.ws)[0].stale);
 
         let jobs_dir = s.ws.dot_dir().join("jobs");
         let job = std::fs::read_dir(&jobs_dir)
@@ -4560,7 +4571,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            artifacts::list(&s.ws)[0].stale_sources,
+            artifacts::list_checked(&s.ws)[0].stale_sources,
             vec!["src/store.go"]
         );
 
@@ -4898,7 +4909,7 @@ mod tests {
             "package orders\n// changed\n",
         )
         .unwrap();
-        let pipeline = artifacts::list(&s.ws)
+        let pipeline = artifacts::list_checked(&s.ws)
             .into_iter()
             .find(|a| a.id == artifact_id)
             .unwrap();
@@ -5200,7 +5211,7 @@ mod tests {
         // The version is stale for the file the request named and for the
         // file only the agent named. A file the version was not made from
         // does not count.
-        let listed = artifacts::list(&s.ws);
+        let listed = artifacts::list_checked(&s.ws);
         assert!(listed[0].stale);
         assert_eq!(
             listed[0].stale_sources,
@@ -5214,7 +5225,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            artifacts::list(&s.ws)[0].stale_sources,
+            artifacts::list_checked(&s.ws)[0].stale_sources,
             vec!["src/store.go"]
         );
     }
@@ -5300,7 +5311,7 @@ mod tests {
                 events.last()
             );
         }
-        assert_eq!(artifacts::list(&s.ws).len(), 2);
+        assert_eq!(artifacts::list_checked(&s.ws).len(), 2);
     }
 
     #[tokio::test]
@@ -5342,7 +5353,7 @@ mod tests {
             events.lock().unwrap().last(),
             Some(JobEvent::Cancelled)
         ));
-        assert!(artifacts::list(&s.ws).is_empty());
+        assert!(artifacts::list_checked(&s.ws).is_empty());
     }
 
     #[tokio::test]
@@ -5355,7 +5366,7 @@ mod tests {
             events.last(),
             Some(JobEvent::Result { version: 2, .. })
         ));
-        let listed = artifacts::list(&s.ws);
+        let listed = artifacts::list_checked(&s.ws);
         assert_eq!(
             (
                 listed[0].current_version,

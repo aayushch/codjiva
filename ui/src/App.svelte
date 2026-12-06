@@ -1,6 +1,8 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { isStepped, showsFilm } from '$lib/artifacts';
   import { api, inDesktopApp } from '$lib/ipc';
+  import { fileKey, largeFiles } from '$lib/large-files.svelte';
   import { applyTheme, onSystemThemeChange } from '$lib/theme';
   import { matchingCommits, matchingFiles } from '$lib/changes';
   import { searchSeed } from '$lib/search';
@@ -26,7 +28,10 @@
   import CommitList from './components/CommitList.svelte';
   import SideSearch from './components/SideSearch.svelte';
   import ComposeDialog from './components/ComposeDialog.svelte';
+  import LogCommandDialog from './components/LogCommandDialog.svelte';
+  import LogMergeDialog from './components/LogMergeDialog.svelte';
   import ContextMenu from './components/ContextMenu.svelte';
+  import InspectPopover from './components/InspectPopover.svelte';
   import EditorEmpty from './components/EditorEmpty.svelte';
   import FileTabs from './components/FileTabs.svelte';
   import FileTree from './components/FileTree.svelte';
@@ -43,6 +48,7 @@
   import SearchPanel from './components/SearchPanel.svelte';
   import Settings from './components/Settings.svelte';
   import SourcePanel from './components/SourcePanel.svelte';
+  import LargeSourceView from './components/LargeSourceView.svelte';
   import SourceView from './components/SourceView.svelte';
   import Splitter from './components/Splitter.svelte';
   import TitleBar from './components/TitleBar.svelte';
@@ -127,13 +133,10 @@
   // tabs.
   const cmd = $derived(app.info?.platform === 'macos' ? '⌘' : 'Ctrl+');
   const shift = $derived(app.info?.platform === 'macos' ? '⇧' : 'Shift+');
-  // The keys that go to the previous and the next file of the code trail,
-  // which `onTrailFileKey` handles.
-  const trailFileKeys = $derived(
-    app.info?.platform === 'macos'
-      ? '⌥⌘↑ and ⌥⌘↓'
-      : 'Alt+Shift+↑ and Alt+Shift+↓',
-  );
+  // Whether the file tree also lists what the ignore files such as
+  // `.gitignore` leave out. The eye button in the head of the Files tab
+  // switches it.
+  const showIgnored = $derived(!!app.settings?.showIgnoredFiles);
   // How many rows the words of the search leave in the list of the Commits
   // tab that is on screen, as text for the search box. It is an empty text
   // while the box is empty.
@@ -163,6 +166,13 @@
       ? Math.min(app.sourcePanelWidth, sourcePanelMax)
       : app.inspectorWidth,
   );
+
+  // Whether an artifact is stale is worked out when the window shows it.
+  // This runs when the set of shown artifacts has changed.
+  $effect(() => {
+    void app.shownArtifactKey;
+    untrack(() => app.artifactsShown());
+  });
 
   // The discussions are read when a folder is opened or closed, and again
   // when the file on screen changes on disk, because a discussion about a
@@ -487,6 +497,7 @@
   onkeydown={onKey}
   onkeydowncapture={onTrailFileKey}
   onfocus={() => app.windowFocused()}
+  onblur={() => app.windowBlurred()}
   onmouseup={(e) => {
     if (app.workspace && !app.dialog && (e.button === 3 || e.button === 4)) {
       e.preventDefault();
@@ -575,7 +586,7 @@
               role="tab"
               aria-selected={sideTab === 'trail'}
               aria-label="Trail"
-              data-tip="Code trail and pinned lines · Previous and next file of the trail ({trailFileKeys})"
+              data-tip="Trail and pinned lines"
               onclick={() => (changes.tab = 'trail')}
               ><Icon name="trail" size={15} /></button
             >
@@ -614,6 +625,17 @@
               onclick={() => changes.hide()}><Icon name="back" /></button
             >
           {:else if sideTab === 'files'}
+            <button
+              class="tb-btn ignored-toggle tip-end"
+              class:on={showIgnored}
+              aria-pressed={showIgnored}
+              data-tip={showIgnored
+                ? 'Hide ignored files'
+                : 'Show ignored files'}
+              aria-label="Show ignored files"
+              onclick={() => app.toggleIgnoredFiles()}
+              ><Icon name="eye" /></button
+            >
             <button
               class="tb-btn tip-end"
               data-tip="Go to file ({app.info?.platform === 'macos'
@@ -701,6 +723,16 @@
             relPath={app.selected}
             kind={app.rendered}
             refresh={app.sourceRefresh}
+          />
+        {:else if app.isLog(app.selected) || largeFiles.has(fileKey(app.workspace?.root ?? '', app.selected))}
+          <LargeSourceView
+            relPath={app.selected}
+            line={app.sourceLine}
+            span={app.sourceSpan}
+            top={app.resumeSourceAt}
+            reveal={app.sourceReveal}
+            refresh={app.sourceRefresh}
+            log={app.isLog(app.selected)}
           />
         {:else}
           <SourceView
@@ -792,6 +824,18 @@
 {#if app.dialog === 'animate'}<AnimateDialog />{/if}
 {#if app.dialog === 'outline'}<OutlineDialog />{/if}
 {#if app.dialog === 'compose'}<ComposeDialog />{/if}
+{#if app.logDialog?.kind === 'command'}
+  <LogCommandDialog
+    dir={app.logDialog.dir}
+    onclose={() => (app.logDialog = null)}
+  />
+{:else if app.logDialog?.kind === 'merge'}
+  <LogMergeDialog
+    path={app.logDialog.path}
+    onclose={() => (app.logDialog = null)}
+  />
+{/if}
 <ContextMenu />
+<InspectPopover />
 <Validator />
 <Toasts />

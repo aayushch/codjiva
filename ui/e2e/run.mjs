@@ -125,6 +125,55 @@ const shot = (name) =>
   page.screenshot({ path: path.join(out, `${engineName}-${name}.png`) });
 const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
 // The tree row whose name is exactly `name`.
+// Selects `text` in the code of line `line` of the source view and opens
+// the context menu on it. False when that line does not hold the text in
+// one piece.
+const menuOnText = (line, text) =>
+  page.evaluate(
+    ([line, text]) => {
+      const code = document.querySelector(
+        `.source-line[data-line="${line}"] .source-text`,
+      );
+      const walker = document.createTreeWalker(code, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const at = node.data.indexOf(text);
+        if (at < 0) continue;
+        const range = new Range();
+        range.setStart(node, at);
+        range.setEnd(node, at + text.length);
+        const selection = getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+        const box = range.getBoundingClientRect();
+        node.parentElement.dispatchEvent(
+          new MouseEvent('contextmenu', {
+            bubbles: true,
+            cancelable: true,
+            clientX: box.left + 2,
+            clientY: box.bottom - 2,
+          }),
+        );
+        return true;
+      }
+      return false;
+    },
+    [line, text],
+  );
+// The value of the row `label` of the reading `title` in the box that
+// shows what a selected text stands for, or null.
+const inspected = (title, label) =>
+  page.evaluate(
+    ([title, label]) => {
+      const reading = [...document.querySelectorAll('.inspect-reading')].find(
+        (one) => one.querySelector('.inspect-title').textContent === title,
+      );
+      const row = [...(reading?.querySelectorAll('.inspect-row') ?? [])].find(
+        (one) => one.querySelector('.inspect-label').textContent === label,
+      );
+      return row?.querySelector('.inspect-value').textContent ?? null;
+    },
+    [title, label],
+  );
 const row = (name) =>
   page.locator('.row').filter({ has: page.getByText(name, { exact: true }) });
 // The command of an open menu whose label starts with `label`. The sentence
@@ -171,6 +220,1673 @@ check(
   (await page.locator('.titlebar .ws').textContent()) === 'shop',
   'the title bar shows the workspace name',
 );
+// The eye button in the head of the Files tab also lists what the ignore
+// file leaves out. Those rows are pale. A second click hides them again.
+{
+  const eye = page.getByRole('button', { name: 'Show ignored files' });
+  await eye.click();
+  await page.locator('.row.ignored').first().waitFor();
+  const withIgnored = await page.locator('.row .name').allTextContents();
+  const pale = await page.locator('.row.ignored .name').allTextContents();
+  const paleness = await page
+    .locator('.row.ignored .name')
+    .first()
+    .evaluate((name) => getComputedStyle(name).opacity);
+  await shot('02a-ignored-files');
+
+  // A large file. The mock's debug.log is larger than the source view
+  // reads as one text, so the reader for large files shows it, in chunks.
+  // It has two million lines, which is more than a page can hold at 20
+  // pixels a line.
+  {
+    await row('debug.log').click();
+    await page.getByRole('button', { name: 'Source', exact: true }).click();
+    const codeOf = (line) =>
+      page.locator(`.source-line[data-line="${line}"] .source-text`);
+    await codeOf(1).filter({ hasText: 'line 1 accepted' }).waitFor();
+    const source = page.locator('.source');
+    check(
+      (await source.getAttribute('data-reader')) === 'chunks',
+      'a file of more than 2 MiB is shown by the reader for large files',
+    );
+    // A selected date can be read as a Unix time. The lines of the log
+    // start with a date that names no time zone, which is local time.
+    await menuOnText(1, '2026-01-05 10:00:00');
+    await page
+      .locator('.menu-item', { hasText: 'Inspect “2026-01-05 10:00:00”' })
+      .click();
+    await page.locator('.inspect').waitFor();
+    await shot('02b-inspect-date');
+    const asUnix = await page.evaluate(() =>
+      String(new Date(2026, 0, 5, 10, 0, 0).getTime() / 1000),
+    );
+    check(
+      (await inspected('Date in local time', 'Unix time in seconds')) ===
+        asUnix,
+      'a selected date of a large file can be inspected as a Unix time',
+      `${await inspected('Date in local time', 'Unix time in seconds')} ${asUnix}`,
+    );
+    await page.keyboard.press('Escape');
+    check(
+      (await page.locator('.inspect').count()) === 0,
+      'Escape closes the box that shows what a selected text stands for',
+    );
+    // The first line that is in view with its whole height.
+    const firstInView = () =>
+      source.evaluate((view) => {
+        const top = view.getBoundingClientRect().top;
+        const row = [...view.querySelectorAll('.source-line')].find(
+          (one) => one.getBoundingClientRect().top >= top - 1,
+        );
+        return Number(row.dataset.line);
+      });
+    const inPage = await page.locator('.source-line').count();
+    // The scroll bar at its end shows the last line of the file.
+    await source.evaluate((view) => (view.scrollTop = view.scrollHeight));
+    await codeOf(2_000_000)
+      .filter({ hasText: 'batch 2000 was refused' })
+      .waitFor();
+    const atEnd = await source.evaluate((view) => {
+      const last = view.querySelector('.source-line[data-line="2000000"]');
+      return {
+        lastInView:
+          last.getBoundingClientRect().bottom <=
+          view.getBoundingClientRect().bottom + 1,
+        height: view.scrollHeight,
+      };
+    });
+    check(
+      inPage < 200 && atEnd.lastInView && atEnd.height < 2_000_000 * 20,
+      'a file of two million lines is shown to its last line, with only the lines near the view in the page',
+      `${inPage} lines in the page, ${JSON.stringify(atEnd)}`,
+    );
+    // The scroll bar in the middle shows the middle of the file, and the
+    // wheel scrolls by the lines it means from there.
+    await source.evaluate(
+      (view) => (view.scrollTop = (view.scrollHeight - view.clientHeight) / 2),
+    );
+    await codeOf(1_000_000)
+      .filter({ hasText: 'batch 1000 was refused' })
+      .waitFor();
+    const middle = await firstInView();
+    await source.hover();
+    await page.mouse.wheel(0, 200);
+    await page.waitForFunction((before) => {
+      const view = document.querySelector('.source');
+      const top = view.getBoundingClientRect().top;
+      const row = [...view.querySelectorAll('.source-line')].find(
+        (one) => one.getBoundingClientRect().top >= top - 1,
+      );
+      return Number(row.dataset.line) !== before;
+    }, middle);
+    const wheeled = await firstInView();
+    check(
+      Math.abs(middle - 1_000_000) < 100 && wheeled - middle === 10,
+      'the scroll bar of such a file goes to the same share of the file, and the wheel scrolls by lines',
+      `${middle} then ${wheeled}`,
+    );
+    // Copying the whole file is left to the core, which gives the file to
+    // the clipboard. The window holds only the lines near the view.
+    await codeOf(await firstInView()).click();
+    await page.keyboard.press(`${mod}+a`);
+    await page.evaluate(() =>
+      window.dispatchEvent(
+        new ClipboardEvent('copy', { bubbles: true, cancelable: true }),
+      ),
+    );
+    const copied = page.locator('.toast', {
+      hasText: 'Copied the whole file',
+    });
+    await copied.waitFor();
+    check(
+      (await page.evaluate(() => window.__mockCopied)) === 'debug.log' &&
+        (await copied.textContent()).includes('95.4 MB'),
+      'copying all of a large file asks the core to put the file on the clipboard',
+      await copied.textContent(),
+    );
+    await page.keyboard.press('Escape');
+    // The search asks the core, which says how many places each chunk
+    // holds. Every 1000th line of the log holds the word, so the file has
+    // 2000 places. Line 1,000,000 is in view, and it holds the 1000th.
+    await page.keyboard.press(`${mod}+f`);
+    await page.getByLabel('Find in this file').fill('ERROR');
+    const found = page.locator('.source-find .find-count');
+    await found.filter({ hasText: '1000 of 2000' }).waitFor();
+    const ticks = await page.locator('.source-tick.found').count();
+    // The next place is in a chunk that was not in memory.
+    await page.keyboard.press('Enter');
+    await found.filter({ hasText: '1001 of 2000' }).waitFor();
+    await codeOf(1_001_000)
+      .filter({ hasText: 'batch 1001 was refused' })
+      .waitFor();
+    const atPlace = await firstInView();
+    // The first tick goes to the first place of the file. From there, the
+    // place before is the last of the file, and the one after it the first.
+    // The ticks of 2000 places lie one pixel apart and cover each other,
+    // so the tick is clicked as an element and not at a place of the page.
+    await page
+      .locator('.source-tick.found')
+      .first()
+      .evaluate((tick) => tick.click());
+    await found.filter({ hasText: /^1 of 2000/ }).waitFor();
+    await page.keyboard.press('Shift+Enter');
+    await found.filter({ hasText: '2000 of 2000' }).waitFor();
+    await codeOf(2_000_000)
+      .filter({ hasText: 'batch 2000 was refused' })
+      .waitFor();
+    await page.keyboard.press('Enter');
+    await found.filter({ hasText: /^1 of 2000/ }).waitFor();
+    await codeOf(1000).filter({ hasText: 'batch 1 was refused' }).waitFor();
+    const marked = await page.evaluate(() => ({
+      all: CSS.highlights?.get('find-match')?.size ?? 0,
+      current: CSS.highlights?.get('find-current')?.size ?? 0,
+    }));
+    check(
+      Math.abs(atPlace - 1_001_000) < 40 &&
+        ticks > 300 &&
+        marked.all >= 1 &&
+        marked.current === 1,
+      'the search of a large file counts every place and goes to places in chunks that were not in memory',
+      `${atPlace}, ${ticks} ticks, ${JSON.stringify(marked)}`,
+    );
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Alt+v');
+    await page.getByRole('button', { name: 'Close debug.log' }).click();
+    await page.locator('.file-tab').first().waitFor({ state: 'detached' });
+
+    // A large file of code is coloured chunk by chunk. A comment that
+    // starts in the first chunk and ends in the second is a comment in
+    // both, because the highlighter goes on from the end of the first.
+    await page.evaluate(() => {
+      const lines = [];
+      for (let at = 1; at <= 45_000; at++)
+        lines.push(`func f${at}() int { return ${at} } // one line of many`);
+      lines[39_989] = '/* a comment that starts in the first chunk';
+      for (let at = 39_990; at < 40_010; at++) lines[at] = 'still the comment';
+      lines[40_010] = 'and ends in the second chunk */';
+      window.__mockSetFile('big.go', lines.join('\n') + '\n');
+    });
+    await page.keyboard.press(`${mod}+KeyP`);
+    await page.locator('.dialog.quick .input').fill('big.go');
+    await page.locator('.quick-row').first().waitFor();
+    await page.keyboard.press('Enter');
+    await page.locator('.file-tab.on', { hasText: 'big.go' }).waitFor();
+    await page.getByRole('button', { name: 'Source', exact: true }).click();
+    await codeOf(1).locator('.tk-keyword').first().waitFor();
+    const bigReader = await source.getAttribute('data-reader');
+    await source.evaluate((view) => (view.scrollTop = 39_995 * 20));
+    await codeOf(40_005).locator('.tk-comment').waitFor();
+    await codeOf(40_020).locator('.tk-keyword').first().waitFor();
+    check(
+      bigReader === 'chunks' &&
+        (await codeOf(40_005).textContent()) === 'still the comment',
+      'a large file of code is coloured, and a comment that crosses two chunks is a comment in both',
+    );
+    // When the file becomes small, the reader for whole files shows it.
+    await page.evaluate(() => {
+      window.__mockSetFile('big.go', 'package big\n');
+      window.__mockEditFile('big.go');
+    });
+    await page.locator('.source:not([data-reader])').waitFor();
+    await codeOf(1).filter({ hasText: 'package big' }).waitFor();
+    check(
+      (await page.locator('.source-line').count()) === 1,
+      'a file that is no longer large is shown by the reader for whole files again',
+    );
+    await page.keyboard.press('Alt+v');
+    await page.getByRole('button', { name: 'Close big.go' }).click();
+    await page.locator('.file-tab').first().waitFor({ state: 'detached' });
+    await page.evaluate(() => window.__mockDeleteFile('big.go'));
+
+    // A large file that is added to at its end, as a log is. The view
+    // keeps the chunks it has, stays on its lines, and reads only the
+    // lines that were added. The search keeps its place and counts the
+    // new places. Every 100th line of this file holds "ERROR".
+    await page.evaluate(() => {
+      window.__logLine = (at) =>
+        `2026-01-05 10:00:00 ${at % 100 === 0 ? 'ERROR' : 'INFO '} ` +
+        `item ${at} was stored in the warehouse`;
+      window.__logText = '';
+      for (let at = 1; at <= 45_000; at++)
+        window.__logText += window.__logLine(at) + '\n';
+      window.__mockSetFile('orders.log', window.__logText);
+      window.__mockChunkReads = {};
+    });
+    await page.keyboard.press(`${mod}+KeyP`);
+    await page.locator('.dialog.quick .input').fill('orders.log');
+    await page.locator('.quick-row').first().waitFor();
+    await page.keyboard.press('Enter');
+    await page.locator('.file-tab.on', { hasText: 'orders.log' }).waitFor();
+    await page.getByRole('button', { name: 'Source', exact: true }).click();
+    await codeOf(1).filter({ hasText: 'item 1 was stored' }).waitFor();
+    await source.evaluate((view) => (view.scrollTop = view.scrollHeight));
+    await codeOf(45_000).filter({ hasText: 'item 45000 was' }).waitFor();
+    await page.keyboard.press(`${mod}+f`);
+    await page.getByLabel('Find in this file').fill('ERROR');
+    await found.filter({ hasText: '450 of 450' }).waitFor();
+    const chunkReads = () =>
+      page.evaluate(() => JSON.stringify(window.__mockChunkReads));
+    const before = { top: await firstInView(), reads: await chunkReads() };
+    // 500 more lines, and the start of a line after them.
+    await page.evaluate(() => {
+      for (let at = 45_001; at <= 45_500; at++)
+        window.__logText += window.__logLine(at) + '\n';
+      window.__logText += '2026-01-05 10:00:01 INFO  item 45501 was st';
+      window.__mockSetFile('orders.log', window.__logText);
+      window.__mockEditFile('orders.log');
+    });
+    await found.filter({ hasText: '450 of 455' }).waitFor();
+    await codeOf(45_001).filter({ hasText: 'item 45001 was' }).waitFor();
+    const grown = { top: await firstInView(), reads: await chunkReads() };
+    check(
+      grown.top === before.top &&
+        before.reads === '{"orders.log:0":1,"orders.log:1":1}' &&
+        grown.reads ===
+          '{"orders.log:0":1,"orders.log:1":1,"orders.log:1:from":1}',
+      'a large file that is added to keeps its chunks, its place and its search, and reads only the added lines',
+      `${before.top} ${grown.top} ${before.reads} ${grown.reads}`,
+    );
+    // The last line had no line feed. It is read again when it has one.
+    await source.evaluate((view) => (view.scrollTop = view.scrollHeight));
+    await codeOf(45_501)
+      .filter({ hasText: /item 45501 was st$/ })
+      .waitFor();
+    await page.evaluate(() => {
+      window.__logText += 'ored in the warehouse\n';
+      window.__mockSetFile('orders.log', window.__logText);
+      window.__mockEditFile('orders.log');
+    });
+    await codeOf(45_501)
+      .filter({ hasText: 'item 45501 was stored in the warehouse' })
+      .waitFor();
+    check(
+      (await page.locator('.source-line').last().getAttribute('data-line')) ===
+        '45501' &&
+        (await chunkReads()) ===
+          '{"orders.log:0":1,"orders.log:1":1,"orders.log:1:from":2}',
+      'a last line that was not finished is read again when it is',
+      await chunkReads(),
+    );
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Alt+v');
+    await page.getByRole('button', { name: 'Close orders.log' }).click();
+    await page.locator('.file-tab').first().waitFor({ state: 'detached' });
+    await page.evaluate(() => window.__mockDeleteFile('orders.log'));
+
+    // The log view. The user turns it on for a file with the log button
+    // of the toolbar. The file is then shown by the reader for large
+    // files whatever its size, and the view follows it as it grows.
+    await page.evaluate(() => {
+      window.__logText = '';
+      for (let at = 1; at <= 3000; at++)
+        window.__logText += window.__logLine(at) + '\n';
+      window.__mockSetFile('app.log', window.__logText);
+    });
+    await page.keyboard.press(`${mod}+KeyP`);
+    await page.locator('.dialog.quick .input').fill('app.log');
+    await page.locator('.quick-row').first().waitFor();
+    await page.keyboard.press('Enter');
+    await page.locator('.file-tab.on', { hasText: 'app.log' }).waitFor();
+    await page.getByRole('button', { name: 'Source', exact: true }).click();
+    await page.locator('.source:not([data-reader])').waitFor();
+    const logButton = page.getByRole('button', {
+      name: 'Treat this file as a log',
+    });
+    const logLines = page.locator('.log-bar-lines');
+    const follow = page.locator('.log-follow');
+    await logButton.click();
+    await page.locator('.source[data-reader="chunks"]').waitFor();
+    await logLines.filter({ hasText: '3,000 lines' }).waitFor();
+    check(
+      (await logButton.getAttribute('aria-pressed')) === 'true' &&
+        (await follow.getAttribute('aria-pressed')) === 'false',
+      'the log button shows a small file in the log view, which does not keep to the end of a long file by itself',
+    );
+    // Lines that are added while the view is not at the end are counted,
+    // and the view stays where it is. The change is not reported with the
+    // changes of the folders.
+    const reportsBefore = await page.evaluate(() => window.__mockFsReports);
+    const addLines = (from, to) =>
+      page.evaluate(
+        ([from, to]) => {
+          for (let at = from; at <= to; at++)
+            window.__logText += window.__logLine(at) + '\n';
+          window.__mockSetFile('app.log', window.__logText);
+          window.__mockEditFile('app.log');
+        },
+        [from, to],
+      );
+    await addLines(3001, 3005);
+    await logLines.filter({ hasText: '3,005 lines' }).waitFor();
+    const newLines = page.locator('.log-new');
+    await newLines.filter({ hasText: '5 new lines' }).waitFor();
+    await shot('02c-log-view');
+    check(
+      (await firstInView()) === 1 &&
+        (await page.evaluate(() => window.__mockFsReports)) === reportsBefore,
+      'lines that are added to a log are counted in its bar, the view stays where it is, and the folders report no change',
+    );
+    // The count is a button that goes to the end and follows the file.
+    await newLines.click();
+    await codeOf(3005).filter({ hasText: 'item 3005 was' }).waitFor();
+    await addLines(3006, 3008);
+    await codeOf(3008).filter({ hasText: 'item 3008 was' }).waitFor();
+    const lastInView = await source.evaluate((view) => {
+      const bottom = view.getBoundingClientRect().bottom;
+      const rows = [...view.querySelectorAll('.source-line')].filter(
+        (one) => one.getBoundingClientRect().bottom <= bottom + 1,
+      );
+      return Number(rows[rows.length - 1].dataset.line);
+    });
+    check(
+      lastInView === 3008 &&
+        (await follow.getAttribute('aria-pressed')) === 'true' &&
+        (await newLines.count()) === 0,
+      'a log that is followed keeps its last line in view as it grows',
+      String(lastInView),
+    );
+    // Scrolling away from the end stops following.
+    await source.evaluate((view) => (view.scrollTop = 0));
+    await codeOf(1).waitFor();
+    await page.waitForFunction(
+      () =>
+        document.querySelector('.log-follow').getAttribute('aria-pressed') ===
+        'false',
+    );
+    // A file that is written over is not read again. The view keeps its
+    // lines and asks what to do.
+    const writeOver = (text) =>
+      page.evaluate((text) => {
+        window.__logText = text;
+        window.__mockSetFile('app.log', text);
+        window.__mockEditFile('app.log');
+      }, text);
+    const readsBefore = await chunkReads();
+    await writeOver('written over 1\nwritten over 2\n');
+    const changed = page.locator('.log-changed');
+    await changed.waitFor();
+    await shot('02d-log-changed');
+    check(
+      (await logLines.textContent()) === '3,008 lines' &&
+        (await codeOf(1).textContent()).includes('item 1 was') &&
+        (await chunkReads()) === readsBefore,
+      'a log that was written over keeps its lines on screen and is not read again',
+    );
+    await changed.getByRole('button', { name: 'Read again' }).click();
+    await codeOf(1).filter({ hasText: 'written over 1' }).waitFor();
+    await logLines.filter({ hasText: '2 lines' }).waitFor();
+    check(
+      (await changed.count()) === 0,
+      'reading a log again shows the file as it is now',
+    );
+    await writeOver('not a log\n');
+    await changed.waitFor();
+    await changed
+      .getByRole('button', { name: 'Turn the log view off' })
+      .click();
+    await page.locator('.source:not([data-reader])').waitFor();
+    await codeOf(1).filter({ hasText: 'not a log' }).waitFor();
+    check(
+      (await page.locator('.log-bar').count()) === 0 &&
+        (await logButton.getAttribute('aria-pressed')) === 'false',
+      'turning the log view off shows the file in the reader for whole files',
+    );
+    await page.keyboard.press('Alt+v');
+    await page.getByRole('button', { name: 'Close app.log' }).click();
+    await page.locator('.file-tab').first().waitFor({ state: 'detached' });
+    await page.evaluate(() => window.__mockDeleteFile('app.log'));
+
+    // Line syntax. The user chooses a syntax for a file in the log view,
+    // and the lines get the colours of its rules.
+    const openByName = async (name) => {
+      await page.keyboard.press(`${mod}+KeyP`);
+      await page.locator('.dialog.quick .input').fill(name);
+      await page.locator('.quick-row').first().waitFor();
+      await page.keyboard.press('Enter');
+      await page.locator('.file-tab.on', { hasText: name }).waitFor();
+      await page.getByRole('button', { name: 'Source', exact: true }).click();
+    };
+    // The ticks of the log view are drawn on a strip at the right edge of
+    // the view. The text of a line that is wider than the view ends at
+    // the left edge of that strip when the view is scrolled to its end.
+    await page.evaluate(() =>
+      window.__mockSetFile('wide.log', `short\n${'wide '.repeat(400)}end\n`),
+    );
+    await openByName('wide.log');
+    await logButton.click();
+    await page.locator('.source[data-reader="chunks"]').waitFor();
+    await page.locator('.source-line[data-line="2"]').waitFor();
+    // A file without a tick has no strip. A search gives the file a tick,
+    // and with it a strip.
+    const stripCount = () => page.locator('.source-tick-margin').count();
+    const noStripYet = (await stripCount()) === 0;
+    await page.keyboard.press(`${mod}+f`);
+    await page.getByLabel('Find in this file').fill('end');
+    await page.locator('.source-tick.found').waitFor();
+    const wide = await page.evaluate(() => {
+      const view = document.querySelector('.source[data-reader="chunks"]');
+      view.scrollLeft = view.scrollWidth;
+      const text = document.querySelector(
+        '.source-line[data-line="2"] .source-text',
+      );
+      const letters = document.createRange();
+      letters.selectNodeContents(text);
+      const strip = document
+        .querySelector('.source-tick-margin')
+        .getBoundingClientRect();
+      const frame = view.getBoundingClientRect();
+      return {
+        textEnd: Math.round(letters.getBoundingClientRect().right),
+        stripLeft: Math.round(strip.left),
+        stripRight: Math.round(strip.right),
+        stripHeight: Math.round(strip.height),
+        stripWidth: Math.round(strip.width),
+        viewRight: Math.round(frame.left + view.clientWidth),
+        viewHeight: view.clientHeight,
+        scrolled: view.scrollLeft > 0,
+      };
+    });
+    check(
+      noStripYet &&
+        wide.scrolled &&
+        wide.stripWidth === 27 &&
+        wide.textEnd <= wide.stripLeft &&
+        wide.stripRight === wide.viewRight &&
+        wide.stripHeight === wide.viewHeight,
+      'the text of a long line of a log ends where the strip of the ticks begins',
+      JSON.stringify(wide),
+    );
+    await page.keyboard.press('Escape');
+    await page.locator('.source-tick-margin').waitFor({ state: 'detached' });
+    // The file is removed again, so that the checks below find the files
+    // and the logs they expect.
+    await logButton.click();
+    await page.locator('.source:not([data-reader])').waitFor();
+    await page.getByRole('button', { name: 'Close wide.log' }).click();
+    await page.locator('.file-tab').first().waitFor({ state: 'detached' });
+    await page.evaluate(() => window.__mockDeleteFile('wide.log'));
+
+    const levelsLog =
+      '2026-12-05 10:00:00 INFO  started\n' +
+      '2026-12-05 10:00:01 WARN  disk is nearly full\n' +
+      '2026-12-05 10:00:02 ERROR write failed req=00ff\n' +
+      '\tat write (store.go:12)\n' +
+      '2026-12-05 10:00:03 INFO  fine again\n';
+    await page.evaluate((text) => {
+      window.__levelsText = text;
+      window.__mockSetFile('levels.log', text);
+    }, levelsLog);
+    await openByName('levels.log');
+    await logButton.click();
+    await page.locator('.source[data-reader="chunks"]').waitFor();
+    const rowOf = (line) => page.locator(`.source-line[data-line="${line}"]`);
+    const syntaxButton = page.locator('.log-syntax');
+    const pickSyntax = async (name) => {
+      await syntaxButton.click();
+      await page.locator('.menu-item', { hasText: name }).click();
+    };
+    check(
+      (await syntaxButton.textContent()).includes('No syntax') &&
+        (await rowOf(3).getAttribute('class')) === 'source-line ',
+      'a file in the log view has no syntax until the user chooses one',
+      await rowOf(3).getAttribute('class'),
+    );
+    await pickSyntax('Log levels');
+    await page.locator('.source-line.lp-error[data-line="3"]').waitFor();
+    check(
+      (await syntaxButton.textContent()).includes('Log levels') &&
+        (await rowOf(2).getAttribute('class')).includes('lp-warn') &&
+        !(await rowOf(1).getAttribute('class')).includes('lp-row') &&
+        !(await rowOf(4).getAttribute('class')).includes('lp-row') &&
+        (await rowOf(1).locator('.lp.lp-dim').textContent()) ===
+          '2026-12-05 10:00:00',
+      'the rules of a syntax colour whole lines and places in lines',
+    );
+    // A line that is added is painted, and the lines that were painted
+    // are not asked for again.
+    await page.evaluate(() => {
+      window.__levelsText += '2026-12-05 10:00:04 FATAL out of memory\n';
+      window.__mockSetFile('levels.log', window.__levelsText);
+      window.__mockEditFile('levels.log');
+    });
+    await page.locator('.source-line.lp-error[data-line="6"]').waitFor();
+    check(
+      (await rowOf(3).getAttribute('class')).includes('lp-error'),
+      'a line that is added to a log gets the colours of the syntax',
+    );
+    await shot('02e-log-syntax');
+
+    // The lines the syntax paints as errors and warnings are counted in
+    // the log bar and have ticks at the right edge of the view.
+    const levels = page.locator('.log-bar-levels');
+    await levels.filter({ hasText: /2\s+errors/ }).waitFor();
+    check(
+      /1\s+warning$/.test((await levels.textContent()).trim()) &&
+        (await page.locator('.source-tick.level.error').count()) === 2 &&
+        (await page.locator('.source-tick.level.warn').count()) === 1,
+      'the errors and the warnings of a log are counted and have ticks beside the scroll bar',
+      await levels.textContent(),
+    );
+    const ticksInStrip = await page.evaluate(() => {
+      const strip = document
+        .querySelector('.source-tick-margin')
+        .getBoundingClientRect();
+      const ticks = [...document.querySelectorAll('.source-tick')];
+      return (
+        Math.round(strip.width) === 19 &&
+        ticks.every((tick) => {
+          const box = tick.getBoundingClientRect();
+          return box.left >= strip.left && box.right <= strip.right;
+        })
+      );
+    });
+    check(
+      ticksInStrip,
+      'every tick of a log is on a narrow strip at the right edge of the view, and none is over the text',
+    );
+
+    // The filter shows only the lines that match, with the numbers they
+    // have in the file.
+    const filterBox = page.getByRole('textbox', { name: 'Filter the lines' });
+    const filtered = page.locator('.log-filter');
+    const filterCount = page.locator('.log-filter-count');
+    const shownLines = () => filtered.locator('.flt-num').allTextContents();
+    await filterBox.fill('info');
+    await filterCount.filter({ hasText: '2 of 6 lines' }).waitFor();
+    await filtered.locator('.flt-row[data-row="1"] .flt-num').waitFor();
+    check(
+      (await shownLines()).join() === '1,5' &&
+        (await filtered.locator('.flt-hit').first().textContent()) === 'INFO' &&
+        (await filtered
+          .locator('.flt-row[data-row="0"] .lp.lp-dim')
+          .textContent()) === '2026-12-05 10:00:00' &&
+        !(await page.locator('.source').isVisible()),
+      'the filter of a log shows the lines that match in place of the lines of the file',
+      (await shownLines()).join(),
+    );
+    await page
+      .getByRole('button', { name: 'Show the lines that do not match' })
+      .click();
+    await filterCount.filter({ hasText: '4 of 6 lines' }).waitFor();
+    await filtered.locator('.flt-row[data-row="3"] .flt-num').waitFor();
+    check(
+      (await shownLines()).join() === '2,3,4,6' &&
+        (
+          await filtered.locator('.flt-row[data-row="1"]').getAttribute('class')
+        ).includes('lp-error'),
+      'the filter can show the lines that do not match, in the colours of the syntax',
+      (await shownLines()).join(),
+    );
+    await page
+      .getByRole('button', { name: 'Show the lines that do not match' })
+      .click();
+    await page
+      .getByRole('button', { name: 'Read the text as a pattern' })
+      .click();
+    await filterBox.fill('(');
+    const filterProblem = page.locator('.log-filter-problem');
+    await filterProblem.waitFor();
+    await filterBox.fill('WARN|FATAL');
+    await filterCount.filter({ hasText: '2 of 6 lines' }).waitFor();
+    check(
+      (await filterProblem.count()) === 0 &&
+        (await shownLines()).join() === '2,6',
+      'the filter reads a pattern, and says so when it cannot read one',
+      (await shownLines()).join(),
+    );
+    // The filter follows the file as it grows.
+    await page.evaluate(() => {
+      window.__levelsText += '2026-12-05 10:00:05 FATAL again\n';
+      window.__mockSetFile('levels.log', window.__levelsText);
+      window.__mockEditFile('levels.log');
+    });
+    await filterCount.filter({ hasText: '3 of 7 lines' }).waitFor();
+    await filtered.locator('.flt-row[data-row="2"] .flt-num').waitFor();
+    check(
+      (await shownLines()).join() === '2,6,7',
+      'a line that is added to a log and matches the filter is shown',
+      (await shownLines()).join(),
+    );
+    await shot('02g-log-filter');
+    // A click on the number of a line shows that line in the file. The
+    // filter keeps its text and is turned on again with its count.
+    await filtered
+      .getByRole('button', { name: 'Show line 6 in the file' })
+      .click();
+    await page.locator('.source-line.ref[data-line="6"]').waitFor();
+    check(
+      (await filtered.count()) === 0 &&
+        (await filterCount.getAttribute('aria-pressed')) === 'false' &&
+        (await filterBox.inputValue()) === 'WARN|FATAL',
+      'a click on the number of a filtered line shows the line in the file',
+    );
+    await filterCount.click();
+    await filtered.locator('.flt-row[data-row="2"] .flt-num').waitFor();
+    await filterBox.press('Escape');
+    await filtered.waitFor({ state: 'detached' });
+    check(
+      (await filterBox.inputValue()) === '' &&
+        (await page.locator('.source').isVisible()) &&
+        (await filterCount.count()) === 0,
+      'Escape in the box of the filter shows every line again',
+    );
+    await page
+      .getByRole('button', { name: 'Read the text as a pattern' })
+      .click();
+
+    // The table shows the lines as rows with the fields the syntax names.
+    const tableButton = page.locator('.log-table-toggle');
+    const table = page.locator('.log-table');
+    const tableCount = table.locator('.tbl-count');
+    const cellsOf = (column) =>
+      table
+        .locator(`.tbl-row .tbl-td:nth-child(${column + 2})`)
+        .allTextContents();
+    await tableButton.click();
+    await tableCount.filter({ hasText: '7 rows' }).waitFor();
+    await table.locator('.tbl-row[data-row="6"] .tbl-td.num').waitFor();
+    check(
+      (await table.locator('.tbl-sort').allTextContents()).join() ===
+        'time,level,message' &&
+        (await cellsOf(1)).join() === 'INFO,WARN,ERROR,,INFO,FATAL,FATAL' &&
+        (await cellsOf(2))[1] === 'disk is nearly full' &&
+        !(await page.locator('.source').isVisible()),
+      'the table of a log shows its lines as rows with the fields of the syntax',
+      (await cellsOf(1)).join(),
+    );
+    // A click on the name of a column sorts by it, and a row without a
+    // value comes last in both directions.
+    await table.getByRole('button', { name: 'Sort by level' }).click();
+    await table.locator('.tbl-arrow', { hasText: '▲' }).waitFor();
+    await page.waitForFunction(
+      () =>
+        document.querySelector('.log-table .tbl-row .tbl-td:nth-child(3)')
+          ?.textContent === 'ERROR',
+    );
+    const rising = (await cellsOf(1)).join();
+    await table.getByRole('button', { name: 'Sort by level' }).click();
+    await page.waitForFunction(
+      () =>
+        document.querySelector('.log-table .tbl-row .tbl-td:nth-child(3)')
+          ?.textContent === 'WARN',
+    );
+    check(
+      rising === 'ERROR,FATAL,FATAL,INFO,INFO,WARN,' &&
+        (await cellsOf(1)).join() === 'WARN,INFO,INFO,FATAL,FATAL,ERROR,',
+      'a click on the name of a column sorts the table by it',
+      rising + ' / ' + (await cellsOf(1)).join(),
+    );
+    await table.getByRole('button', { name: 'Sort by level' }).click();
+    await table.locator('.tbl-arrow').waitFor({ state: 'detached' });
+    // What a column holds, and a filter from one of its values.
+    await table
+      .getByRole('button', { name: 'What the column level holds' })
+      .click();
+    const panel = table.locator('.tbl-panel');
+    await panel.locator('.tbl-top-row').first().waitFor();
+    check(
+      (await panel.locator('.tbl-panel-line').textContent())
+        .replace(/\s+/g, ' ')
+        .includes('6 rows with a value · 4 different · 1 without') &&
+        (await panel.locator('.tbl-top-row').first().textContent()).includes(
+          'FATAL',
+        ),
+      'the panel of a column counts its values and lists the most frequent',
+      await panel.locator('.tbl-panel-line').textContent(),
+    );
+    await shot('02h-log-table');
+    await panel.locator('.tbl-top-row', { hasText: 'FATAL' }).click();
+    await tableCount.filter({ hasText: '2 rows' }).waitFor();
+    await panel.waitFor({ state: 'detached' });
+    check(
+      (await table.locator('.tbl-chip').textContent())
+        .replace(/\s+/g, ' ')
+        .includes('level is “FATAL”') &&
+        (await tableCount.textContent()).replace(/\s+/g, ' ').trim() ===
+          '2 rows of 7' &&
+        (await panel.count()) === 0,
+      'a click on a value of a column filters the table by it',
+      await tableCount.textContent(),
+    );
+    // The table is a picture of the file. Lines that are added are
+    // counted beside it and taken in with Refresh.
+    await page.evaluate(() => {
+      window.__levelsText += '2026-12-05 10:00:06 FATAL a third time\n';
+      window.__mockSetFile('levels.log', window.__levelsText);
+      window.__mockEditFile('levels.log');
+    });
+    const tableAdded = table.locator('.tbl-added');
+    await tableAdded.filter({ hasText: '1 new line' }).waitFor();
+    const rowsBefore = (await cellsOf(2)).length;
+    await table.getByRole('button', { name: 'Refresh' }).click();
+    await tableCount.filter({ hasText: '3 rows' }).waitFor();
+    check(
+      rowsBefore === 2 &&
+        (await tableAdded.count()) === 0 &&
+        (await cellsOf(2))[2] === 'a third time',
+      'the table stays as it is while the log grows, and Refresh takes the new lines in',
+    );
+    // A row shows all of its entry, and its number shows the line in the
+    // file. The table keeps its filter meanwhile.
+    await table.getByRole('textbox', { name: 'Search the rows' }).fill('third');
+    await tableCount.filter({ hasText: '1 row' }).waitFor();
+    await table.locator('.tbl-row[data-row="0"] .tbl-td').nth(2).click();
+    const detail = table.locator('.tbl-detail');
+    await detail.locator('.tbl-text', { hasText: 'a third time' }).waitFor();
+    check(
+      (await detail.locator('.tbl-panel-name').textContent()) === 'Line 8' &&
+        (await detail.locator('.tbl-fields dd').allTextContents())[1] ===
+          'FATAL',
+      'a click on a row of the table shows the fields and the lines of its entry',
+    );
+    await table
+      .getByRole('button', { name: 'Show line 8 in the file' })
+      .click();
+    await page.locator('.source-line.ref[data-line="8"]').waitFor();
+    check(
+      !(await table.isVisible()) &&
+        (await tableButton.getAttribute('aria-pressed')) === 'false',
+      'a click on the number of a row shows its line in the file',
+    );
+    await tableButton.click();
+    await tableCount.filter({ hasText: '1 row' }).waitFor();
+    check(
+      (await table.isVisible()) &&
+        (await table.locator('.tbl-chip').count()) === 1,
+      'the table that is shown again has the filters it had',
+    );
+    await tableButton.click();
+    await table.waitFor({ state: 'detached' });
+
+    // The columns of the table can be put in another order. The order
+    // belongs to the view: the syntax is not changed.
+    await tableButton.click();
+    await tableCount.filter({ hasText: '8 rows' }).waitFor();
+    await table.locator('.tbl-row[data-row="7"] .tbl-td.num').waitFor();
+    const headNames = async () =>
+      (await table.locator('.tbl-sort').allTextContents())
+        .map((name) => name.trim())
+        .join();
+    const sortButton = (name) =>
+      table.getByRole('button', { name: `Sort by ${name}` });
+    const middleOf = async (locator) => {
+      const box = await locator.boundingBox();
+      return [box.x + box.width / 2, box.y + box.height / 2];
+    };
+    const [fromX, fromY] = await middleOf(sortButton('message'));
+    const levelBox = await sortButton('level').boundingBox();
+    await page.mouse.move(fromX, fromY);
+    await page.mouse.down();
+    await page.mouse.move(fromX - 20, fromY, { steps: 3 });
+    await page.mouse.move(levelBox.x + 2, fromY, { steps: 6 });
+    const dropShown = await table.locator('.tbl-th.drop-before').count();
+    await page.mouse.up();
+    await page.waitForFunction(
+      () =>
+        [...document.querySelectorAll('.log-table .tbl-sort')]
+          .map((one) => one.textContent.trim())
+          .join() === 'time,message,level',
+    );
+    check(
+      dropShown === 1 &&
+        (await cellsOf(1))[1] === 'disk is nearly full' &&
+        (await cellsOf(2))[1] === 'WARN' &&
+        (await table.locator('.tbl-arrow').count()) === 0,
+      'dragging the name of a column moves the column, and does not sort the table',
+      await headNames(),
+    );
+    await sortButton('time').focus();
+    await page.keyboard.press('Alt+ArrowRight');
+    await page.keyboard.press('Alt+ArrowRight');
+    check(
+      (await headNames()) === 'message,level,time' &&
+        (await cellsOf(0))[1] === 'disk is nearly full',
+      'Alt with an arrow key moves the column whose name has the focus',
+      await headNames(),
+    );
+    // The tip of the last column is aligned to its right edge, so that it
+    // stays inside the window.
+    const lastSigma = table.getByRole('button', {
+      name: 'What the column time holds',
+    });
+    await lastSigma.hover();
+    const tipInside = await lastSigma.evaluate((button) => {
+      const tip = getComputedStyle(button, '::after');
+      const box = button.getBoundingClientRect();
+      // A tip that is aligned to the right edge of its button ends there.
+      return (
+        button.classList.contains('tip-end') &&
+        tip.right === '0px' &&
+        box.right <= window.innerWidth
+      );
+    });
+    check(
+      tipInside,
+      'the tip of the last column of the table ends at the right edge of its button',
+    );
+    await page.mouse.move(0, 0);
+    await sortButton('message').click();
+    await table.locator('.tbl-arrow', { hasText: '▲' }).waitFor();
+    check(
+      (await headNames()).startsWith('message'),
+      'a click on the name of a column still sorts by it after a column was moved',
+    );
+    await sortButton('message').click();
+    await sortButton('message').click();
+    await table.locator('.tbl-arrow').waitFor({ state: 'detached' });
+    await tableButton.click();
+    await table.waitFor({ state: 'detached' });
+
+    // The numbers of errors and warnings in the log bar are buttons that
+    // show only the lines of their kind.
+    const onlyErrors = levels.getByRole('button', {
+      name: 'Show only the errors',
+    });
+    const onlyWarnings = levels.getByRole('button', {
+      name: 'Show only the warnings',
+    });
+    await onlyErrors.click();
+    await filterCount.filter({ hasText: '4 of 8 lines' }).waitFor();
+    await filtered.locator('.flt-row[data-row="3"] .flt-num').waitFor();
+    const errorsOnly = (await shownLines()).join();
+    await onlyWarnings.click();
+    await filterCount.filter({ hasText: '5 of 8 lines' }).waitFor();
+    await filtered.locator('.flt-row[data-row="4"] .flt-num').waitFor();
+    check(
+      errorsOnly === '3,6,7,8' &&
+        (await shownLines()).join() === '2,3,6,7,8' &&
+        (await onlyErrors.getAttribute('aria-pressed')) === 'true' &&
+        (await filtered.locator('.flt-hit').count()) === 0,
+      'a click on the number of errors or of warnings shows only those lines',
+      errorsOnly + ' / ' + (await shownLines()).join(),
+    );
+    await filterBox.fill('again');
+    await filterCount.filter({ hasText: '1 of 8 lines' }).waitFor();
+    check(
+      (await shownLines()).join() === '7' &&
+        (await filtered.locator('.flt-hit').first().textContent()) === 'again',
+      'the text of the filter is looked for in the errors and warnings only',
+      (await shownLines()).join(),
+    );
+    await filterBox.fill('');
+    await filterCount.filter({ hasText: '5 of 8 lines' }).waitFor();
+    await onlyWarnings.click();
+    await onlyErrors.click();
+    await filtered.waitFor({ state: 'detached' });
+    check(
+      (await page.locator('.source').isVisible()) &&
+        (await onlyErrors.getAttribute('aria-pressed')) === 'false',
+      'the second click on the numbers shows every line again',
+    );
+
+    // The panel beside a log shows "Info" in place of "References".
+    const sidePanel = page.locator('.source-panel');
+    const logInfo = sidePanel.locator('.log-info');
+    await logInfo.waitFor();
+    const partOf = (name) => logInfo.getByRole('region', { name });
+    const factsOf = async (name) =>
+      (await partOf(name).locator('.li-facts').first().textContent())
+        .replace(/\s+/g, ' ')
+        .trim();
+    await partOf('Overview').getByText('Covers').waitFor();
+    check(
+      (await sidePanel.locator('.sp-toggle', { hasText: 'Info' }).count()) ===
+        1 &&
+        (await sidePanel
+          .locator('.sp-toggle', { hasText: 'References' })
+          .count()) === 0 &&
+        (await factsOf('Overview')).includes('Lines 8') &&
+        (await factsOf('Overview')).includes('Entries 8') &&
+        (await factsOf('Overview')).includes(
+          'First entry 2026-12-05 10:00:00 Last entry 2026-12-05 10:00:06',
+        ) &&
+        (await factsOf('Overview')).includes('Covers 6 s') &&
+        (await factsOf('Overview')).includes('Syntax Log levels'),
+      'the panel beside a log shows how large the log is and when it was written',
+      await factsOf('Overview'),
+    );
+    const ruleCounts = async () =>
+      (await partOf('Rules').locator('.li-rule').allTextContents()).map(
+        (text) => text.replace(/\s+/g, ' ').trim(),
+      );
+    check(
+      (await partOf('Levels').locator('.log-level').allTextContents())
+        .map((text) => text.replace(/\s+/g, ' ').trim())
+        .join() === '4 errors,1 warning' &&
+        (await partOf('Levels').locator('.li-strip-tick').count()) === 5 &&
+        (await partOf('Levels').locator('.li-facts').textContent())
+          .replace(/\s+/g, ' ')
+          .includes('Last error line 8') &&
+        (await ruleCounts()).includes('error 4') &&
+        (await ruleCounts()).includes('warning 1'),
+      'the info of a log counts its errors, its warnings and the lines of each rule',
+      (await ruleCounts()).join(),
+    );
+    await partOf('Levels')
+      .getByRole('button', { name: 'Show only the errors' })
+      .click();
+    await filterCount.filter({ hasText: '4 of 8 lines' }).waitFor();
+    check(
+      (await onlyErrors.getAttribute('aria-pressed')) === 'true',
+      'the numbers in the info of a log filter the log as the ones in its bar do',
+    );
+    await onlyErrors.click();
+    await filtered.waitFor({ state: 'detached' });
+    await partOf('Levels')
+      .getByRole('button', { name: 'line 8', exact: true })
+      .click();
+    await page.locator('.source-line.ref[data-line="8"]').waitFor();
+
+    // What the fields hold, and a filter of the table from one value.
+    const levelField = partOf('Fields').locator('.li-field', {
+      has: page.locator('.li-field-name', { hasText: /^level$/ }),
+    });
+    await levelField.locator('.li-value').first().waitFor();
+    const valuesOf = async (field) =>
+      (await field.locator('.li-value').allTextContents()).map((text) =>
+        text.replace(/\s+/g, ' ').trim(),
+      );
+    check(
+      (await valuesOf(levelField)).join() === 'FATAL3,INFO2,ERROR1,WARN1' &&
+        (await levelField.locator('.li-field-about').textContent())
+          .replace(/\s+/g, ' ')
+          .trim() === '4 different values · 1 empty',
+      'the info of a log lists the most frequent values of each field',
+      (await valuesOf(levelField)).join() +
+        ' / ' +
+        (await levelField.locator('.li-field-about').textContent()),
+    );
+    await levelField
+      .getByRole('button', { name: 'Show the entries whose level is INFO' })
+      .click();
+    await tableCount.filter({ hasText: '2 rows' }).waitFor();
+    check(
+      (await table.locator('.tbl-chip').textContent())
+        .replace(/\s+/g, ' ')
+        .includes('level is “INFO”') &&
+        (await tableButton.getAttribute('aria-pressed')) === 'true',
+      'a click on a value of a field shows the table with only those entries',
+      await tableCount.textContent(),
+    );
+    await tableButton.click();
+    await table.waitFor({ state: 'detached' });
+    await tableButton.click();
+    await tableCount.filter({ hasText: '8 rows' }).waitFor();
+    check(
+      (await table.locator('.tbl-chip').count()) === 0,
+      'a table that is turned off and on again does not add that filter again',
+    );
+    await tableButton.click();
+    await table.waitFor({ state: 'detached' });
+
+    // A watch counts the lines that hold its text. Lines that are added
+    // afterwards count as new, also while another file is on screen.
+    const watchPart = partOf('Watches');
+    const watchRows = watchPart.locator('.li-watch');
+    await watchPart
+      .getByRole('textbox', { name: 'The text a new watch looks for' })
+      .fill('fatal');
+    await watchPart
+      .getByRole('textbox', { name: 'A name for the new watch' })
+      .fill('Crashes');
+    await watchPart.getByRole('button', { name: 'Add' }).click();
+    await watchRows.first().locator('.li-watch-total').waitFor();
+    const watchText = async () =>
+      (await watchRows.first().textContent()).replace(/\s+/g, ' ').trim();
+    check(
+      (await watchText()).startsWith('Crashes 3') &&
+        (await watchText()).includes('fatal') &&
+        (await watchText()).includes('8 2026-12-05 10:00:06 FATAL a third') &&
+        (await watchRows.first().locator('.li-watch-new').count()) === 0 &&
+        (await page.locator('.file-tab .watch-dot').count()) === 0,
+      'a watch counts the lines of the log that hold its text, and none of them is new',
+      await watchText(),
+    );
+    await page.evaluate(() => {
+      window.__levelsText += '2026-12-05 10:00:07 FATAL a fourth time\n';
+      window.__mockSetFile('levels.log', window.__levelsText);
+      window.__mockEditFile('levels.log');
+    });
+    await watchRows.first().locator('.li-watch-new').waitFor();
+    check(
+      (await watchText()).startsWith('Crashes 1 new 4') &&
+        (await page.locator('.file-tab.on .watch-dot').count()) === 1,
+      'a line that is added and holds the text of a watch counts as new, and the file gets a dot',
+      await watchText(),
+    );
+    // The tree lists the log once it has read the folder again, which a
+    // file that is added makes it do.
+    await page.evaluate(() => {
+      window.__mockSetFile('note.txt', 'a note\n');
+      window.__mockEditFile('note.txt');
+    });
+    const logInTree = page.locator('.tree .row', { hasText: 'levels.log' });
+    await logInTree.waitFor();
+    check(
+      (await logInTree.locator('.watch-dot').count()) === 1,
+      'the row of a watched log in the tree has the dot too',
+    );
+    await page.evaluate(() => {
+      window.__mockDeleteFile('note.txt');
+      window.__mockEditFile('note.txt');
+    });
+    await page
+      .locator('.tree .row', { hasText: 'note.txt' })
+      .waitFor({ state: 'detached' });
+    await shot('02k-log-info');
+    // The file is not on screen: its watch still finds the line.
+    await openByName('go.mod');
+    await page.locator('.file-tab.on', { hasText: 'go.mod' }).waitFor();
+    await page.evaluate(() => {
+      window.__levelsText += '2026-12-05 10:00:08 FATAL a fifth time\n';
+      window.__mockSetFile('levels.log', window.__levelsText);
+      window.__mockEditFile('levels.log');
+    });
+    const levelsTab = page.locator('.file-tab', { hasText: 'levels.log' });
+    await levelsTab.locator('.watch-dot').waitFor();
+    check(
+      (await sidePanel.locator('.log-info').count()) === 0 &&
+        (await sidePanel
+          .locator('.sp-toggle', { hasText: 'References' })
+          .count()) === 1,
+      'the panel beside a source file shows the references, and the tab of a watched log keeps its dot',
+    );
+    await levelsTab.click();
+    await page.getByRole('button', { name: 'Close go.mod' }).click();
+    await watchRows.first().locator('.li-watch-new').waitFor();
+    check(
+      (await watchText()).startsWith('Crashes 2 new 5'),
+      'a watch finds the lines that are added while its file is not on screen',
+      await watchText(),
+    );
+    // A click on the watch shows its lines and takes the dot away.
+    await watchRows
+      .first()
+      .getByRole('button', { name: 'Show the lines of the watch Crashes' })
+      .click();
+    await filterCount.filter({ hasText: '5 of 10 lines' }).waitFor();
+    await watchRows
+      .first()
+      .locator('.li-watch-new')
+      .waitFor({ state: 'detached' });
+    check(
+      (await filterBox.inputValue()) === 'fatal' &&
+        (await page.locator('.watch-dot').count()) === 0 &&
+        (await watchText()).startsWith('Crashes 5'),
+      'a click on a watch shows the lines it found, and they are not new any more',
+      await watchText(),
+    );
+    await filterBox.press('Escape');
+    await filtered.waitFor({ state: 'detached' });
+    // A watch from a text that is selected in the log, and its removal.
+    await page.evaluate(() => {
+      const line = document.querySelector('.source-line[data-line="2"]');
+      const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+      let node = walker.nextNode();
+      while (node && !node.textContent.includes('nearly')) {
+        node = walker.nextNode();
+      }
+      const at = node.textContent.indexOf('nearly');
+      const range = document.createRange();
+      range.setStart(node, at);
+      range.setEnd(node, at + 'nearly'.length);
+      const selection = getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      const box = range.getBoundingClientRect();
+      window.__selectedAt = [
+        box.left + box.width / 2,
+        box.top + box.height / 2,
+      ];
+    });
+    const selectedAt = await page.evaluate(() => window.__selectedAt);
+    await page.mouse.click(...selectedAt, { button: 'right' });
+    await page
+      .locator('.menu-item', { hasText: 'Watch for this text' })
+      .click();
+    await watchRows.nth(1).locator('.li-watch-total').waitFor();
+    check(
+      (await watchRows.nth(1).textContent())
+        .replace(/\s+/g, ' ')
+        .trim()
+        .startsWith('nearly 1'),
+      'a text that is selected in a log can be made a watch from the menu',
+      await watchRows.nth(1).textContent(),
+    );
+    await watchPart
+      .getByRole('button', { name: 'Remove the watch nearly' })
+      .click();
+    await watchPart
+      .getByRole('button', { name: 'Remove the watch Crashes' })
+      .click();
+    await watchRows.first().waitFor({ state: 'detached' });
+    check(
+      (await page.evaluate(() => window.__mockWatched())) === 0,
+      'a watch that is removed is not looked for any more',
+    );
+    // The log has the eight lines again that the checks below count.
+    await page.evaluate(() => {
+      window.__levelsText = window.__levelsText
+        .split('\n')
+        .slice(0, 8)
+        .map((line) => line + '\n')
+        .join('');
+      window.__mockSetFile('levels.log', window.__levelsText);
+      window.__mockEditFile('levels.log');
+    });
+    await page
+      .locator('.log-changed')
+      .getByRole('button', { name: 'Read again' })
+      .click();
+    await page.locator('.log-bar-lines', { hasText: '8 lines' }).waitFor();
+
+    // A syntax of the user, made in Settings. With `start`, a line that
+    // does not start an entry has the style of the line above it.
+    await syntaxButton.click();
+    await page.locator('.menu-item', { hasText: 'Edit syntaxes…' }).click();
+    const settings = page.locator('.dialog.settings');
+    await settings
+      .getByRole('tab', { name: 'Log syntax', selected: true })
+      .waitFor();
+    check(
+      (await settings.locator('.syntax-area h4').allTextContents()).join(
+        '|',
+      ) === 'Syntaxes|File associations',
+      'the syntaxes and the file associations are two parts of Settings, each with its heading',
+    );
+    await settings.getByRole('button', { name: 'New syntax' }).click();
+    const editor = page.locator('.dialog.syntax-editor');
+    await editor.waitFor();
+    const syntaxText = editor.getByRole('textbox', {
+      name: 'The text of the syntax',
+    });
+    await syntaxText.fill('name = 1 2');
+    await editor.locator('.syntax-problem[role="alert"]').waitFor();
+    check(
+      await editor.getByRole('button', { name: 'Save' }).isDisabled(),
+      'a text that is not a syntax cannot be saved',
+    );
+    await syntaxText.fill(
+      [
+        'name = "Store log"',
+        "start = '^{{iso8601}}'",
+        '[[rule]]',
+        'name = "failed"',
+        "match = 'ERROR|FATAL'",
+        'style = "#ff8800"',
+        'fill = true',
+        '[[rule]]',
+        'name = "request"',
+        "match = 'req=(?P<id>[0-9a-f]+)'",
+        'paint = "id"',
+        'style = "cyan"',
+        '[[rule]]',
+        'name = "odd"',
+        "match = 'x'",
+        'style = "sparkly"',
+      ].join('\n'),
+    );
+    await editor.locator('.syntax-rule', { hasText: 'request' }).waitFor();
+    check(
+      (await editor.locator('.syntax-rule').allTextContents()).join('|') ===
+        'failed|request' &&
+        (await editor.locator('.syntax-problem').textContent()).includes(
+          '"sparkly" is not a style',
+        ),
+      'the editor of a syntax shows its rules and what cannot be used',
+    );
+    // The dialog of a syntax does not scroll as a whole: its buttons are
+    // on screen whatever the length of the text.
+    const editorFits = await page.evaluate(() => {
+      const dialog = document.querySelector('.dialog.syntax-editor');
+      const box = dialog.getBoundingClientRect();
+      const buttons = [...dialog.querySelectorAll('.foot .btn')].map((one) =>
+        one.getBoundingClientRect(),
+      );
+      return (
+        dialog.scrollHeight === dialog.clientHeight &&
+        buttons.length === 2 &&
+        buttons.every((one) => one.bottom <= box.bottom && one.top >= box.top)
+      );
+    });
+    check(
+      editorFits,
+      'the dialog of a syntax keeps its Save and Cancel buttons on screen',
+    );
+    await editor.getByRole('button', { name: 'Save' }).click();
+    await editor.waitFor({ state: 'detached' });
+    await settings.locator('.syntax-name', { hasText: 'Store log' }).waitFor();
+    await shot('02f-log-syntax-settings');
+    await page.keyboard.press('Escape');
+    await settings.waitFor({ state: 'detached' });
+    await pickSyntax('Store log');
+    await page.locator('.source-line.lp-own[data-line="4"]').waitFor();
+    check(
+      (await rowOf(3).getAttribute('style')).includes('#ff8800') &&
+        (await rowOf(3).getAttribute('class')).includes('lp-fill') &&
+        (await rowOf(3).locator('.lp.lp-cyan').textContent()) === '00ff' &&
+        !(await rowOf(5).getAttribute('class')).includes('lp-row'),
+      'a syntax of the user paints lines, and a line that does not start an entry has the style of the line above it',
+    );
+    // The syntax of one file can be made the syntax of every file with
+    // its extension.
+    await pickSyntax('Use for every file named *.log');
+    await syntaxButton.click();
+    await page.locator('.menu-item', { hasText: 'Edit syntaxes…' }).click();
+    await settings.locator('.syntax-pattern', { hasText: '*.log' }).waitFor();
+    check(
+      (await settings.locator('.syntax-pattern').allTextContents()).join(
+        '|',
+      ) === '/mock/shop/levels.log|*.log',
+      'the files that get a syntax are listed in Settings',
+      (await settings.locator('.syntax-pattern').allTextContents()).join('|'),
+    );
+    await settings
+      .getByRole('button', { name: 'Remove the line for *.log' })
+      .click();
+    await settings
+      .getByRole('button', { name: 'Remove the syntax Store log' })
+      .click();
+    await settings
+      .locator('.syntax-name', { hasText: 'Store log' })
+      .waitFor({ state: 'detached' });
+    await page.keyboard.press('Escape');
+    await settings.waitFor({ state: 'detached' });
+    await page.locator('.log-syntax', { hasText: 'No syntax' }).waitFor();
+    check(
+      (await rowOf(3).getAttribute('class')) === 'source-line ',
+      'a file whose syntax was removed has no syntax',
+    );
+
+    // The agent writes a syntax for the file. The dialog says how much
+    // of the file is sent, and sends nothing before the user agrees.
+    const agentDialog = page.locator('.dialog.syntax-agent');
+    const agentAsks = () => page.evaluate(() => window.__mockSyntaxAsks ?? 0);
+    await pickSyntax('New syntax (AI assist)…');
+    const sizeNote = agentDialog.locator('.syntax-agent-size');
+    await sizeNote.filter({ hasText: 'What is sent' }).waitFor();
+    await agentDialog.getByRole('button', { name: 'Show it' }).click();
+    check(
+      /What is sent: 8\s+lines of the file/.test(
+        await sizeNote.textContent(),
+      ) &&
+        (
+          await agentDialog.getByLabel('What is sent to the agent').inputValue()
+        ).includes('\tat write (store.go:12)') &&
+        (await agentAsks()) === 0,
+      'the dialog shows what of the file is sent to the agent, and sends nothing before the user agrees',
+      await sizeNote.textContent(),
+    );
+    await page.evaluate(() => (window.__mockSyntaxSlow = true));
+    await agentDialog.getByRole('button', { name: 'Send' }).click();
+    await agentDialog
+      .locator('.lead', { hasText: 'Mock Agent is writing the syntax.' })
+      .waitFor();
+    await agentDialog.getByRole('button', { name: 'Cancel' }).click();
+    await agentDialog.waitFor({ state: 'detached' });
+    check(
+      (await syntaxButton.textContent()).includes('No syntax'),
+      'cancelling the agent closes the dialog and saves no syntax',
+    );
+    await page.evaluate(() => {
+      window.__mockSyntaxSlow = false;
+      window.__mockSyntaxPoor = true;
+    });
+    await pickSyntax('New syntax (AI assist)…');
+    await agentDialog.getByRole('button', { name: 'Send' }).click();
+    const written = agentDialog.getByLabel('The syntax the agent wrote');
+    await written.waitFor();
+    const triedText = async () =>
+      (await agentDialog.locator('.syntax-agent-tried').textContent())
+        .replace(/\s+/g, ' ')
+        .trim();
+    check(
+      (await agentDialog.locator('.warn-box').textContent()).includes(
+        'The rule "panic" matches none of 8 lines.',
+      ) &&
+        (await agentDialog.locator('.lead').textContent()).includes(
+          'It was sent back once to be put right.',
+        ) &&
+        (await triedText()) ===
+          'A rule colours 1 of 8 lines that were tried. The table has fields for 7 of 7 entries.' &&
+        (await written.inputValue()).startsWith('name = "Agent log"'),
+      'the dialog shows the syntax the agent wrote, what the app found when it tried it, and what does not fit',
+      await triedText(),
+    );
+    await page.evaluate(() => (window.__mockSyntaxPoor = false));
+    await agentDialog.getByRole('button', { name: 'Write it again' }).click();
+    await agentDialog.locator('.warn-box').waitFor({ state: 'detached' });
+    await written.waitFor();
+    await agentDialog.getByRole('button', { name: 'Save and use' }).click();
+    await agentDialog.waitFor({ state: 'detached' });
+    await page.locator('.log-syntax', { hasText: 'Agent log' }).waitFor();
+    await page.locator('.source-line.lp-error[data-line="4"]').waitFor();
+    check(
+      (await rowOf(3).getAttribute('class')).includes('lp-error') &&
+        (await rowOf(3).locator('.lp.lp-purple').textContent()) === '00ff' &&
+        !(await rowOf(5).getAttribute('class')).includes('lp-row') &&
+        (await agentAsks()) === 3,
+      'the syntax the agent wrote is saved and colours the file',
+      await rowOf(3).getAttribute('class'),
+    );
+    // The agent changes the syntax of the file as the user asks. The
+    // dialog starts from the saved syntax, and what the user saves there
+    // is saved as that syntax.
+    const refines = () => page.evaluate(() => window.__mockSyntaxRefines ?? []);
+    const requestBox = agentDialog.getByLabel('What the agent should change');
+    await pickSyntax('Refine syntax (AI assist)…');
+    await sizeNote.filter({ hasText: 'What is sent' }).waitFor();
+    const sendButton = agentDialog.getByRole('button', { name: 'Send' });
+    check(
+      (await agentDialog.locator('h2').textContent()).includes(
+        'Refine the syntax “Agent log”',
+      ) &&
+        (await sendButton.isDisabled()) &&
+        (await refines()).length === 0,
+      'the dialog for refining a syntax sends nothing before the user has written what should change',
+      await agentDialog.locator('h2').textContent(),
+    );
+    await requestBox.fill('Colour the warnings');
+    await sendButton.click();
+    await written.waitFor();
+    await shot('02i-log-syntax-refine');
+    const firstRefine = (await refines())[0];
+    check(
+      firstRefine.relPath === 'levels.log' &&
+        firstRefine.request === 'Colour the warnings' &&
+        firstRefine.text.startsWith('name = "Agent log"') &&
+        (await written.inputValue()).includes(
+          '# Colour the warnings\n[[rule]]\nname = "refined 1"',
+        ) &&
+        (await agentDialog.locator('.lead').textContent()).includes(
+          'You asked: “Colour the warnings”',
+        ) &&
+        (await requestBox.inputValue()) === '',
+      'the agent gets the syntax of the file and what the user asks for, and the dialog shows the changed syntax',
+      (await agentDialog.locator('.lead').textContent()).trim(),
+    );
+    // A second change starts from the syntax on screen. Stopping the
+    // agent keeps that syntax and the text of the box.
+    await page.evaluate(() => (window.__mockSyntaxSlow = true));
+    await requestBox.fill('Also the request ids');
+    await agentDialog.getByRole('button', { name: 'Refine' }).click();
+    await agentDialog
+      .locator('.lead', { hasText: 'Mock Agent is changing the syntax.' })
+      .waitFor();
+    await agentDialog.getByRole('button', { name: 'Stop' }).click();
+    await written.waitFor();
+    const secondRefine = (await refines())[1];
+    check(
+      secondRefine.text.includes('name = "refined 1"') &&
+        (await written.inputValue()).includes('name = "refined 1"') &&
+        !(await written.inputValue()).includes('name = "refined 2"') &&
+        (await requestBox.inputValue()) === 'Also the request ids',
+      'a second change starts from the syntax on screen, and stopping the agent keeps that syntax and what the user wrote',
+    );
+    await page.evaluate(() => (window.__mockSyntaxSlow = false));
+    await agentDialog
+      .getByRole('button', { name: 'Save', exact: true })
+      .click();
+    await agentDialog.waitFor({ state: 'detached' });
+    await page.locator('.source-line.lp-warn[data-line="2"]').waitFor();
+    await syntaxButton.click();
+    const agentLogs = await page
+      .locator('.menu-item', { hasText: 'Agent log' })
+      .count();
+    check(
+      agentLogs === 1 &&
+        (await syntaxButton.textContent()).includes('Agent log'),
+      'the changed syntax is saved as the syntax it was made from, and colours the file',
+      String(agentLogs),
+    );
+    await page.locator('.menu-item', { hasText: 'Edit syntaxes…' }).click();
+
+    // The editor of a syntax in Settings lets the agent change the text.
+    // The answer replaces the text in the editor and is not saved.
+    await settings
+      .getByRole('button', { name: 'Edit the syntax Agent log' })
+      .click();
+    const askAgent = editor.getByRole('button', { name: 'Ask the agent' });
+    const settingsRequest = editor.getByLabel('What the agent should change');
+    const withLog = editor.locator('.syntax-with-log');
+    await withLog.filter({ hasText: 'lines' }).waitFor();
+    const textBefore = await syntaxText.inputValue();
+    check(
+      (await askAgent.isDisabled()) &&
+        new RegExp(
+          'Also send a part of levels\\.log \\(8 lines, .*\\), ' +
+            'and try the answer on its lines',
+        ).test((await withLog.textContent()).replace(/\s+/g, ' ')) &&
+        (await withLog.locator('input').isChecked()),
+      'the editor of a syntax offers to let the agent change it, and says what of the log on screen is sent',
+      (await withLog.textContent()).replace(/\s+/g, ' ').trim(),
+    );
+    await settingsRequest.fill('Name the warnings');
+    await askAgent.click();
+    const putBack = editor.getByRole('button', {
+      name: 'Put the earlier text back',
+    });
+    await putBack.waitFor();
+    const answerText = (await editor.locator('.syntax-answer').textContent())
+      .replace(/\s+/g, ' ')
+      .trim();
+    check(
+      (await syntaxText.inputValue()).includes(
+        '# Name the warnings\n[[rule]]\nname = "refined 3"',
+      ) &&
+        (await refines())[2].relPath === 'levels.log' &&
+        (await refines())[2].text === textBefore &&
+        answerText.startsWith('Mock Agent wrote the text on the left.') &&
+        answerText.includes('lines of levels.log that were tried.'),
+      'the answer of the agent replaces the text in the editor, with what the app found when it tried it on the log',
+      answerText,
+    );
+    await editor.locator('.syntax-rule', { hasText: 'refined 3' }).waitFor();
+    await shot('02j-log-syntax-refine-settings');
+    await putBack.click();
+    check(
+      (await syntaxText.inputValue()) === textBefore &&
+        (await putBack.count()) === 0,
+      'the text from before the answer of the agent can be put back',
+    );
+    await withLog.locator('input').uncheck();
+    await settingsRequest.fill('Name the warnings');
+    await askAgent.click();
+    await putBack.waitFor();
+    check(
+      (await refines())[3].relPath === null &&
+        !(await editor.locator('.syntax-answer').textContent()).includes(
+          'that were tried',
+        ),
+      'without the tick, no part of the log is sent to the agent',
+    );
+    await editor.getByRole('button', { name: 'Cancel' }).click();
+    await editor.waitFor({ state: 'detached' });
+    await settings
+      .getByRole('button', { name: 'Edit the syntax Agent log' })
+      .click();
+    check(
+      (await syntaxText.inputValue()) === textBefore,
+      'the answer of the agent is not saved until the user saves it',
+    );
+    await page.keyboard.press('Escape');
+    await editor.waitFor({ state: 'detached' });
+    check(
+      await settings.isVisible(),
+      'the Escape key closes the dialog of a syntax and leaves Settings open',
+    );
+    await settings
+      .getByRole('button', { name: 'Remove the syntax Agent log' })
+      .click();
+    await settings
+      .locator('.syntax-name', { hasText: 'Agent log' })
+      .waitFor({ state: 'detached' });
+    await page.keyboard.press('Escape');
+    await settings.waitFor({ state: 'detached' });
+    await page.locator('.log-syntax', { hasText: 'No syntax' }).waitFor();
+
+    // A gzip file is unpacked into a file of the app, which is shown as
+    // a log.
+    const treeRow = (name) => page.locator('.tree .row', { hasText: name });
+    const menuItem = (label) => page.locator('.menu-item', { hasText: label });
+    await page.evaluate(() => {
+      window.__mockSetFile(
+        'old.log.gz',
+        '2026-12-05 09:59:58 INFO  packed one\n' +
+          '2026-12-05 10:00:02 INFO  packed two\n',
+      );
+      window.__mockEditFile('old.log.gz');
+    });
+    await treeRow('old.log.gz').click({ button: 'right' });
+    await menuItem('Open as a log').click();
+    await page
+      .locator('.file-tab.on', { hasText: '0000aaaa-old.log' })
+      .waitFor();
+    await page.locator('.source[data-reader="chunks"]').waitFor();
+    await logLines.filter({ hasText: '2 lines' }).waitFor();
+    check(
+      (await rowOf(2).textContent()).includes('packed two') &&
+        (await page.locator('.log-command').count()) === 0,
+      'a gzip file is unpacked and its content is shown as a log',
+      await rowOf(2).textContent(),
+    );
+
+    // A command runs in the folder the file of the row is in, and the
+    // log view follows the file its output is written to.
+    await treeRow('old.log.gz').click({ button: 'right' });
+    await menuItem('Follow the output of a command…').click();
+    const logDialog = page.locator('.dialog.log-dialog');
+    check(
+      (await logDialog.locator('.lead').textContent()).includes(
+        'the top folder',
+      ) && (await logDialog.getByRole('button', { name: 'Run' }).isDisabled()),
+      'the dialog of a command names the folder the command runs in, and needs a command',
+    );
+    await logDialog.locator('.input').fill('tail -f app.log');
+    await page.keyboard.press('Enter');
+    await logDialog.waitFor({ state: 'detached' });
+    await page.locator('.file-tab.on', { hasText: 'cmd-1-tail.log' }).waitFor();
+    const commandControl = page.locator('.log-command');
+    await commandControl.filter({ hasText: 'Stop' }).waitFor();
+    await page.locator('.log-follow.on').waitFor();
+    await page.evaluate(() => {
+      const path = '.codjiva/logs/cmd-1-tail.log';
+      window.__mockSetFile(
+        path,
+        'started tail -f app.log in the top folder\nprinted later\n',
+      );
+      window.__mockEditFile(path);
+    });
+    await logLines.filter({ hasText: '2 lines' }).waitFor();
+    check(
+      (await rowOf(1).textContent()).includes(
+        'started tail -f app.log in the top folder',
+      ) && (await rowOf(2).textContent()).includes('printed later'),
+      'the output of a command is followed as the command prints it',
+      await rowOf(1).textContent(),
+    );
+    const controlWidth = (await commandControl.boundingBox()).width;
+    await commandControl.click();
+    await page.locator('.log-command.ended', { hasText: 'Stopped' }).waitFor();
+    check(
+      (await commandControl.boundingBox()).width === controlWidth,
+      'a stopped command is shown as stopped, in the place of the Stop button',
+    );
+
+    // The logs the user chooses are merged into one file in the order of
+    // their times.
+    await treeRow('levels.log').click({ button: 'right' });
+    await menuItem('Merge with other logs by time…').click();
+    const merge = logDialog.getByRole('button', { name: 'Merge' });
+    check(
+      (await merge.isDisabled()) &&
+        (await logDialog.locator('.log-merge-row').count()) === 2,
+      'the dialog for merging lists the other logs, and needs one of them',
+      await logDialog.locator('.log-merge-row').allTextContents(),
+    );
+    await logDialog
+      .locator('.log-merge-row', { hasText: '0000aaaa-old.log' })
+      .click();
+    await merge.click();
+    await logDialog.waitFor({ state: 'detached' });
+    await page.locator('.file-tab.on', { hasText: 'merged-2.log' }).waitFor();
+    await logLines.filter({ hasText: '10 lines' }).waitFor();
+    check(
+      (await rowOf(1).textContent()).includes(
+        '0000aaaa-old.log | 2026-12-05 09:59:58 INFO  packed one',
+      ) &&
+        (await rowOf(2).textContent()).includes(
+          'levels.log       | 2026-12-05 10:00:00 INFO  started',
+        ) &&
+        (await rowOf(5).textContent()).includes('at write (store.go:12)') &&
+        (await rowOf(6).textContent()).includes('packed two'),
+      'merged logs are in the order of their times, each line with the name of its log',
+      await rowOf(1).textContent(),
+    );
+    for (const name of ['merged-2.log', 'cmd-1-tail.log', '0000aaaa-old.log'])
+      await page.getByRole('button', { name: `Close ${name}` }).click();
+    await page.evaluate(() => {
+      window.__mockDeleteFile('old.log.gz');
+      window.__mockEditFile('old.log.gz');
+    });
+    await treeRow('old.log.gz').waitFor({ state: 'detached' });
+    await page.locator('.file-tab.on', { hasText: 'levels.log' }).waitFor();
+    await logButton.click();
+    await page.locator('.source:not([data-reader])').waitFor();
+    await page.keyboard.press('Alt+v');
+    await page.getByRole('button', { name: 'Close levels.log' }).click();
+    await page.locator('.file-tab').first().waitFor({ state: 'detached' });
+    await page.evaluate(() => window.__mockDeleteFile('levels.log'));
+
+    // A file whose language the app colours keeps those colours until
+    // the user agrees to replace them.
+    await openByName('Makefile');
+    await logButton.click();
+    await page.locator('.source[data-reader="chunks"]').waitFor();
+    await pickSyntax('Log levels');
+    const warned = page.locator('.log-changed');
+    await warned.waitFor();
+    check(
+      (await warned.textContent()).includes(
+        'colours this file by its language',
+      ) && (await syntaxButton.textContent()).includes('No syntax'),
+      'a syntax for a file the app colours by itself is used only after a warning',
+    );
+    await warned.getByRole('button', { name: 'Use the syntax' }).click();
+    await page.locator('.log-syntax', { hasText: 'Log levels' }).waitFor();
+    check(
+      (await warned.count()) === 0 &&
+        (await rowOf(1).locator('.source-text span').count()) === 0,
+      'a syntax the user agreed to replaces the colours of the language',
+    );
+    await pickSyntax('No syntax');
+    await page.locator('.log-syntax', { hasText: 'No syntax' }).waitFor();
+    await logButton.click();
+    await page.locator('.source:not([data-reader])').waitFor();
+    await page.keyboard.press('Alt+v');
+    await page.getByRole('button', { name: 'Close Makefile' }).click();
+    await page.locator('.file-tab').first().waitFor({ state: 'detached' });
+  }
+  await eye.click();
+  await page.locator('.row.ignored').first().waitFor({ state: 'detached' });
+  check(
+    JSON.stringify(withIgnored) ===
+      JSON.stringify([
+        'bin',
+        'internal',
+        'web',
+        'debug.log',
+        'go.mod',
+        'Makefile',
+        'README.md',
+      ]) &&
+      JSON.stringify(pale) === JSON.stringify(['bin', 'debug.log']) &&
+      paleness === '0.5' &&
+      (await page.locator('.row').count()) === topRows.length,
+    'the eye button lists the ignored files as pale rows, and hides them again',
+    `${JSON.stringify(withIgnored)} / ${JSON.stringify(pale)} / ${paleness}`,
+  );
+}
 await row('internal').click();
 await row('orders').click();
 await row('handler.go').click();
@@ -194,6 +1910,36 @@ check(
   (await page.locator('.row.selected .name').textContent()) === 'handler.go',
   'the selected row is marked',
 );
+
+// The icon of a file in the tree says what kind of file it is: a mark of
+// letters for code, and a drawing for other kinds.
+{
+  // What the icon of the row called `name` is: the letters of its mark, or
+  // the path of its drawing. The row of a folder has a second icon, in its
+  // button, so the first icon is taken.
+  const iconOf = (name) =>
+    row(name)
+      .locator('.ico')
+      .first()
+      .evaluate(
+        (icon) =>
+          icon.querySelector('text')?.textContent ??
+          icon.querySelector('path')?.getAttribute('d'),
+      );
+  const drawings = [
+    await iconOf('README.md'),
+    await iconOf('Makefile'),
+    await iconOf('go.mod'),
+    await iconOf('orders'),
+  ];
+  check(
+    (await iconOf('handler.go')) === 'go' &&
+      drawings.every((drawing) => drawing.startsWith('M')) &&
+      new Set(drawings).size === 4,
+    'a file in the tree has the icon of its kind',
+    JSON.stringify([await iconOf('handler.go'), ...drawings]),
+  );
+}
 const crumb = (await page.locator('.toolbar .crumb').textContent()).replace(
   /\s+/g,
   '',
@@ -873,6 +2619,45 @@ check(
   'a stale visual is not regenerated automatically',
 );
 await shot('03e-stale');
+
+// ---- several changes at once are handled together: the artifacts are not
+// read again, the shown artifact is checked once the changes have stopped,
+// and git is asked once
+await page.evaluate(() => {
+  window.__mockArtifactLists = 0;
+  window.__mockArtifactChecks = 0;
+  window.__mockGitAsks = 0;
+  for (let i = 0; i < 6; i++)
+    window.__mockEditFile('internal/orders/handler.go');
+});
+await page.waitForTimeout(400);
+const early = await page.evaluate(() => [
+  window.__mockArtifactChecks,
+  window.__mockGitAsks,
+]);
+await page.waitForFunction(
+  () => window.__mockArtifactChecks > 0 && window.__mockGitAsks > 0,
+);
+await page.waitForTimeout(600);
+const late = await page.evaluate(() => [
+  window.__mockArtifactLists,
+  window.__mockArtifactChecks,
+  window.__mockGitAsks,
+]);
+check(
+  early[0] === 0 && early[1] === 0,
+  'changes on disk are not acted on until they have stopped for a moment',
+  early,
+);
+check(
+  late[0] === 0 && late[1] >= 1 && late[1] <= 3 && late[2] === 1,
+  'six changes at once check the shown artifacts once and ask git once',
+  late,
+);
+check(
+  (await page.locator('.toolbar .badge-stale').count()) === 1,
+  'the visual is still shown as stale after the changes',
+);
 
 // ---- a running job can be cancelled
 await page
@@ -2371,7 +4156,7 @@ const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
 await row('limiter.go').click({ button: 'right' });
 check(
   (await menuItems()).join('|') ===
-    'Visualise…|Animate…|Step through…|Schema view…|Lanes view…|Structure view…|Show history|Copy path|Copy relative path' &&
+    'Visualise…|Animate…|Step through…|Schema view…|Lanes view…|Structure view…|Show history|Follow the output of a command…|Copy path|Copy relative path' &&
     (await page.evaluate(() => document.activeElement.textContent)) ===
       'Visualise…',
   'a right-click on a file opens a menu, with keyboard focus on its first command',
@@ -2414,7 +4199,7 @@ check(
 await row('billing').click({ button: 'right' });
 check(
   (await menuItems()).join('|') ===
-    'Visualise this folder…|Map this folder…|Copy path|Copy relative path',
+    'Visualise this folder…|Map this folder…|Follow the output of a command…|Copy path|Copy relative path',
   'the menu of a folder has no Animate command',
   (await menuItems()).join('|'),
 );
@@ -3008,7 +4793,7 @@ check(
   (await page.locator('.dialog.settings [role=tab]').allTextContents()).join(
     ', ',
   ) ===
-    'Agent, API keys, Jobs, Films, Companion files, Source code, Appearance, Keyboard shortcuts, Updates' &&
+    'Agent, API keys, Jobs, Films, Companion files, Source code, Log syntax, Appearance, Keyboard shortcuts, Updates' &&
     (await page.locator('.pane h3').textContent()) === 'Agent',
   'Settings is divided into sections and opens on the first',
 );
@@ -6236,12 +8021,23 @@ check(
   await changeRow('legacy.go').waitFor();
   await page.getByRole('button', { name: 'Back to the commits' }).click();
   await logRows.nth(1).waitFor();
+  // The row of the commit the user came back from has a background that
+  // fades away. No row has it any more once the fading has ended.
+  const leftRows = page.locator('.log-row.left');
+  const leftSummary = await leftRows.locator('.log-summary').allInnerTexts();
   check(
     (await changeRows.count()) === 0 &&
       (await page
         .getByRole('button', { name: 'Back to the commits' })
         .count()) === 0,
     'a click on a commit lists its files, and "Back to the commits" shows the list again',
+  );
+  await leftRows.waitFor({ state: 'detached' });
+  check(
+    JSON.stringify(leftSummary) === JSON.stringify(['Add two prices']) &&
+      (await leftRows.count()) === 0,
+    'the commit the user came back from is marked for a moment, and the mark fades away',
+    JSON.stringify(leftSummary),
   );
 
   // The search box of the Commits tab cuts the list down to the commits
@@ -8502,6 +10298,50 @@ const words = async (locator) =>
     'a tab at the start of a line of the diff view is four characters wide',
     String(tabInDiff),
   );
+}
+
+// ---- what a selected text stands for, in a file that is read as a whole
+{
+  await page.keyboard.press(`${mod}+KeyP`);
+  await page.locator('.dialog.quick .input').fill('go.mod');
+  await page.locator('.quick-row').first().waitFor();
+  await page.keyboard.press('Enter');
+  await page.locator('.toolbar .crumb', { hasText: 'go.mod' }).waitFor();
+  await page.getByRole('button', { name: 'Source', exact: true }).click();
+  await page
+    .locator('.source-line[data-line="3"] .source-text', { hasText: '1.23' })
+    .waitFor();
+  check(
+    (await page.locator('.source').getAttribute('data-reader')) === null,
+    'go.mod is shown by the reader for whole files',
+  );
+  await menuOnText(3, '23');
+  await page.locator('.menu-item', { hasText: 'Inspect “23”' }).click();
+  await page.locator('.inspect').waitFor();
+  check(
+    (await inspected('Number', 'Hexadecimal')) === '0x17',
+    'a selected number of a small file can be inspected in other notations',
+    String(await inspected('Number', 'Hexadecimal')),
+  );
+  await page.getByRole('button', { name: 'Copy Hexadecimal' }).click();
+  await page.locator('.inspect-copy', { hasText: 'Copied' }).waitFor();
+  check(
+    !canReadClipboard || (await clipboard()) === '0x17',
+    'the button of a value copies the value',
+  );
+  // A press outside the box closes it.
+  await page.mouse.click(700, 500);
+  check(
+    (await page.locator('.inspect').count()) === 0,
+    'a press outside the box closes it',
+  );
+  // Text that stands for nothing else gets no such command.
+  await menuOnText(1, 'module');
+  check(
+    (await page.locator('.menu-item', { hasText: 'Inspect' }).count()) === 0,
+    'text that is only text has no command to inspect it',
+  );
+  await page.keyboard.press('Escape');
 }
 
 check(errors.length === 0, 'the page logged no errors', errors.join(' | '));

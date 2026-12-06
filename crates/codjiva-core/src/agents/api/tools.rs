@@ -76,7 +76,18 @@ pub struct ToolBox {
     workspace: Arc<Workspace>,
     /// The only folder `write_file` may write into.
     artifact_dir: PathBuf,
+    /// True when the model also gets the tools that read a large log in
+    /// parts: `log_overview`, `log_search` and `log_read`.
+    log_tools: bool,
 }
+
+/// The most lines `log_read` gives in one call, and the most matching
+/// lines `log_search` gives.
+const LOG_READ_LINES: u64 = 400;
+const LOG_SEARCH_LINES: usize = 100;
+/// How many parts `log_search` divides the file into to say where the
+/// matching lines are.
+const LOG_SEARCH_PARTS: u64 = 10;
 
 fn object_schema(properties: Value, required: &[&str]) -> Value {
     json!({
@@ -92,6 +103,132 @@ impl ToolBox {
         ToolBox {
             workspace,
             artifact_dir,
+            log_tools: false,
+        }
+    }
+
+    /// With `on` true, the model also gets the tools that read a large
+    /// log in parts. They come after the other tools, whose order and
+    /// wording stay as they are.
+    pub fn with_log_tools(mut self, on: bool) -> ToolBox {
+        self.log_tools = on;
+        self
+    }
+
+    /// The tools for a log file, which can be far too large for
+    /// `read_file` and is left out by `search`.
+    fn log_specs() -> Vec<ToolSpec> {
+        let path = json!({ "type": "string", "description": "File path relative to the workspace root." });
+        vec![
+            ToolSpec {
+                name: "log_overview",
+                description: "Say how large a log file is, and give its \
+                              first and last lines with their line numbers. \
+                              Call it before you read a log."
+                    .into(),
+                input_schema: object_schema(json!({ "path": path }), &["path"]),
+            },
+            ToolSpec {
+                name: "log_search",
+                description: format!(
+                    "Search one log file of any size with a regular \
+                     expression. Returns how many lines match, how those \
+                     lines are spread over the file, and up to \
+                     {LOG_SEARCH_LINES} matching lines as line number and \
+                     text. Letters match exactly; start the pattern with \
+                     (?i) to ignore case."
+                ),
+                input_schema: object_schema(
+                    json!({
+                        "path": path,
+                        "pattern": { "type": "string", "description": "A regular expression, for example \"ERROR|FATAL\" or \"req=4f2a\"." },
+                        "start_line": { "type": "integer", "description": "Give matching lines from this line on, counting from 1. Default 1." },
+                    }),
+                    &["path", "pattern"],
+                ),
+            },
+            ToolSpec {
+                name: "log_read",
+                description: format!(
+                    "Read lines of a log file of any size by their line \
+                     numbers. At most {LOG_READ_LINES} lines per call. Use \
+                     it to read the lines around a line log_search found."
+                ),
+                input_schema: object_schema(
+                    json!({
+                        "path": path,
+                        "start_line": { "type": "integer", "description": "First line to return, counting from 1." },
+                        "count": { "type": "integer", "description": "How many lines to return. Default 100." },
+                    }),
+                    &["path", "start_line"],
+                ),
+            },
+        ]
+    }
+
+    fn log_overview(&self, path: &str) -> ToolOutput {
+        match self.workspace.log_overview(path) {
+            Ok(overview) => ToolOutput::ok(overview.text(path)),
+            Err(error) => Self::describe(error),
+        }
+    }
+
+    fn log_search(&self, path: &str, pattern: &str, from: u64) -> ToolOutput {
+        let found = match self.workspace.log_search(
+            path,
+            pattern,
+            from,
+            LOG_SEARCH_LINES,
+            LOG_SEARCH_PARTS,
+        ) {
+            Ok(found) => found,
+            Err(error) => {
+                return ToolOutput::error(match error.detail {
+                    Some(detail) => format!("{} {detail}", error.message),
+                    None => error.message,
+                })
+            }
+        };
+        let mut out =
+            format!("{} of {} lines match.\n", found.total, found.lines);
+        if found.total > 0 {
+            out.push_str(
+                "Matching lines in each part of the file, with the first \
+                 line of the part:\n",
+            );
+            for (line, text, count) in &found.parts {
+                out.push_str(&format!("{count}\tfrom line {line}: {text}\n"));
+            }
+            out.push_str(&format!("Matching lines from line {from} on:\n"));
+            for (line, text) in &found.rows {
+                out.push_str(&format!("{line}\t{text}\n"));
+            }
+        }
+        if let Some(next) = found.next {
+            out.push_str(&format!(
+                "[more lines match; call log_search again with start_line \
+                 {next}]\n"
+            ));
+        }
+        ToolOutput::ok(out)
+    }
+
+    fn log_read(&self, path: &str, from: u64, count: u64) -> ToolOutput {
+        match self
+            .workspace
+            .log_lines(path, from, count.min(LOG_READ_LINES))
+        {
+            Err(error) => Self::describe(error),
+            Ok(lines) if lines.is_empty() => ToolOutput::error(format!(
+                "{path} has no line {from}. Call log_overview to see how \
+                 many lines it has."
+            )),
+            Ok(lines) => ToolOutput::ok(
+                lines
+                    .into_iter()
+                    .map(|(line, text)| format!("{line}\t{text}\n"))
+                    .collect::<String>(),
+            ),
         }
     }
 
@@ -103,7 +240,7 @@ impl ToolBox {
             .workspace
             .relative(&self.artifact_dir)
             .unwrap_or_default();
-        vec![
+        let mut specs = vec![
             ToolSpec {
                 name: "list_dir",
                 description: "List the entries of a folder in the workspace. \
@@ -182,7 +319,11 @@ impl ToolBox {
                     &["summary"],
                 ),
             },
-        ]
+        ];
+        if self.log_tools {
+            specs.extend(Self::log_specs());
+        }
+        specs
     }
 
     /// Carries out one tool call. It never fails outright: a problem with the
@@ -195,7 +336,27 @@ impl ToolBox {
                 ))
             })
         };
+        let number = |key: &str| input.get(key).and_then(Value::as_u64);
         let result = match name {
+            "log_overview" if self.log_tools => {
+                text("path").map(|path| self.log_overview(path))
+            }
+            "log_search" if self.log_tools => text("path").and_then(|path| {
+                text("pattern").map(|pattern| {
+                    self.log_search(
+                        path,
+                        pattern,
+                        number("start_line").unwrap_or(1),
+                    )
+                })
+            }),
+            "log_read" if self.log_tools => text("path").map(|path| {
+                self.log_read(
+                    path,
+                    number("start_line").unwrap_or(1),
+                    number("count").unwrap_or(100),
+                )
+            }),
             "list_dir" => text("path").map(|path| self.list_dir(path)),
             "read_file" => text("path").map(|path| {
                 self.read_file(
@@ -226,7 +387,7 @@ impl ToolBox {
     }
 
     fn list_dir(&self, path: &str) -> ToolOutput {
-        match self.workspace.children(path.trim_matches('/')) {
+        match self.workspace.children(path.trim_matches('/'), false) {
             Err(error) => Self::describe(error),
             Ok(entries) => {
                 let total = entries.len();
@@ -477,6 +638,50 @@ impl ToolBox {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_log_tools_are_there_only_when_they_are_turned_on() {
+        let (_dir, toolbox) = toolbox();
+        let names = |toolbox: &ToolBox| -> Vec<&'static str> {
+            toolbox.specs().iter().map(|spec| spec.name).collect()
+        };
+        assert_eq!(
+            names(&toolbox),
+            ["list_dir", "read_file", "search", "write_file", "finish"]
+        );
+        let off = toolbox
+            .call("log_overview", &json!({ "path": "src/orders/handler.go" }));
+        assert!(off.is_error);
+
+        let toolbox = toolbox.with_log_tools(true);
+        assert_eq!(
+            names(&toolbox)[5..],
+            ["log_overview", "log_search", "log_read"]
+        );
+        let path = "src/orders/handler.go";
+        let overview = toolbox.call("log_overview", &json!({ "path": path }));
+        assert!(overview.content.contains("has 1000 lines"));
+        assert!(overview.content.contains("\n1000\tline 1000\n"));
+        let found = toolbox.call(
+            "log_search",
+            &json!({ "path": path, "pattern": "line 99\\d", "start_line": 995 }),
+        );
+        assert!(found.content.starts_with("10 of 1000 lines match.\n"));
+        assert!(found.content.contains("10\tfrom line 901: line 901\n"));
+        assert!(found.content.contains("\n995\tline 995\n"));
+        assert!(!found.content.contains("\n994\tline 994\n"));
+        let bad = toolbox
+            .call("log_search", &json!({ "path": path, "pattern": "(" }));
+        assert!(bad.is_error);
+        let read = toolbox.call(
+            "log_read",
+            &json!({ "path": path, "start_line": 500, "count": 2 }),
+        );
+        assert_eq!(read.content, "500\tline 500\n501\tline 501\n");
+        let past = toolbox
+            .call("log_read", &json!({ "path": path, "start_line": 5000 }));
+        assert!(past.is_error);
+    }
 
     fn toolbox() -> (tempfile::TempDir, ToolBox) {
         let dir = tempfile::tempdir().unwrap();

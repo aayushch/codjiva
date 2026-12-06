@@ -14,6 +14,17 @@
 //! Versions are only ever added. Regenerating an artifact adds a version; it
 //! never replaces one.
 //!
+//! Whether an artifact is stale is not worked out for every artifact. It is
+//! worked out for one artifact when the interface shows it ([`check`]), and
+//! when a version of it is recorded or made current. What was found is kept
+//! in the artifact's `artifact.json`, and [`list`] gives that for every
+//! other artifact. So a change of many source files at once, such as a
+//! checkout of another branch, costs nothing until an artifact is opened.
+//!
+//! The artifacts are read from disk once and are then kept in memory
+//! (`Workspace::catalog`). Only this module writes them, and it brings the
+//! kept copy of an artifact up to date whenever it writes that artifact.
+//!
 //! An artifact is about a whole file or folder, or about a part of one file.
 //! In the second case its manifests hold that part as a
 //! [`Scope`](crate::scope::Scope), and the artifact is a different one from
@@ -22,12 +33,13 @@
 use crate::error::{AppError, Result};
 use crate::scope::{self, Located, Scope};
 use crate::util;
-use crate::workspace::{hash_bytes, Workspace};
+use crate::workspace::{hash_bytes, Catalog, Workspace};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 pub const SCHEMA_VERSION: u32 = 1;
 
@@ -113,6 +125,26 @@ pub struct ArtifactMeta {
     pub title: String,
     pub created_at: String,
     pub current_version: u32,
+    /// What the last check of the artifact found (see [`check`]). `None`
+    /// for an artifact that was never checked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked: Option<Checked>,
+}
+
+/// What a check of an artifact found: whether its current version still
+/// shows the code as it is.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Checked {
+    /// The version that was checked. What was found says nothing once
+    /// another version is the current one.
+    pub version: u32,
+    /// The source files that had changed, or were gone. Empty for an
+    /// artifact that was not stale.
+    pub stale_sources: Vec<String>,
+    /// For an artifact of a part of a file: where that part was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope_now: Option<Located>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -169,6 +201,13 @@ pub struct Manifest {
     /// one recorded here. A file that changed while the version was being made
     /// may have [`CHANGED_DURING_JOB`] here in place of a hash.
     pub sources: BTreeMap<String, String>,
+    /// The size in bytes of the content that has the hash in `sources`, by
+    /// path. A file whose size is different now has changed, which is seen
+    /// without reading the file. A path is missing here when its size was
+    /// not known, and in versions made before sizes were recorded. Such a
+    /// file is judged by its hash alone.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub source_sizes: BTreeMap<String, u64>,
     /// What the user asked this version to show, in their words.
     #[serde(default)]
     pub instructions: String,
@@ -235,10 +274,11 @@ pub struct ArtifactSummary {
     pub versions: Vec<VersionSummary>,
     /// Every source file the current version was made from.
     pub sources: Vec<String>,
-    /// True when a source file has changed, or is gone, since the current
-    /// version was made.
+    /// True when the last check of the artifact found that a source file
+    /// had changed, or was gone, since the current version was made (see
+    /// [`check`]). False for an artifact that was never checked.
     pub stale: bool,
-    /// The source files that changed.
+    /// The source files that had changed.
     pub stale_sources: Vec<String>,
     pub duration_sec: Option<f64>,
     pub ports: Vec<Value>,
@@ -249,7 +289,8 @@ pub struct ArtifactSummary {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub parts: Vec<crate::compose::Part>,
     /// For an artifact of a part of a file: that part as the current version
-    /// recorded it, and where it is in the file now.
+    /// recorded it, and where the last check found it. For an artifact that
+    /// was never checked, that is where the version recorded it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scope: Option<Scope>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -419,14 +460,37 @@ pub fn commit_version(ws: &Workspace, manifest: &Manifest) -> Result<()> {
             title: manifest.title.clone(),
             created_at: manifest.created_at.clone(),
             current_version: manifest.version,
+            checked: None,
         },
     };
     util::write_json(&artifact_dir(ws, id)?.join("artifact.json"), &meta)?;
+    refresh(ws, id, true);
     write_index(ws)
+}
+
+/// The size of each file of `sources` whose content has the hash that is
+/// recorded for it there, for [`Manifest::source_sizes`]. A file that has
+/// other content now, or that changed while it was being read, is left out.
+pub fn sizes_of(
+    ws: &Workspace,
+    sources: &BTreeMap<String, String>,
+) -> BTreeMap<String, u64> {
+    sources
+        .iter()
+        .filter_map(|(path, hash)| match ws.hash_and_size_kept(path)? {
+            (now, Some(bytes)) if now == *hash => Some((path.clone(), bytes)),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Compares the hashes a manifest recorded with the files as they are now, and
 /// returns the paths that differ or no longer exist.
+///
+/// A file whose recorded size is not its size now is returned without being
+/// read. Any other file is read, unless its hash is kept from an earlier
+/// call and its size and the time of its last change are the same as then
+/// (`Workspace::hash_file_kept`).
 ///
 /// For an artifact of a part of a file, the file of that part is judged by
 /// the part alone. `scope_now` says where the part is now. The file is
@@ -443,14 +507,36 @@ fn changed_sources(
         .iter()
         .filter(|(path, hash)| match scoped {
             Some((scope, now)) if &scope.path == *path => now.state.is_stale(),
-            _ => ws.hash_file(path).as_ref() != Some(*hash),
+            _ => match manifest.source_sizes.get(*path) {
+                Some(bytes) if ws.file_size(path) != Some(*bytes) => true,
+                _ => ws.hash_file_kept(path).as_ref() != Some(*hash),
+            },
         })
         .map(|(path, _)| path.clone())
         .collect()
 }
 
-fn summarise(ws: &Workspace, id: &str) -> Result<ArtifactSummary> {
-    let meta = read_meta(ws, id)?;
+/// What a check of the version `current` finds now.
+fn checked_now(ws: &Workspace, current: &Manifest) -> Checked {
+    let scope_now = current
+        .scope
+        .as_ref()
+        .map(|scope| scope::locate_kept(ws, scope));
+    Checked {
+        version: current.version,
+        stale_sources: changed_sources(ws, current, scope_now.as_ref()),
+        scope_now,
+    }
+}
+
+/// One artifact as the interface lists it, read from disk.
+///   - With `check`, whether the artifact is stale is worked out now. When
+///     that differs from what `artifact.json` holds, it is written there.
+///   - Without `check`, the summary says what `artifact.json` holds from
+///     the last check of the current version. An artifact whose current
+///     version was never checked is given as not stale.
+fn summarise(ws: &Workspace, id: &str, check: bool) -> Result<ArtifactSummary> {
+    let mut meta = read_meta(ws, id)?;
     let mut versions = Vec::new();
     let mut current: Option<Manifest> = None;
     for number in version_numbers(ws, id)? {
@@ -477,11 +563,31 @@ fn summarise(ws: &Workspace, id: &str) -> Result<ArtifactSummary> {
     let current = current.ok_or_else(|| {
         AppError::new("not_found", "The artifact has no finished version.")
     })?;
-    let scope_now = current
-        .scope
-        .as_ref()
-        .map(|scope| scope::locate_in(ws, scope));
-    let stale_sources = changed_sources(ws, &current, scope_now.as_ref());
+    let found = if check {
+        let found = checked_now(ws, &current);
+        if meta.checked.as_ref() != Some(&found) {
+            meta.checked = Some(found.clone());
+            // A folder that cannot be written to still gets its answer.
+            let _ = util::write_json(
+                &artifact_dir(ws, id)?.join("artifact.json"),
+                &meta,
+            );
+        }
+        found
+    } else {
+        meta.checked
+            .take()
+            .filter(|kept| kept.version == current.version)
+            .unwrap_or_else(|| Checked {
+                version: current.version,
+                stale_sources: Vec::new(),
+                scope_now: current.scope.as_ref().map(|scope| Located {
+                    start_line: scope.start_line,
+                    end_line: scope.end_line,
+                    state: scope::ScopeState::Same,
+                }),
+            })
+    };
     Ok(ArtifactSummary {
         id: meta.id,
         kind: meta.kind,
@@ -490,29 +596,35 @@ fn summarise(ws: &Workspace, id: &str) -> Result<ArtifactSummary> {
         current_version: meta.current_version,
         versions,
         sources: current.sources.keys().cloned().collect(),
-        stale: !stale_sources.is_empty(),
-        stale_sources,
+        stale: !found.stale_sources.is_empty(),
+        stale_sources: found.stale_sources,
         duration_sec: current.duration_sec,
         ports: current.ports.clone(),
         form: current.form.clone(),
         parts: current.parts.clone(),
         scope: current.scope.clone(),
-        scope_now,
+        scope_now: found.scope_now,
     })
 }
 
-/// Lists every artifact of the workspace that has at least one finished
-/// version, by title.
-pub fn list(ws: &Workspace) -> Vec<ArtifactSummary> {
-    let mut found: Vec<ArtifactSummary> = fs::read_dir(artifacts_dir(ws))
+/// Every artifact that has at least one finished version, read from disk.
+fn read_all(ws: &Workspace) -> Catalog {
+    fs::read_dir(artifacts_dir(ws))
         .into_iter()
         .flatten()
         .flatten()
         .filter(|entry| entry.path().is_dir())
         .filter_map(|entry| {
-            summarise(ws, &entry.file_name().to_string_lossy()).ok()
+            let id = entry.file_name().to_string_lossy().into_owned();
+            let summary = summarise(ws, &id, false).ok()?;
+            Some((id, summary))
         })
-        .collect();
+        .collect()
+}
+
+/// The artifacts that are kept in memory, sorted by title and then by id.
+fn sorted(catalog: &Catalog) -> Vec<ArtifactSummary> {
+    let mut found: Vec<ArtifactSummary> = catalog.values().cloned().collect();
     found.sort_by(|a, b| {
         a.title
             .to_lowercase()
@@ -522,11 +634,126 @@ pub fn list(ws: &Workspace) -> Vec<ArtifactSummary> {
     found
 }
 
+/// Lists every artifact of the workspace that has at least one finished
+/// version, by title. Whether each is stale is what its last check found
+/// (see [`check`]). No source file is read.
+///
+/// The first call reads the artifacts from disk, which takes a moment in a
+/// folder with thousands of them. Later calls answer from memory.
+pub fn list(ws: &Workspace) -> Vec<ArtifactSummary> {
+    let mut catalog = ws.catalog.lock().expect("the lock is not poisoned");
+    sorted(catalog.get_or_insert_with(|| read_all(ws)))
+}
+
+/// Reads the artifact `id` from disk again and brings its kept copy in
+/// memory up to date, after this module wrote the artifact. With `check`,
+/// whether it is stale is worked out as well. An artifact that no longer
+/// exists is taken out. Returns the artifact as it is now.
+fn refresh(ws: &Workspace, id: &str, check: bool) -> Option<ArtifactSummary> {
+    let summary = summarise(ws, id, check).ok();
+    let mut catalog = ws.catalog.lock().expect("the lock is not poisoned");
+    if let Some(catalog) = catalog.as_mut() {
+        match &summary {
+            Some(summary) => catalog.insert(id.to_string(), summary.clone()),
+            None => catalog.remove(id),
+        };
+    }
+    summary
+}
+
+/// Works out whether the artifact `id` is stale now, and returns the
+/// artifact with the answer. The interface asks this when it shows the
+/// artifact, and again when one of its source files has changed.
+///
+/// The answer is written to the artifact's `artifact.json` when it differs
+/// from the one there, so that [`list`] gives it from then on.
+/// `.codjiva/index.json` is written again on a background thread when the
+/// artifact became stale or stopped being stale.
+pub fn check(ws: &Workspace, id: &str) -> Result<ArtifactSummary> {
+    let before = ws
+        .catalog
+        .lock()
+        .expect("the lock is not poisoned")
+        .as_ref()
+        .and_then(|catalog| catalog.get(id).map(|one| one.stale));
+    let Some(summary) = refresh(ws, id, true) else {
+        // The reason the artifact cannot be read is the error.
+        return summarise(ws, id, true);
+    };
+    if before != Some(summary.stale) {
+        write_index_later(ws);
+    }
+    Ok(summary)
+}
+
+/// The scope of every artifact of a part of the file at `path`, in the order
+/// in which [`list`] gives the artifacts: by title, then by id.
+///
+/// Once [`list`] has read the artifacts, the scopes come from memory. Before
+/// that, this reads `artifact.json` of every artifact, and the manifest of
+/// the current version of each artifact whose subject is the file. It reads
+/// no source file.
+pub fn scopes_of_file(ws: &Workspace, path: &str) -> Vec<Scope> {
+    if let Some(catalog) = ws
+        .catalog
+        .lock()
+        .expect("the lock is not poisoned")
+        .as_ref()
+    {
+        return sorted(catalog)
+            .into_iter()
+            .filter_map(|one| one.scope)
+            .filter(|scope| scope.path == path)
+            .collect();
+    }
+    let mut found: Vec<(String, String, Scope)> =
+        fs::read_dir(artifacts_dir(ws))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| entry.path().is_dir())
+            .filter_map(|entry| {
+                let id = entry.file_name().to_string_lossy().into_owned();
+                let meta = read_meta(ws, &id).ok()?;
+                if !meta.subject.iter().any(|file| file == path) {
+                    return None;
+                }
+                let current =
+                    read_manifest(ws, &id, meta.current_version).ok()?;
+                let scope = current.scope.filter(|s| s.path == path)?;
+                Some((current.title.to_lowercase(), meta.id, scope))
+            })
+            .collect();
+    found.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    found.into_iter().map(|(_, _, scope)| scope).collect()
+}
+
 /// Writes `.codjiva/index.json`, a summary of every artifact for tools that
 /// read the folder without the app: which artifacts exist, their current
 /// versions, and which artifacts each source file belongs to.
 pub fn write_index(ws: &Workspace) -> Result<()> {
-    let artifacts = list(ws);
+    // The artifacts are read from disk if they have not been yet.
+    list(ws);
+    write_index_of(
+        &ws.catalog,
+        &ws.index_file,
+        &ws.dot_dir().join("index.json"),
+    )
+}
+
+/// Writes the index file at `path` from the artifacts in `catalog`, while
+/// `file` is locked. Nothing is written when the artifacts have not been
+/// read from disk.
+fn write_index_of(
+    catalog: &Mutex<Option<Catalog>>,
+    file: &Mutex<()>,
+    path: &Path,
+) -> Result<()> {
+    let _held = file.lock().expect("the lock is not poisoned");
+    let artifacts = match &*catalog.lock().expect("the lock is not poisoned") {
+        Some(catalog) => sorted(catalog),
+        None => return Ok(()),
+    };
     let mut by_source: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut entries = serde_json::Map::new();
     for a in &artifacts {
@@ -554,13 +781,47 @@ pub fn write_index(ws: &Workspace) -> Result<()> {
         );
     }
     util::write_json(
-        &ws.dot_dir().join("index.json"),
+        path,
         &serde_json::json!({
             "schemaVersion": SCHEMA_VERSION,
             "artifacts": entries,
             "bySource": by_source
         }),
     )
+}
+
+/// Has `.codjiva/index.json` written on a background thread, and returns at
+/// once. The file holds every artifact, so writing it takes longer the
+/// more artifacts there are. [`check`] uses this, because it runs each
+/// time the interface shows an artifact.
+///
+/// A call while the thread is writing starts no second thread. The thread
+/// writes the file once more when it is done, so the file ends with what
+/// the last call asked for.
+fn write_index_later(ws: &Workspace) {
+    {
+        let mut write =
+            ws.index_write.lock().expect("the lock is not poisoned");
+        if write.running {
+            write.again = true;
+            return;
+        }
+        write.running = true;
+    }
+    let catalog = Arc::clone(&ws.catalog);
+    let file = Arc::clone(&ws.index_file);
+    let state = Arc::clone(&ws.index_write);
+    let path = ws.dot_dir().join("index.json");
+    std::thread::spawn(move || loop {
+        // A folder that cannot be written to is left without the file.
+        let _ = write_index_of(&catalog, &file, &path);
+        let mut write = state.lock().expect("the lock is not poisoned");
+        if !write.again {
+            write.running = false;
+            break;
+        }
+        write.again = false;
+    });
 }
 
 /// Everything about one version. `version` of `None` means the current one.
@@ -610,6 +871,7 @@ pub fn set_current(ws: &Workspace, id: &str, version: u32) -> Result<()> {
     let mut meta = read_meta(ws, id)?;
     meta.current_version = version;
     util::write_json(&artifact_dir(ws, id)?.join("artifact.json"), &meta)?;
+    refresh(ws, id, true);
     write_index(ws)
 }
 
@@ -620,6 +882,7 @@ pub fn delete(ws: &Workspace, id: &str) -> Result<()> {
         fs::remove_dir_all(&dir)
             .map_err(|e| AppError::io("delete the artifact", e))?;
     }
+    refresh(ws, id, false);
     write_index(ws)
 }
 
@@ -637,6 +900,17 @@ pub fn export(
     fs::copy(version_dir(ws, id, number)?.join("index.html"), dest)
         .map(|_| ())
         .map_err(|e| AppError::io("export the artifact", e))
+}
+
+/// The artifacts as [`list`] gives them after every one of them was
+/// checked, for tests that change source files and then read which
+/// artifacts are stale.
+#[cfg(test)]
+pub(crate) fn list_checked(ws: &Workspace) -> Vec<ArtifactSummary> {
+    for one in list(ws) {
+        check(ws, &one.id).expect("the artifact can be checked");
+    }
+    list(ws)
 }
 
 #[cfg(test)]
@@ -664,6 +938,7 @@ mod tests {
                 "src/handler.go".to_string(),
                 ws.hash_file("src/handler.go").unwrap(),
             )]),
+            source_sizes: BTreeMap::new(),
             instructions: "show limits".into(),
             agent: AgentRecord {
                 kind: "claude-code".into(),
@@ -831,7 +1106,7 @@ mod tests {
         let mut made = manifest(&ws, &id, 1);
         made.scope = Some(scope);
         commit_version(&ws, &made).unwrap();
-        let listed = &list(&ws)[0];
+        let listed = &list_checked(&ws)[0];
         assert!(!listed.stale);
         assert_eq!(listed.scope.as_ref().unwrap().id, "read");
 
@@ -842,7 +1117,7 @@ mod tests {
             CODE.replace("Write() {\n", "Write() {\n\t// more\n"),
         )
         .unwrap();
-        assert!(!list(&ws)[0].stale);
+        assert!(!list_checked(&ws)[0].stale);
 
         // The part itself changes.
         fs::write(
@@ -850,10 +1125,167 @@ mod tests {
             CODE.replace("return 1", "return 2"),
         )
         .unwrap();
-        let after = &list(&ws)[0];
+        let after = &list_checked(&ws)[0];
         assert!(after.stale);
         assert_eq!(after.stale_sources, vec!["src/handler.go"]);
         assert_eq!(after.scope_now.unwrap().state, scope::ScopeState::Changed);
+    }
+
+    /// Records version 1 of a visual of `file`, made from `sources`, with
+    /// the sizes of the sources when `sized` is true. Returns its id.
+    fn visual_of(
+        ws: &Workspace,
+        file: &str,
+        sources: &[&str],
+        sized: bool,
+    ) -> String {
+        let id = artifact_id(ArtifactKind::Visual, &[file.to_string()]);
+        fs::create_dir_all(version_dir(ws, &id, 1).unwrap()).unwrap();
+        let mut made = manifest(ws, &id, 1);
+        made.subject = vec![file.to_string()];
+        made.sources = sources
+            .iter()
+            .map(|f| (f.to_string(), ws.hash_file(f).unwrap()))
+            .collect();
+        if sized {
+            made.source_sizes = sizes_of(ws, &made.sources);
+            assert_eq!(made.source_sizes.len(), sources.len());
+        }
+        commit_version(ws, &made).unwrap();
+        id
+    }
+
+    #[test]
+    fn listing_reads_no_source_file_and_a_check_reads_only_what_changed() {
+        let (dir, ws) = workspace();
+        fs::write(dir.path().join("src/store.go"), "package a\n").unwrap();
+        let both = ["src/handler.go", "src/store.go"];
+        let first = visual_of(&ws, "src/handler.go", &both, false);
+        let second = visual_of(&ws, "src/store.go", &both, false);
+        // Each of the two source files was read once, when the first
+        // version was recorded.
+        assert_eq!(ws.files_hashed(), 2);
+
+        // A source file changes. The list still says what the last check
+        // found, and reads no file.
+        fs::write(dir.path().join("src/store.go"), "package a\n// more\n")
+            .unwrap();
+        assert!(list(&ws).iter().all(|one| !one.stale));
+        assert_eq!(ws.files_hashed(), 2);
+
+        // A check of one artifact reads the changed file, and the list
+        // then says that this artifact is stale and nothing about the
+        // other one.
+        let checked = check(&ws, &first).unwrap();
+        assert_eq!(checked.stale_sources, vec!["src/store.go"]);
+        assert_eq!(ws.files_hashed(), 3);
+        let stale: Vec<String> = list(&ws)
+            .into_iter()
+            .filter(|one| one.stale)
+            .map(|one| one.id)
+            .collect();
+        assert_eq!(stale, vec![first.clone()]);
+        // The second artifact has the same sources, and its check reads
+        // no file again.
+        assert!(check(&ws, &second).unwrap().stale);
+        assert_eq!(ws.files_hashed(), 3);
+
+        // What a check found is kept on disk: a workspace that is opened
+        // anew lists it without reading a source file.
+        let again = Workspace::open(dir.path()).unwrap();
+        assert!(list(&again).iter().all(|one| one.stale));
+        assert_eq!(again.files_hashed(), 0);
+        // The index file is written on a background thread after a check
+        // found another answer, so the test waits for it.
+        let began = std::time::Instant::now();
+        loop {
+            let index: Value =
+                fs::read_to_string(dir.path().join(".codjiva/index.json"))
+                    .ok()
+                    .and_then(|text| serde_json::from_str(&text).ok())
+                    .unwrap_or_default();
+            if index["artifacts"][&first]["stale"] == true {
+                break;
+            }
+            assert!(began.elapsed().as_secs() < 10, "{index}");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+
+        // The file goes back to what the artifacts were made from, and a
+        // check finds the artifact current again.
+        fs::write(dir.path().join("src/store.go"), "package a\n").unwrap();
+        assert!(!check(&again, &first).unwrap().stale);
+        assert!(check(&again, "visual-none-000000").is_err());
+    }
+
+    #[test]
+    fn a_source_with_another_size_is_stale_without_being_read() {
+        let (dir, ws) = workspace();
+        let id = visual_of(&ws, "src/handler.go", &["src/handler.go"], true);
+        let read = ws.files_hashed();
+        assert!(!check(&ws, &id).unwrap().stale);
+
+        // The file gets another length, as a log does that is added to.
+        fs::write(dir.path().join("src/handler.go"), "package a\n// more\n")
+            .unwrap();
+        assert!(check(&ws, &id).unwrap().stale);
+        fs::write(dir.path().join("src/handler.go"), "package a\n// most\n\n")
+            .unwrap();
+        assert!(check(&ws, &id).unwrap().stale);
+        fs::remove_file(dir.path().join("src/handler.go")).unwrap();
+        assert!(check(&ws, &id).unwrap().stale);
+        assert_eq!(ws.files_hashed(), read, "no file was read");
+
+        // Other content of the recorded length is found by its hash.
+        fs::write(dir.path().join("src/handler.go"), "package b\n").unwrap();
+        assert!(check(&ws, &id).unwrap().stale);
+        assert_eq!(ws.files_hashed(), read + 1);
+    }
+
+    #[test]
+    fn the_scopes_of_a_file_are_read_without_its_source_files() {
+        const CODE: &str = "package a\n\nfunc Read() int {\n\treturn 1\n}\n";
+        let (dir, ws) = workspace();
+        fs::write(dir.path().join("src/handler.go"), CODE).unwrap();
+        fs::write(dir.path().join("src/store.go"), CODE).unwrap();
+        let mut scopes = Vec::new();
+        for (file, title) in
+            [("src/handler.go", "Zebra"), ("src/store.go", "Apple")]
+        {
+            let subject = vec![file.to_string()];
+            let scope = scope::for_selection(&ws, file, 3, 5, &[])
+                .unwrap()
+                .symbol
+                .unwrap();
+            let id =
+                artifact_id_of(ArtifactKind::Visual, &subject, Some(&scope));
+            fs::create_dir_all(version_dir(&ws, &id, 1).unwrap()).unwrap();
+            let mut made = manifest(&ws, &id, 1);
+            made.title = title.into();
+            made.subject = subject;
+            made.scope = Some(scope.clone());
+            commit_version(&ws, &made).unwrap();
+            scopes.push(scope);
+        }
+        // An artifact of the whole file has no scope.
+        let whole = artifact_id(ArtifactKind::Film, &["src/handler.go".into()]);
+        fs::create_dir_all(version_dir(&ws, &whole, 1).unwrap()).unwrap();
+        commit_version(&ws, &manifest(&ws, &whole, 1)).unwrap();
+
+        let read = ws.files_hashed();
+        assert_eq!(
+            scopes_of_file(&ws, "src/handler.go"),
+            vec![scopes[0].clone()]
+        );
+        assert_eq!(
+            scopes_of_file(&ws, "src/store.go"),
+            vec![scopes[1].clone()]
+        );
+        assert!(scopes_of_file(&ws, "src/other.go").is_empty());
+        assert_eq!(ws.files_hashed(), read);
+        // The source files are gone and the scopes are still found.
+        fs::remove_file(dir.path().join("src/handler.go")).unwrap();
+        assert_eq!(scopes_of_file(&ws, "src/handler.go").len(), 1);
     }
 
     #[test]
@@ -862,18 +1294,18 @@ mod tests {
         let id = artifact_id(ArtifactKind::Visual, &["src/handler.go".into()]);
         fs::create_dir_all(version_dir(&ws, &id, 1).unwrap()).unwrap();
         commit_version(&ws, &manifest(&ws, &id, 1)).unwrap();
-        assert!(!list(&ws)[0].stale);
+        assert!(!list_checked(&ws)[0].stale);
         fs::write(dir.path().join("src/handler.go"), "package a\n// changed\n")
             .unwrap();
-        let after = &list(&ws)[0];
+        let after = &list_checked(&ws)[0];
         assert!(after.stale);
         assert_eq!(after.stale_sources, vec!["src/handler.go"]);
         fs::write(dir.path().join("src/handler.go"), "package a\n").unwrap();
         assert!(
-            !list(&ws)[0].stale,
+            !list_checked(&ws)[0].stale,
             "restoring the file's content clears the stale mark"
         );
         fs::remove_file(dir.path().join("src/handler.go")).unwrap();
-        assert!(list(&ws)[0].stale);
+        assert!(list_checked(&ws)[0].stale);
     }
 }
