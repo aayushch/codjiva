@@ -1700,7 +1700,16 @@ mod tests {
         assert_eq!(grown.state, "grew");
         assert_eq!((now.lines, now.stamp.as_str()), (2, info.stamp.as_str()));
 
+        // The file is written over with a text of the same size. Its time
+        // of last change is set to a later one here, because two writes
+        // that follow each other at once can get the same time from the
+        // file system, and the file would then count as unchanged.
         fs::write(&path, b"another\n").unwrap();
+        let later = fs::metadata(&path).unwrap().modified().unwrap()
+            + std::time::Duration::from_secs(2);
+        let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.set_modified(later).unwrap();
+        drop(file);
         let written = ws.follow_lines("a.log", &info.stamp).unwrap();
         assert_eq!(
             (written.state, written.info.is_none()),

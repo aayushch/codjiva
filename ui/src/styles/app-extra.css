@@ -826,6 +826,7 @@ html.dragging-handle iframe {
   background: var(--shell-bar);
 }
 .tbl-th {
+  position: relative;
   display: flex;
   align-items: center;
   min-width: 0;
@@ -835,6 +836,44 @@ html.dragging-handle iframe {
 .tbl-th.num {
   justify-content: flex-end;
   padding: 0 2ch 0 0;
+}
+/* The handle that changes the width of a column. It lies over the line
+   between the name of its column and the name of the next one, and is 8
+   pixels wide so that the pointer finds it. It draws a thin line, which
+   has the accent colour while the pointer is over the handle, while the
+   handle is dragged and while it has the keyboard focus. The handle of
+   the last column ends at the edge of the table, so that it adds no room
+   to scroll. */
+.tbl-resize {
+  position: absolute;
+  top: 0;
+  right: -4px;
+  z-index: 1;
+  width: 8px;
+  height: 100%;
+  outline: 0;
+  cursor: col-resize;
+  touch-action: none;
+}
+.tbl-resize.last {
+  right: 0;
+}
+.tbl-resize::after {
+  content: '';
+  position: absolute;
+  top: 25%;
+  bottom: 25%;
+  left: 3px;
+  width: 1px;
+  background: var(--shell-border);
+}
+.tbl-resize:hover::after,
+.tbl-resize:focus-visible::after,
+.tbl-resize.on::after {
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--accent);
 }
 /* A column whose name is being dragged to another place is pale. The
    column in front of which it would be put has a line at its left edge,
@@ -4911,12 +4950,9 @@ iframe {
   stroke: currentColor;
   fill: none;
 }
-.tabs .tab.diff-tab.on {
-  color: var(--main);
-}
 /* The ¶ button of the toolbar, which opens the menu that shows and hides
-   the marks for spaces, tabs and line endings. It has the accent colour
-   while either kind of mark is shown. */
+   the marks for spaces, tabs and line endings. It is on while either
+   kind of mark is shown. */
 .tabs .tab.whitespace-tab {
   display: grid;
   place-items: center;
@@ -4926,7 +4962,27 @@ iframe {
   stroke: currentColor;
   fill: none;
 }
-.tabs .tab.whitespace-tab.on {
+/* The button of the toolbar that turns the log view of the file on and
+   off. It holds an icon and no text, as the buttons beside it. */
+.tabs .tab.log-tab {
+  display: grid;
+  place-items: center;
+  padding: 0 9px;
+}
+.tabs .tab.log-tab .ico {
+  stroke: currentColor;
+  fill: none;
+}
+/* The buttons of the toolbar that hold only an icon and can be on: the
+   preview, the changes, the log view, the marks for spaces and line
+   endings, and the source. A button that is on has its icon in the main
+   colour and no background. */
+.tabs .tab.preview-tab.on,
+.tabs .tab.diff-tab.on,
+.tabs .tab.log-tab.on,
+.tabs .tab.whitespace-tab.on,
+.tabs .tab.source-tab.on {
+  background: none;
   color: var(--main);
 }
 .diff {

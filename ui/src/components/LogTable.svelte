@@ -41,6 +41,11 @@
   //   - A click on a row shows all fields of the entry and all its lines
   //     under the table.
   //   - A click on the number of a row shows its line in the file.
+  //   - Dragging the line at the right edge of the name of a column
+  //     makes the column wider or narrower. While that line has the
+  //     keyboard focus, the left and the right arrow key do the same, one
+  //     character at a time, and five with Shift. The widths belong to
+  //     this view of the table, as the order of the columns does.
   //   - Dragging the name of a column to another place moves the column
   //     there. Alt with the left or the right arrow key does the same,
   //     one place at a time, for the column whose name has the keyboard
@@ -163,8 +168,9 @@
   let total = $state(0);
   let working = $state(true);
   let drawn = $state(0);
-  // The width of each column in characters, worked out from the first
-  // rows.
+  // The width of each column in characters. It is worked out from the
+  // first rows (`measureColumns`), and the user can change it by dragging
+  // the right edge of the name of a column (`startSize`).
   let widths = $state<number[]>([]);
 
   // Works out the rows of the view whenever the view changes or the table
@@ -202,9 +208,10 @@
     };
   });
 
-  // Gives each column a width that fits its name with its two buttons
-  // and the values of `rows`, between 8 and 60 characters. Three
-  // characters of each width are the room around the text of a cell.
+  // Gives each column the width it starts with: one that fits its name
+  // with its two buttons and the values of `rows`, between 8 and 60
+  // characters. Three characters of each width are the room around the
+  // text of a cell.
   function measureColumns(rows: TableRow[]) {
     const columns = untrack(() => info)?.columns ?? [];
     widths = columns.map((column, at) => {
@@ -377,6 +384,74 @@
     }
     drag = null;
   }
+  // Changing the width of a column.
+  //
+  // The least width of a column in characters. A column that is narrower
+  // has no room for the handle that makes it wider again.
+  const LEAST_WIDTH = 4;
+  // How many pixels one character of the table is wide. The column of
+  // line numbers is `gutter` characters wide, so its width on screen
+  // gives the answer for the font and the size the table is drawn in.
+  function pixelsPerCharacter(): number {
+    const numbers = head?.querySelector('.tbl-th.num');
+    const width = numbers?.getBoundingClientRect().width ?? 0;
+    return width > 0 ? width / gutter : 8;
+  }
+  // Gives column `column` the width `width` in characters, but not less
+  // than `LEAST_WIDTH`. Nothing happens before the first rows are there,
+  // because the columns have no widths until then.
+  function setWidth(column: number, width: number) {
+    if (!widths.length) return;
+    const next = [...widths];
+    next[column] = Math.max(LEAST_WIDTH, Math.round(width * 10) / 10);
+    widths = next;
+  }
+  // The width column `column` has on screen, in characters. For the last
+  // column this can be more than `widths` says, because the last column
+  // also takes the room the other columns leave.
+  function widthOnScreen(handle: HTMLElement): number {
+    const cell = handle.parentElement;
+    if (!cell) return LEAST_WIDTH;
+    return cell.getBoundingClientRect().width / pixelsPerCharacter();
+  }
+  // The column whose handle the user is dragging: its index in
+  // `info.columns`, where the pointer was pressed, the width the column
+  // had then in characters, and how many pixels a character is wide.
+  let sizing = $state.raw<{
+    column: number;
+    startX: number;
+    start: number;
+    perCharacter: number;
+  } | null>(null);
+  function startSize(event: PointerEvent, column: number) {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    const handle = event.currentTarget as HTMLElement;
+    sizing = {
+      column,
+      startX: event.clientX,
+      start: widthOnScreen(handle),
+      perCharacter: pixelsPerCharacter(),
+    };
+    handle.setPointerCapture(event.pointerId);
+  }
+  function moveSize(event: PointerEvent) {
+    if (!sizing) return;
+    const moved = (event.clientX - sizing.startX) / sizing.perCharacter;
+    setWidth(sizing.column, sizing.start + moved);
+  }
+  // The left and the right arrow key on a handle that has the keyboard
+  // focus.
+  function onSizeKey(event: KeyboardEvent, column: number) {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    event.preventDefault();
+    event.stopPropagation();
+    const step =
+      (event.shiftKey ? 5 : 1) * (event.key === 'ArrowLeft' ? -1 : 1);
+    const now = widthOnScreen(event.currentTarget as HTMLElement);
+    setWidth(column, Math.round(now) + step);
+  }
+
   // Alt with an arrow key moves the column one place. The browser takes
   // the keyboard focus from a button whose column is moved, so the button
   // is given the focus again.
@@ -627,6 +702,23 @@
               data-tip="What this column holds"
               onclick={() => openStats(at)}>Σ</button
             >
+            <!-- The handle that changes the width of the column. -->
+            <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+            <span
+              class="tbl-resize"
+              class:on={sizing?.column === at}
+              class:last={place === places.length - 1}
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Change the width of the column {column.name}"
+              aria-valuenow={Math.round(widths[at] ?? 0)}
+              tabindex="0"
+              onpointerdown={(event) => startSize(event, at)}
+              onpointermove={moveSize}
+              onpointerup={() => (sizing = null)}
+              onpointercancel={() => (sizing = null)}
+              onkeydown={(event) => onSizeKey(event, at)}
+            ></span>
           </span>
         {/each}
       </div>

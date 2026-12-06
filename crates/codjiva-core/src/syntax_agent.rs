@@ -240,7 +240,7 @@ pub fn check(text: &str, lines: &[String]) -> Result<Draft> {
     }
     let bytes: Vec<u8> = lines
         .iter()
-        .flat_map(|line| line.bytes().chain([b'\n']))
+        .flat_map(|line| line.bytes().chain(*b"\n"))
         .collect();
     let (by_rule, unmatched) = syntax.coverage(&bytes);
     for (paint, count) in syntax.paints.iter().zip(&by_rule) {

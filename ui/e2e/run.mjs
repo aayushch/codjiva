@@ -537,6 +537,40 @@ check(
     await logButton.click();
     await page.locator('.source[data-reader="chunks"]').waitFor();
     await logLines.filter({ hasText: '3,000 lines' }).waitFor();
+    // A button of the toolbar that is on has its icon in the main colour
+    // and no background, and the log button is as tall as the Source
+    // button beside it and at the same height.
+    const lookOf = (selector) =>
+      page.locator(selector).evaluate((button) => {
+        const style = getComputedStyle(button);
+        const box = button.getBoundingClientRect();
+        return {
+          background: style.backgroundColor,
+          colour: style.color,
+          top: box.top,
+          height: box.height,
+        };
+      });
+    const logLook = await lookOf('.toolbar .tab.log-tab.on');
+    const sourceLook = await lookOf('.toolbar .tab.source-tab.on');
+    const mainColour = await page.evaluate(() => {
+      const probe = document.createElement('span');
+      probe.style.color = 'var(--main)';
+      document.body.append(probe);
+      const colour = getComputedStyle(probe).color;
+      probe.remove();
+      return colour;
+    });
+    check(
+      logLook.background === 'rgba(0, 0, 0, 0)' &&
+        sourceLook.background === 'rgba(0, 0, 0, 0)' &&
+        logLook.colour === mainColour &&
+        sourceLook.colour === mainColour &&
+        logLook.top === sourceLook.top &&
+        logLook.height === sourceLook.height,
+      'a button of the toolbar that is on has the main colour and no background, and the log button is in line with the Source button',
+      JSON.stringify([logLook, sourceLook, mainColour]),
+    );
     check(
       (await logButton.getAttribute('aria-pressed')) === 'true' &&
         (await follow.getAttribute('aria-pressed')) === 'false',
@@ -1044,6 +1078,48 @@ check(
       'Alt with an arrow key moves the column whose name has the focus',
       await headNames(),
     );
+    // The line at the right edge of the name of a column changes the
+    // width of the column, for its name and for its cells.
+    const levelHandle = table.getByRole('separator', {
+      name: 'Change the width of the column level',
+    });
+    const widthOf = (selector) =>
+      table
+        .locator(selector)
+        .first()
+        .evaluate((cell) => cell.getBoundingClientRect().width);
+    const levelHead = '.tbl-th[data-col="1"]';
+    // The columns are message, level, time: level is the second of a row,
+    // after the number of the line.
+    const levelCell = '.tbl-row .tbl-td:nth-child(3)';
+    const headBefore = await widthOf(levelHead);
+    const [handleX, handleY] = await middleOf(levelHandle);
+    await page.mouse.move(handleX, handleY);
+    await page.mouse.down();
+    await page.mouse.move(handleX + 40, handleY, { steps: 4 });
+    await page.mouse.move(handleX + 120, handleY, { steps: 4 });
+    await page.mouse.up();
+    const headDragged = await widthOf(levelHead);
+    check(
+      Math.abs(headDragged - headBefore - 120) < 4 &&
+        Math.abs((await widthOf(levelCell)) - headDragged) < 1 &&
+        (await headNames()) === 'message,level,time' &&
+        (await table.locator('.tbl-arrow').count()) === 0,
+      'dragging the right edge of the name of a column makes the column wider, and neither moves nor sorts it',
+      `${headBefore} -> ${headDragged}`,
+    );
+    await levelHandle.focus();
+    await page.keyboard.press('Shift+ArrowLeft');
+    await page.keyboard.press('ArrowLeft');
+    const headKeyed = await widthOf(levelHead);
+    check(
+      headKeyed < headDragged - 30 &&
+        headKeyed > headDragged - 60 &&
+        Math.abs((await widthOf(levelCell)) - headKeyed) < 1,
+      'the arrow keys on the edge of a column change its width one character at a time, and five with Shift',
+      `${headDragged} -> ${headKeyed}`,
+    );
+    await page.mouse.move(0, 0);
     // The tip of the last column is aligned to its right edge, so that it
     // stays inside the window.
     const lastSigma = table.getByRole('button', {
