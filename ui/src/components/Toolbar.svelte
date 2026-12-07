@@ -66,8 +66,8 @@
   const switchesTo = $derived(counterpartWord(app.selected ?? ''));
 
   // The bookmarks of the file on screen (see SourceView.svelte), and the
-  // menu of the bookmark button, which is shown beside the Source button
-  // while the source view is on screen. The menu has one command for each
+  // menu of the bookmark button, which can be used while the text of the
+  // file is on screen (`textShown`). The menu has one command for each
   // bookmark, which goes to its line, and a last command that removes them
   // all. For a file without bookmarks it only says how to add one.
   const bookmarks = $derived(app.bookmarksOf(app.selected ?? ''));
@@ -84,6 +84,11 @@
   // end of the bar are lined up with that end, so they stay where they are
   // when these controls appear and disappear.
   const canDiff = $derived(app.gitRepo && !isPicture(app.selected ?? ''));
+  // True while the text of the file is on screen, or its changes: the
+  // source view is shown and the file is not shown rendered. The buttons
+  // for a discussion, the bookmarks, the log view and the marks for spaces
+  // and line endings can be used only then.
+  const textShown = $derived(app.tab === 'source' && !app.rendered);
   const bookmarkMenu = (): MenuItem[] => {
     const path = app.selected ?? '';
     if (!bookmarks.length)
@@ -267,11 +272,12 @@
      the actions on the version. `staleWhy` is the text that explains the
      "stale" badge. -->
 <!-- The ¶ button, which opens `whitespaceMenu`. It is on while either kind
-     of mark is shown. -->
-{#snippet whitespaceButton()}
+     of mark is shown. With `disabled` true the button cannot be used. -->
+{#snippet whitespaceButton(disabled: boolean)}
   <button
     class="tab whitespace-tab tip-end"
     class:on={app.showWhitespace || app.showLineEndings}
+    {disabled}
     data-tip="Spaces, tabs and line endings"
     aria-label="Spaces, tabs and line endings"
     aria-haspopup="menu"
@@ -418,7 +424,7 @@
         onclick={() => app.discussChange()}
         ><Icon name="chat" size={16} /></button
       >
-      {@render whitespaceButton()}
+      {@render whitespaceButton(false)}
       {#if shown.file.file}
         {@const file = shown.file.file}
         <button
@@ -502,67 +508,67 @@
               title="This file has at least one of these"
             ></span>{/if}</button
         >
-        {#if app.tab === 'source' && canPreview}
-          <button
-            class="tab preview-tab tip-end"
-            class:on={!!app.rendered}
-            aria-pressed={!!app.rendered}
-            data-tip={app.rendered ? 'Show the text' : 'Preview'}
-            aria-label="Preview"
-            onclick={() => app.togglePreview()}
-            ><Icon name="eye" size={16} /></button
-          >
-        {/if}
-        {#if app.tab === 'source' && canDiff}
-          <button
-            class="tab diff-tab tip-end"
-            class:on={app.diffing}
-            aria-pressed={app.diffing}
-            data-tip={app.diffing ? 'Show the text' : 'Changes'}
-            aria-label="Changes"
-            onclick={() => app.toggleDiff()}
-            ><Icon name="diff" size={16} /></button
-          >
-        {/if}
-        {#if app.tab === 'source' && !app.rendered}
-          <button
-            class="tab discuss-tab tip-end"
-            data-tip={app.diffing
-              ? 'Discuss the changes of this file'
-              : 'Discuss this file'}
-            aria-label={app.diffing
-              ? 'Discuss the changes of this file'
-              : 'Discuss this file'}
-            onclick={() =>
-              app.diffing ? app.discussChange() : app.openFileTalk()}
-            ><Icon name="chat" size={16} /></button
-          >
-        {/if}
-        {#if app.tab === 'source' && !app.rendered}
-          <button
-            class="tab bookmarks-tab tip-end"
-            data-tip="Bookmarks of this file"
-            aria-label="Bookmarks of this file"
-            aria-haspopup="menu"
-            onclick={(event) =>
-              app.openMenuBelow(event.currentTarget, bookmarkMenu())}
-            ><Icon name="bookmark" size={16} />{#if bookmarks.length}<span
-                class="count">{bookmarks.length}</span
-              >{/if}</button
-          >
-          <button
-            class="tab log-tab tip-end"
-            class:on={app.isLog(app.selected)}
-            data-tip={app.isLog(app.selected)
-              ? 'This file is treated as a log · click to turn that off'
-              : 'Treat this file as a log'}
-            aria-label="Treat this file as a log"
-            aria-pressed={app.isLog(app.selected)}
-            onclick={() => app.selected && app.toggleLog(app.selected)}
-            ><Icon name="log" size={16} /></button
-          >
-          {@render whitespaceButton()}
-        {/if}
+        <!-- The buttons from here to the Source button are in the bar for
+             every file, in the same places. A button that cannot be used
+             for what is on screen is disabled. -->
+        <button
+          class="tab preview-tab tip-end"
+          class:on={!!app.rendered}
+          aria-pressed={!!app.rendered}
+          disabled={app.tab !== 'source' || !canPreview}
+          data-tip={app.rendered ? 'Show the text' : 'Preview'}
+          aria-label="Preview"
+          onclick={() => app.togglePreview()}
+          ><Icon name="eye" size={16} /></button
+        >
+        <button
+          class="tab diff-tab tip-end"
+          class:on={app.diffing}
+          aria-pressed={app.diffing}
+          disabled={app.tab !== 'source' || !canDiff}
+          data-tip={app.diffing ? 'Show the text' : 'Changes'}
+          aria-label="Changes"
+          onclick={() => app.toggleDiff()}
+          ><Icon name="diff" size={16} /></button
+        >
+        <button
+          class="tab discuss-tab tip-end"
+          disabled={!textShown}
+          data-tip={app.diffing
+            ? 'Discuss the changes of this file'
+            : 'Discuss this file'}
+          aria-label={app.diffing
+            ? 'Discuss the changes of this file'
+            : 'Discuss this file'}
+          onclick={() =>
+            app.diffing ? app.discussChange() : app.openFileTalk()}
+          ><Icon name="chat" size={16} /></button
+        >
+        <button
+          class="tab bookmarks-tab tip-end"
+          disabled={!textShown}
+          data-tip="Bookmarks of this file"
+          aria-label="Bookmarks of this file"
+          aria-haspopup="menu"
+          onclick={(event) =>
+            app.openMenuBelow(event.currentTarget, bookmarkMenu())}
+          ><Icon name="bookmark" size={16} />{#if bookmarks.length}<span
+              class="count">{bookmarks.length}</span
+            >{/if}</button
+        >
+        <button
+          class="tab log-tab tip-end"
+          class:on={app.isLog(app.selected)}
+          data-tip={app.isLog(app.selected)
+            ? 'This file is treated as a log · click to turn that off'
+            : 'Treat this file as a log'}
+          aria-label="Treat this file as a log"
+          aria-pressed={app.isLog(app.selected)}
+          disabled={!textShown}
+          onclick={() => app.selected && app.toggleLog(app.selected)}
+          ><Icon name="log" size={16} /></button
+        >
+        {@render whitespaceButton(!textShown)}
         <button
           class="tab source-tab tip-end"
           class:on={app.tab === 'source'}

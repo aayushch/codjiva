@@ -680,13 +680,107 @@ check(
       await page.locator('.file-tab.on', { hasText: name }).waitFor();
       await page.getByRole('button', { name: 'Source', exact: true }).click();
     };
-    // The ticks of the log view are drawn on a strip at the right edge of
-    // the view. The text of a line that is wider than the view ends at
-    // the left edge of that strip when the view is scrolled to its end.
+    // A file with one line that is wider than the view, and enough short
+    // lines after it that the wide line is not in the page when the view
+    // shows the end of the file.
     await page.evaluate(() =>
-      window.__mockSetFile('wide.log', `short\n${'wide '.repeat(400)}end\n`),
+      window.__mockSetFile(
+        'wide.log',
+        `short\n${'wide '.repeat(400)}end\n${'short\n'.repeat(400)}`,
+      ),
     );
     await openByName('wide.log');
+    // Scrolls the source view on screen to the right end of line 2 and then
+    // to the end of the file, and moves the wheel over the place the
+    // pointer is put at. Returns what the view and the first tick that
+    // matches `tickSelector` are like after each step.
+    const scrollPastWideLine = async (
+      viewSelector,
+      tickSelector,
+      pointerFromRight,
+    ) => {
+      const look = () =>
+        page.evaluate(
+          ([viewSelector, tickSelector]) => {
+            const view = document.querySelector(viewSelector);
+            const frame = view.closest('.source-frame').getBoundingClientRect();
+            const tick = document.querySelector(tickSelector);
+            return {
+              left: view.scrollLeft,
+              top: view.scrollTop,
+              tickInView: view.contains(tick),
+              tickFromEdge: Math.round(
+                frame.right - tick.getBoundingClientRect().right,
+              ),
+              frameRight: frame.right,
+              frameTop: frame.top,
+            };
+          },
+          [viewSelector, tickSelector],
+        );
+      await page.evaluate((viewSelector) => {
+        const view = document.querySelector(viewSelector);
+        view.scrollLeft = view.scrollWidth;
+      }, viewSelector);
+      const atWideLine = await look();
+      await page.evaluate((viewSelector) => {
+        const view = document.querySelector(viewSelector);
+        view.scrollTop = view.scrollHeight;
+      }, viewSelector);
+      await page
+        .locator('.source-line[data-line="2"]')
+        .waitFor({ state: 'detached' });
+      const atEnd = await look();
+      await page.mouse.move(
+        atEnd.frameRight - pointerFromRight,
+        atEnd.frameTop + 4,
+      );
+      await page.mouse.wheel(0, -200);
+      await page.waitForFunction(
+        ([viewSelector, top]) =>
+          document.querySelector(viewSelector).scrollTop < top,
+        [viewSelector, atEnd.top],
+      );
+      const afterWheel = await look();
+      await page.evaluate((viewSelector) => {
+        const view = document.querySelector(viewSelector);
+        view.scrollTop = 0;
+      }, viewSelector);
+      await page.locator('.source-line[data-line="2"]').waitFor();
+      return { atWideLine, atEnd, afterWheel };
+    };
+    // The source view of a file that is not treated as a log. A bookmark
+    // on line 1 gives the file a tick.
+    await page.locator('.source:not([data-reader])').waitFor();
+    const firstNumber = page.locator('.source-line[data-line="1"] .source-num');
+    await firstNumber.dblclick();
+    await page.locator('.source-tick').waitFor();
+    const plainView = await scrollPastWideLine(
+      '.source:not([data-reader])',
+      '.source-tick',
+      22,
+    );
+    check(
+      plainView.atWideLine.left > 0 &&
+        plainView.atEnd.left === plainView.atWideLine.left &&
+        plainView.atEnd.top > 0,
+      'the source view stays scrolled sideways when the long line it was scrolled for is no longer in the page',
+      JSON.stringify(plainView),
+    );
+    check(
+      !plainView.atEnd.tickInView &&
+        plainView.atWideLine.tickFromEdge === 16 &&
+        plainView.atEnd.tickFromEdge === 16 &&
+        plainView.afterWheel.top < plainView.atEnd.top,
+      'a tick of the source view is outside the element that scrolls, 16 pixels from the right edge, and the wheel over it scrolls the code',
+      JSON.stringify(plainView),
+    );
+    await firstNumber.dblclick();
+    await page.locator('.source-tick').waitFor({ state: 'detached' });
+    // The ticks of the log view are drawn on a strip at the right edge,
+    // beside the element that scrolls. The text of a line that is wider
+    // than the view ends left of that strip when the view is scrolled to
+    // its end.
     await logButton.click();
     await page.locator('.source[data-reader="chunks"]').waitFor();
     await page.locator('.source-line[data-line="2"]').waitFor();
@@ -708,15 +802,17 @@ check(
       const strip = document
         .querySelector('.source-tick-margin')
         .getBoundingClientRect();
-      const frame = view.getBoundingClientRect();
+      const frame = view.closest('.source-frame').getBoundingClientRect();
       return {
         textEnd: Math.round(letters.getBoundingClientRect().right),
         stripLeft: Math.round(strip.left),
         stripRight: Math.round(strip.right),
         stripHeight: Math.round(strip.height),
         stripWidth: Math.round(strip.width),
-        viewRight: Math.round(frame.left + view.clientWidth),
-        viewHeight: view.clientHeight,
+        stripInView: view.contains(document.querySelector('.source-ticks')),
+        viewRight: Math.round(view.getBoundingClientRect().right),
+        frameRight: Math.round(frame.right),
+        frameHeight: Math.round(frame.height),
         scrolled: view.scrollLeft > 0,
       };
     });
@@ -725,13 +821,113 @@ check(
         wide.scrolled &&
         wide.stripWidth === 27 &&
         wide.textEnd <= wide.stripLeft &&
-        wide.stripRight === wide.viewRight &&
-        wide.stripHeight === wide.viewHeight,
-      'the text of a long line of a log ends where the strip of the ticks begins',
+        wide.viewRight === wide.stripLeft &&
+        wide.stripRight === wide.frameRight &&
+        wide.stripHeight === wide.frameHeight &&
+        !wide.stripInView,
+      'the strip of the ticks of a log is beside the element that scrolls, and the text of a long line ends left of it',
       JSON.stringify(wide),
+    );
+    const logView = await scrollPastWideLine(
+      '.source[data-reader="chunks"]',
+      '.source-tick.found',
+      6,
+    );
+    check(
+      logView.atWideLine.left > 0 &&
+        logView.atEnd.left === logView.atWideLine.left &&
+        logView.atEnd.top > 0,
+      'the log view stays scrolled sideways when the long line it was scrolled for is no longer in the page',
+      JSON.stringify(logView),
+    );
+    check(
+      logView.atWideLine.tickFromEdge === 18 &&
+        logView.atEnd.tickFromEdge === 18 &&
+        logView.afterWheel.top < logView.atEnd.top,
+      'the ticks of a log stay 18 pixels from the right edge while the view is scrolled sideways, and the wheel over the strip scrolls the lines',
+      JSON.stringify(logView),
     );
     await page.keyboard.press('Escape');
     await page.locator('.source-tick-margin').waitFor({ state: 'detached' });
+    // The Wrap button of the log bar. With it on, the wide line is drawn
+    // on several rows and still counts as one line, and the view does not
+    // scroll sideways.
+    const wrapButton = page.locator('.log-wrap');
+    await wrapButton.click();
+    await page.locator('.source-rows.wrap').waitFor();
+    const wrappedLook = () =>
+      page.evaluate(() => {
+        const view = document.querySelector('.source[data-reader="chunks"]');
+        const box = view.getBoundingClientRect();
+        const rowOf = (line) =>
+          view
+            .querySelector(`.source-rows .source-line[data-line="${line}"]`)
+            ?.getBoundingClientRect();
+        const lines = [...view.querySelectorAll('.source-rows .source-line')];
+        const last = lines[lines.length - 1];
+        return {
+          sideways: view.scrollWidth - view.clientWidth,
+          short: rowOf(1)?.height,
+          wide: rowOf(2)?.height,
+          wideEnd: rowOf(2)?.bottom,
+          thirdTop: rowOf(3)?.top,
+          lastLine: Number(last.dataset.line),
+          lastEnd: Math.round(last.getBoundingClientRect().bottom - box.bottom),
+        };
+      });
+    const wrapped = await wrappedLook();
+    check(
+      (await wrapButton.getAttribute('aria-pressed')) === 'true' &&
+        wrapped.sideways === 0 &&
+        wrapped.wide >= 3 * wrapped.short &&
+        wrapped.wideEnd === wrapped.thirdTop,
+      'with Wrap on, a line of a log that is wider than the view is drawn on several rows, and the view does not scroll sideways',
+      JSON.stringify(wrapped),
+    );
+    await page.evaluate(() => {
+      const view = document.querySelector('.source[data-reader="chunks"]');
+      view.scrollTop = view.scrollHeight;
+    });
+    await page.locator('.source-rows .source-line[data-line="402"]').waitFor();
+    await page.waitForFunction(() =>
+      document.querySelector('.log-follow').classList.contains('on'),
+    );
+    const wrappedEnd = await wrappedLook();
+    check(
+      wrappedEnd.lastLine === 402 && Math.abs(wrappedEnd.lastEnd) <= 1,
+      'with Wrap on, the last line of a log ends at the bottom edge of the view when the view is scrolled to its end',
+      JSON.stringify(wrappedEnd),
+    );
+    // The rows of the filtered view wrap as well.
+    const wrapFilter = page.getByRole('textbox', { name: 'Filter the lines' });
+    await wrapFilter.fill('wide');
+    await page.locator('.log-filter-rows.wrap .flt-row .flt-text').waitFor();
+    const wrappedRows = await page.evaluate(() => {
+      const view = document.querySelector('.log-filter');
+      const row = view.querySelector('.log-filter-rows .flt-row');
+      const number = row.querySelector('.flt-num').getBoundingClientRect();
+      return {
+        sideways: view.scrollWidth - view.clientWidth,
+        row: row.getBoundingClientRect().height,
+        number: number.height,
+      };
+    });
+    check(
+      wrappedRows.sideways === 0 && wrappedRows.row >= 3 * wrappedRows.number,
+      'with Wrap on, a row of the filtered view that is wider than the view is drawn on several rows',
+      JSON.stringify(wrappedRows),
+    );
+    await wrapFilter.fill('');
+    await page.locator('.log-filter').waitFor({ state: 'detached' });
+    await wrapButton.click();
+    await page.locator('.source-rows.wrap').waitFor({ state: 'detached' });
+    const unwrapped = await wrappedLook();
+    check(
+      (await wrapButton.getAttribute('aria-pressed')) === 'false' &&
+        unwrapped.sideways > 0,
+      'with Wrap off again, the view of a log scrolls sideways as before',
+      JSON.stringify(unwrapped),
+    );
     // The file is removed again, so that the checks below find the files
     // and the logs they expect.
     await logButton.click();
@@ -1395,7 +1591,8 @@ check(
     await filterBox.press('Escape');
     await filtered.waitFor({ state: 'detached' });
     // A watch from a text that is selected in the log, and its removal.
-    await page.evaluate(() => {
+    // The word is selected with a double click, as a user selects it.
+    const selectedAt = await page.evaluate(() => {
       const line = document.querySelector('.source-line[data-line="2"]');
       const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
       let node = walker.nextNode();
@@ -1406,16 +1603,11 @@ check(
       const range = document.createRange();
       range.setStart(node, at);
       range.setEnd(node, at + 'nearly'.length);
-      const selection = getSelection();
-      selection.removeAllRanges();
-      selection.addRange(range);
       const box = range.getBoundingClientRect();
-      window.__selectedAt = [
-        box.left + box.width / 2,
-        box.top + box.height / 2,
-      ];
+      return [box.left + box.width / 2, box.top + box.height / 2];
     });
-    const selectedAt = await page.evaluate(() => window.__selectedAt);
+    await page.mouse.dblclick(...selectedAt);
+    await page.waitForFunction(() => String(getSelection()) === 'nearly');
     await page.mouse.click(...selectedAt, { button: 'right' });
     await page
       .locator('.menu-item', { hasText: 'Watch for this text' })
@@ -1557,6 +1749,46 @@ check(
       'the files that get a syntax are listed in Settings',
       (await settings.locator('.syntax-pattern').allTextContents()).join('|'),
     );
+    // A path that is too long for its place is cut in the middle: its
+    // start and the name of the file stay in view.
+    const longPath =
+      '/var/log/shop/services/checkout/region-north/2026/11/payments-gateway.log';
+    await settings.getByLabel('A name or a pattern for files').fill(longPath);
+    await settings
+      .getByLabel('The syntax', { exact: true })
+      .selectOption({ label: 'Store log' });
+    await settings.getByRole('button', { name: 'Add', exact: true }).click();
+    const longRow = settings.locator('.syntax-pattern', {
+      hasText: 'payments-gateway.log',
+    });
+    await longRow.waitFor();
+    const longLook = await longRow.evaluate((pattern) => {
+      const [start, end] = pattern.children;
+      const box = pattern.getBoundingClientRect();
+      return {
+        title: pattern.title,
+        startCut: start.scrollWidth > start.clientWidth,
+        startShown: start.clientWidth > 20,
+        end: end.textContent,
+        endWhole: end.scrollWidth <= end.clientWidth,
+        endInside: end.getBoundingClientRect().right <= box.right + 0.5,
+      };
+    });
+    check(
+      longLook.title === longPath &&
+        longLook.startCut &&
+        longLook.startShown &&
+        longLook.end === '/payments-gateway.log' &&
+        longLook.endWhole &&
+        longLook.endInside,
+      'a long path in the file associations is cut in the middle, keeps the name of the file in view, and has the whole path as its tooltip',
+      JSON.stringify(longLook),
+    );
+    await shot('02f-log-syntax-long-path');
+    await settings
+      .getByRole('button', { name: `Remove the line for ${longPath}` })
+      .click();
+    await longRow.waitFor({ state: 'detached' });
     await settings
       .getByRole('button', { name: 'Remove the line for *.log' })
       .click();
@@ -4984,11 +5216,39 @@ check(
 await section('Agent').click();
 check(
   await page
-    .locator('label.check', { hasText: 'Anthropic API' })
+    .locator('.agent-pick', { hasText: 'Anthropic API' })
     .locator('input')
     .isEnabled(),
   'a provider with a key can be chosen as the agent',
 );
+// Each agent is one row. The settings of the chosen agent are directly
+// below its row, and what is known about an agent is the tooltip of the
+// mark at the end of its row.
+const agentRows = await page.evaluate(() => {
+  const rows = [...document.querySelectorAll('.dialog.settings .agent')];
+  const chosen = rows.find((row) => row.querySelector('input').checked);
+  const own = document.querySelector('.dialog.settings .agent-own');
+  const pane = document.querySelector('.dialog.settings .pane');
+  return {
+    tallest: Math.max(...rows.map((row) => row.offsetHeight)),
+    ownBelowChosen: chosen?.nextElementSibling === own,
+    model: !!own?.querySelector('#set-model'),
+    modelInView:
+      own.getBoundingClientRect().bottom <= pane.getBoundingClientRect().bottom,
+    tooltips: rows.filter((row) => row.querySelector('.agent-about[title]'))
+      .length,
+  };
+});
+check(
+  agentRows.tallest <= 40 &&
+    agentRows.ownBelowChosen &&
+    agentRows.model &&
+    agentRows.modelInView &&
+    agentRows.tooltips > 0,
+  'each agent is one row in Settings, and the model of the chosen agent is set directly below its row',
+  JSON.stringify(agentRows),
+);
+await shot('18a-settings-agent');
 // The mock agent can be started without the user's own setup for it, so the
 // Agent section offers the switch that leaves those arguments out.
 const ownSetup = page.locator('label.check', { hasText: 'load my own setup' });
@@ -6224,7 +6484,7 @@ check(
     document.body.append(probe);
     const accent = getComputedStyle(probe).backgroundColor;
     probe.remove();
-    const view = tick.closest('.source').getBoundingClientRect();
+    const view = tick.closest('.source-frame').getBoundingClientRect();
     const box = tick.getBoundingClientRect();
     // The element under the middle of the tick is the tick itself, and not
     // the handle that changes the width of the panel on the right.
@@ -6897,7 +7157,7 @@ check(
     (await page.locator('.preview-about').innerText()).trim() ===
       '2 × 1 px · 70 B' &&
       (await page.locator('.source').count()) === 0 &&
-      (await page.locator('.preview-tab').count()) === 0,
+      (await page.locator('.preview-tab').isDisabled()),
     'an image file is shown as its picture, with its size in pixels and in bytes',
     await page.locator('.preview-about').innerText(),
   );
@@ -6907,12 +7167,39 @@ check(
   // shows the text again.
   await open('art/logo.svg');
   await page.locator('.source-line').first().waitFor();
+  // Where each button of the toolbar is, from "Visuals" to Source, and
+  // which of them are disabled.
+  const toolbarButtons = () =>
+    page.locator('.toolbar .tabs .tab').evaluateAll((buttons) =>
+      buttons.map((button) => ({
+        name: button.getAttribute('aria-label') ?? button.textContent.trim(),
+        left: Math.round(button.getBoundingClientRect().left),
+        disabled: button.disabled,
+      })),
+    );
+  const disabledOf = (buttons) =>
+    buttons
+      .filter((button) => button.disabled)
+      .map((button) => button.name)
+      .join(', ');
+  const placesOf = (buttons) => buttons.map((button) => button.left).join(',');
+  const withText = await toolbarButtons();
   await page.getByRole('button', { name: 'Preview', exact: true }).click();
   await page.locator('.preview-about', { hasText: '40 × 20 px' }).waitFor();
+  const withPicture = await toolbarButtons();
   check(
     (await page.locator('.source').count()) === 0 &&
-      (await page.locator('.bookmarks-tab').count()) === 0,
+      (await page.locator('.bookmarks-tab').isDisabled()),
     'the Preview button shows an SVG file as the picture it describes',
+  );
+  check(
+    withText.length === 8 &&
+      disabledOf(withText) === '' &&
+      placesOf(withPicture) === placesOf(withText) &&
+      disabledOf(withPicture) ===
+        'Discuss this file, Bookmarks of this file, Treat this file as a log, Spaces, tabs and line endings',
+    'the toolbar has the same buttons in the same places while a file is shown rendered, and the ones that need the text are disabled',
+    JSON.stringify({ withText, withPicture }),
   );
   await page.getByRole('button', { name: 'Preview', exact: true }).click();
   await page.locator('.source-line').first().waitFor();
@@ -9658,6 +9945,25 @@ const words = async (locator) =>
       (await page.locator('.side-tabs .side-tab .ico').count()) === 4 &&
       (await page.locator('.side-tabs').innerText()).trim() === '',
     'the tabs of the sidebar are four icons: files, search, trail and commits',
+  );
+
+  // The key with Shift and T, C or E opens the Trail, the Commits or the
+  // Files tab.
+  const chosenTab = () =>
+    page
+      .locator('.side-tabs .side-tab[aria-selected="true"]')
+      .getAttribute('aria-label');
+  const byKey = [];
+  for (const letter of ['t', 'c', 'e']) {
+    await page.keyboard.press(`${mod}+Shift+${letter}`);
+    await page.waitForTimeout(100);
+    byKey.push(await chosenTab());
+  }
+  check(
+    byKey.join() === 'Trail,Commits,Files' &&
+      (await page.locator('.dialog').count()) === 0,
+    'the key with Shift and T, C or E opens the Trail, the Commits or the Files tab of the sidebar, and no dialog',
+    byKey.join(),
   );
 
   await page.keyboard.press(`${mod}+Shift+f`);

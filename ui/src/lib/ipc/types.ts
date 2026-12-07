@@ -814,6 +814,9 @@ export type Layout = {
   // of each line that says whether it ends with LF, CRLF or CR.
   showWhitespace: boolean;
   showLineEndings: boolean;
+  // With `wrapLogLines`, the view of a file the user treats as a log wraps
+  // a line that is wider than the view, and does not scroll sideways.
+  wrapLogLines: boolean;
 };
 
 // An agent that could run jobs, as found on this machine.

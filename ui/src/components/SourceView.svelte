@@ -165,6 +165,10 @@
   } = $props();
 
   let viewport: HTMLDivElement | undefined = $state();
+  // The element around `viewport`. It also holds the ticks at the right
+  // edge of the view, which are not inside `viewport` and so do not move
+  // or change when the code scrolls.
+  let frame: HTMLDivElement | undefined = $state();
   // The element that holds the lines in the page.
   let rows: HTMLDivElement | undefined = $state();
   // The lines of the file as HTML, and the same lines as plain text.
@@ -177,6 +181,11 @@
   let loading = $state(true);
   let scrollTop = $state(0);
   let height = $state(600);
+  // How wide the scroll bar is that the view draws beside the code, in
+  // pixels. It is 0 where the scroll bar is drawn over the code, as on
+  // macOS. The ticks are placed this far from the right edge of `frame`,
+  // so that they are beside the scroll bar and not under it.
+  let barWidth = $state(0);
   // The path of the file whose lines are in `lines`, and the entry of
   // `sourceCache` those lines were made from. Both are null while no file is
   // on screen. `coloured` is true when `lines` holds the coloured lines of
@@ -201,6 +210,33 @@
   );
   const gutter = $derived(String(lines.length).length);
 
+  // The width of the longest line that has been in the page since the file
+  // was put on screen, in pixels, and the font size it was measured at.
+  // The width is 0 while no line has been wider than the view.
+  // `.source-sizer` is at least `leastWidth` pixels wide, so the view can
+  // scroll as far sideways as that line needs after the line has left the
+  // page. Without it the room to scroll sideways would shrink when a long
+  // line leaves the page, and the lines in view would move sideways.
+  let widest = $state({ fontSize: 0, width: 0 });
+  // A width that was measured at another font size is not used.
+  const leastWidth = $derived(widest.fontSize === fontSize ? widest.width : 0);
+  // Measures the lines in the page whenever they change. `.source-rows` is
+  // as wide as its longest line, and never narrower than `.source-sizer`,
+  // which is as wide as the view or `leastWidth`. So a width greater than
+  // both of those is the width of a line.
+  // Nothing is measured while the text about the last change of a line
+  // (`blame`) is in the page, because that text makes its line longer.
+  $effect(() => {
+    void lines;
+    const [view, holder, size] = [viewport, rows, fontSize];
+    if (!view || !holder) return;
+    if (blame?.found && blame.line > first && blame.line <= last) return;
+    const least = untrack(() => leastWidth);
+    const drawn = holder.offsetWidth;
+    if (drawn > Math.max(least, view.clientWidth))
+      widest = { fontSize: size, width: drawn };
+  });
+
   // `measure` only writes `scrollTop` and `height` and never reads them, so
   // that an effect which calls it does not run again on every scroll.
   // `lastScrolled` is the scroll position `measure` saw last.
@@ -218,8 +254,19 @@
     lastScrolled = scrolled;
     scrollTop = scrolled;
     height = viewport.clientHeight;
+    barWidth = viewport.offsetWidth - viewport.clientWidth;
     app.sourceTop = Math.floor(scrolled / lineHeight) + 1;
     untrack(keepCursorInView);
+  }
+
+  // The wheel and the trackpad while the pointer is over a tick. The ticks
+  // are not inside `viewport`, so the browser does not scroll the code by
+  // itself there. This scrolls it by the distance the wheel reports.
+  function onTickWheel(event: WheelEvent) {
+    if (event.ctrlKey || !viewport) return;
+    const unit =
+      event.deltaMode === 1 ? lineHeight : event.deltaMode === 2 ? height : 1;
+    viewport.scrollBy(event.deltaX * unit, event.deltaY * unit);
   }
 
   // The key of a file in `sourceCache`: the folder of the workspace and the
@@ -246,6 +293,7 @@
     }
     coloured = html === file.html;
     problem = null;
+    if (path !== shownPath) widest = { fontSize: 0, width: 0 };
     shownPath = path;
     loading = false;
   }
@@ -1420,7 +1468,7 @@
   onkeyup={underline}
   oncopy={onCopy}
   onmousedowncapture={(event) => {
-    codeActive = !!viewport?.contains(event.target as Node);
+    codeActive = !!frame?.contains(event.target as Node);
     allSelected = false;
   }}
   onmouseup={(event) => {
@@ -1432,248 +1480,253 @@
 
 <!-- The keyboard has its own way to every command a click gives here: F12,
      Shift with F12 and Escape act on the selected name, see `onKey`. -->
-<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-<div
-  class="source"
-  class:linking={!!hover}
-  style:--source-font-size="{fontSize}px"
-  style:--source-line-height="{lineHeight}px"
-  bind:this={viewport}
-  onscroll={measure}
-  onmousedown={(event) => {
-    pressedAt = { x: event.clientX, y: event.clientY };
-    selecting = event.button === 0;
-    // A right-click on the selection keeps it, for the menu.
-    if (event.button === 0) discuss.clearSelection();
-  }}
-  onclick={onClick}
-  ondblclick={onDoubleClick}
-  oncontextmenu={onMenu}
-  onmousemove={(event) => {
-    pointer = { x: event.clientX, y: event.clientY };
-    if (event.buttons) hover = null;
-    else underline(event);
-  }}
-  onmouseleave={() => {
-    pointer = null;
-    hover = null;
-  }}
->
-  {#if finding}
-    <!-- The bar stays in the top right corner of the view while the code
+<div class="source-frame" bind:this={frame}>
+  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+  <div
+    class="source"
+    class:linking={!!hover}
+    style:--source-font-size="{fontSize}px"
+    style:--source-line-height="{lineHeight}px"
+    bind:this={viewport}
+    onscroll={measure}
+    onmousedown={(event) => {
+      pressedAt = { x: event.clientX, y: event.clientY };
+      selecting = event.button === 0;
+      // A right-click on the selection keeps it, for the menu.
+      if (event.button === 0) discuss.clearSelection();
+    }}
+    onclick={onClick}
+    ondblclick={onDoubleClick}
+    oncontextmenu={onMenu}
+    onmousemove={(event) => {
+      pointer = { x: event.clientX, y: event.clientY };
+      if (event.buttons) hover = null;
+      else underline(event);
+    }}
+    onmouseleave={() => {
+      pointer = null;
+      hover = null;
+    }}
+  >
+    {#if finding}
+      <!-- The bar stays in the top right corner of the view while the code
          scrolls under it. A press in the bar is not a press in the code. -->
-    <div class="source-find-holder">
-      <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-      <div
-        class="source-find"
-        role="search"
-        onmousedown={(event) => event.stopPropagation()}
-        onclick={(event) => event.stopPropagation()}
-        ondblclick={(event) => event.stopPropagation()}
-        oncontextmenu={(event) => event.stopPropagation()}
-      >
-        <input
-          class="input"
-          placeholder="Find in this file"
-          aria-label="Find in this file"
-          spellcheck="false"
-          autocomplete="off"
-          bind:this={findInput}
-          bind:value={findQuery}
-          onkeydown={onFindKey}
-        />
-        <span class="find-count" aria-live="polite"
-          >{findQuery ? findCount(findIndex, matches.length) : ''}</span
+      <div class="source-find-holder">
+        <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+        <div
+          class="source-find"
+          role="search"
+          onmousedown={(event) => event.stopPropagation()}
+          onclick={(event) => event.stopPropagation()}
+          ondblclick={(event) => event.stopPropagation()}
+          oncontextmenu={(event) => event.stopPropagation()}
         >
-        <button
-          class="tb-btn find-case tip-end"
-          class:on={findCase}
-          aria-pressed={findCase}
-          aria-label="Match case"
-          data-tip="Match case"
-          onclick={() => (findCase = !findCase)}>Aa</button
-        >
-        <button
-          class="tb-btn tip-end"
-          aria-label="Previous match"
-          data-tip="Previous (Shift+Enter)"
-          disabled={!matches.length}
-          onclick={() => findNext(false)}><Icon name="up" /></button
-        >
-        <button
-          class="tb-btn tip-end"
-          aria-label="Next match"
-          data-tip="Next (Enter)"
-          disabled={!matches.length}
-          onclick={() => findNext(true)}><Icon name="down" /></button
-        >
-        <button
-          class="tb-btn tip-end"
-          aria-label="Close the search"
-          data-tip="Close (Esc)"
-          onclick={() => (finding = false)}><Icon name="close" /></button
-        >
-      </div>
-    </div>
-  {/if}
-  {#if problem}
-    <div class="source-note">{problem}</div>
-  {:else if loading}
-    {#if readingLong}
-      <div class="source-note">Reading…</div>
-    {/if}
-  {:else}
-    {#if bookmarks.length || pins.length || findTicks.length || useTicks.length}
-      <!-- The ticks stay at the right edge of the view while the code
-           scrolls under them. A press on a tick is not a press in the code.
-           The ticks of the search are drawn first, so that the tick of a
-           bookmark at the same height is on top. The ticks of the uses of
-           the selected name are in their own lane and cover neither. -->
-      <div class="source-ticks">
-        {#each useTicks as tick (tick.line)}
-          <button
-            class="source-tick use"
-            class:selected={tick.selected}
-            style:top="{tick.top}px"
-            aria-label="Go to the use on line {tick.line}"
-            onmousedown={(event) => {
-              // A press here is not a press in the code, so the selected
-              // name stays selected.
-              event.stopPropagation();
-              event.preventDefault();
-            }}
-            onclick={(event) => {
-              event.stopPropagation();
-              showLine(tick.line);
-            }}
-          ></button>
-        {/each}
-        {#each findTicks as tick (tick.index)}
-          <button
-            class="source-tick found"
-            style:top="{tick.top}px"
-            aria-label="Go to the match on line {tick.line}"
-            onmousedown={(event) => {
-              // The press does not move the keyboard focus, so that Enter
-              // in the box of the search still goes to the next place.
-              event.stopPropagation();
-              event.preventDefault();
-            }}
-            onclick={(event) => {
-              event.stopPropagation();
-              goToMatch(tick.index);
-            }}
-          ></button>
-        {/each}
-        {#each bookmarks as mark (mark.line)}
-          <button
-            class="source-tick"
-            style:top="{tickTop(mark.line)}px"
-            title="Bookmark on line {mark.line}"
-            aria-label="Go to the bookmark on line {mark.line}"
-            onmousedown={(event) => event.stopPropagation()}
-            onclick={(event) => {
-              event.stopPropagation();
-              app.selectFile(relPath, mark.line);
-            }}
-          ></button>
-        {/each}
-        {#each pins as pin (pin.line)}
-          <button
-            class="source-tick pin"
-            class:both={bookmarked.has(pin.line)}
-            style:top="{tickTop(pin.line)}px"
-            title="Pinned line {pin.line}"
-            aria-label="Go to the pinned line {pin.line}"
-            onmousedown={(event) => event.stopPropagation()}
-            onclick={(event) => {
-              event.stopPropagation();
-              app.selectFile(relPath, pin.line);
-            }}
-          ></button>
-        {/each}
-      </div>
-    {/if}
-    <div
-      class="source-sizer"
-      style:height="{lines.length * lineHeight + (truncated ? 40 : 0)}px"
-    >
-      <div
-        class="source-rows"
-        style:top="{first * lineHeight}px"
-        bind:this={rows}
-      >
-        {#each lines.slice(first, last) as html, i (first + i)}
-          {@const number = first + i + 1}
-          {@const found = marks.get(number)}
-          <div
-            class="source-line"
-            class:ref={number === line}
-            class:vim-cursor={vim && number === cursor}
-            class:bookmarked={bookmarked.has(number)}
-            class:pinned={pinned.has(number)}
-            class:found={!canMark && matches[findIndex]?.line === number}
-            class:in-scope={!!openNow &&
-              number >= openNow.startLine &&
-              number <= openNow.endLine}
-            data-line={number}
+          <input
+            class="input"
+            placeholder="Find in this file"
+            aria-label="Find in this file"
+            spellcheck="false"
+            autocomplete="off"
+            bind:this={findInput}
+            bind:value={findQuery}
+            onkeydown={onFindKey}
+          />
+          <span class="find-count" aria-live="polite"
+            >{findQuery ? findCount(findIndex, matches.length) : ''}</span
           >
-            <span class="source-mark"
-              >{#if found}<button
-                  class="scope-mark tip-start"
-                  class:visual={found.some((one) => one.artifacts.length > 0)}
-                  class:lost={found.every((one) => one.now.state === 'lost')}
-                  class:on={found.some((one) =>
-                    sameScope(one.scope, app.scope),
-                  )}
-                  data-tip={markTip(found)}
-                  aria-label="Open the discussion and visuals of {scopeTitle(
-                    found[0].scope,
-                    found[0].now,
-                  )}"
-                  onmousedown={(event) => event.stopPropagation()}
-                  onclick={(event) => openMark(event, found)}
-                ></button>{:else if pinned.has(number)}<span
-                  class="bookmark-mark pin"
-                  class:both={bookmarked.has(number)}
-                ></span>{:else if bookmarked.has(number)}<span
-                  class="bookmark-mark"
-                ></span>{/if}</span
-            ><span class="source-num" style:width="{gutter + 2}ch"
-              >{number}</span
-            ><span class="source-text"
-              >{@html markLine(
-                html,
-                app.showWhitespace,
-                app.showLineEndings ? (endings[number - 1] ?? null) : null,
-              )}</span
-            >{#if blame?.line === number && blame.found}
-              {@const found = blame.found}
-              <!-- The text is not part of the code: a press on it selects
-                   nothing and follows no name. -->
-              <!-- svelte-ignore a11y_no_static_element_interactions -->
-              <span
-                class="source-blame"
-                class:committed={found.committed}
-                class:in-selection={blameInSelection}
-                onmousedown={(event) => event.stopPropagation()}
-                onclick={(event) => event.stopPropagation()}
-                onmousemove={(event) => {
-                  if (found.committed) overBlame(event, event.currentTarget);
-                }}
-                onmouseleave={hideBlameCardSoon}
-                >{blameLabel(found, blame.asked)}</span
-              >
-            {/if}
-          </div>
-        {/each}
-      </div>
-      {#if truncated}
-        <div class="source-cut" style:top="{lines.length * lineHeight}px">
-          This file is longer than the viewer shows. Open it in your editor to
-          see the rest.
+          <button
+            class="tb-btn find-case tip-end"
+            class:on={findCase}
+            aria-pressed={findCase}
+            aria-label="Match case"
+            data-tip="Match case"
+            onclick={() => (findCase = !findCase)}>Aa</button
+          >
+          <button
+            class="tb-btn tip-end"
+            aria-label="Previous match"
+            data-tip="Previous (Shift+Enter)"
+            disabled={!matches.length}
+            onclick={() => findNext(false)}><Icon name="up" /></button
+          >
+          <button
+            class="tb-btn tip-end"
+            aria-label="Next match"
+            data-tip="Next (Enter)"
+            disabled={!matches.length}
+            onclick={() => findNext(true)}><Icon name="down" /></button
+          >
+          <button
+            class="tb-btn tip-end"
+            aria-label="Close the search"
+            data-tip="Close (Esc)"
+            onclick={() => (finding = false)}><Icon name="close" /></button
+          >
         </div>
+      </div>
+    {/if}
+    {#if problem}
+      <div class="source-note">{problem}</div>
+    {:else if loading}
+      {#if readingLong}
+        <div class="source-note">Reading…</div>
       {/if}
+    {:else}
+      <div
+        class="source-sizer"
+        style:height="{lines.length * lineHeight + (truncated ? 40 : 0)}px"
+        style:min-width="{leastWidth}px"
+      >
+        <div
+          class="source-rows"
+          style:top="{first * lineHeight}px"
+          bind:this={rows}
+        >
+          {#each lines.slice(first, last) as html, i (first + i)}
+            {@const number = first + i + 1}
+            {@const found = marks.get(number)}
+            <div
+              class="source-line"
+              class:ref={number === line}
+              class:vim-cursor={vim && number === cursor}
+              class:bookmarked={bookmarked.has(number)}
+              class:pinned={pinned.has(number)}
+              class:found={!canMark && matches[findIndex]?.line === number}
+              class:in-scope={!!openNow &&
+                number >= openNow.startLine &&
+                number <= openNow.endLine}
+              data-line={number}
+            >
+              <span class="source-mark"
+                >{#if found}<button
+                    class="scope-mark tip-start"
+                    class:visual={found.some((one) => one.artifacts.length > 0)}
+                    class:lost={found.every((one) => one.now.state === 'lost')}
+                    class:on={found.some((one) =>
+                      sameScope(one.scope, app.scope),
+                    )}
+                    data-tip={markTip(found)}
+                    aria-label="Open the discussion and visuals of {scopeTitle(
+                      found[0].scope,
+                      found[0].now,
+                    )}"
+                    onmousedown={(event) => event.stopPropagation()}
+                    onclick={(event) => openMark(event, found)}
+                  ></button>{:else if pinned.has(number)}<span
+                    class="bookmark-mark pin"
+                    class:both={bookmarked.has(number)}
+                  ></span>{:else if bookmarked.has(number)}<span
+                    class="bookmark-mark"
+                  ></span>{/if}</span
+              ><span class="source-num" style:width="{gutter + 2}ch"
+                >{number}</span
+              ><span class="source-text"
+                >{@html markLine(
+                  html,
+                  app.showWhitespace,
+                  app.showLineEndings ? (endings[number - 1] ?? null) : null,
+                )}</span
+              >{#if blame?.line === number && blame.found}
+                {@const found = blame.found}
+                <!-- The text is not part of the code: a press on it selects
+                   nothing and follows no name. -->
+                <!-- svelte-ignore a11y_no_static_element_interactions -->
+                <span
+                  class="source-blame"
+                  class:committed={found.committed}
+                  class:in-selection={blameInSelection}
+                  onmousedown={(event) => event.stopPropagation()}
+                  onclick={(event) => event.stopPropagation()}
+                  onmousemove={(event) => {
+                    if (found.committed) overBlame(event, event.currentTarget);
+                  }}
+                  onmouseleave={hideBlameCardSoon}
+                  >{blameLabel(found, blame.asked)}</span
+                >
+              {/if}
+            </div>
+          {/each}
+        </div>
+        {#if truncated}
+          <div class="source-cut" style:top="{lines.length * lineHeight}px">
+            This file is longer than the viewer shows. Open it in your editor to
+            see the rest.
+          </div>
+        {/if}
+      </div>
+    {/if}
+  </div>
+  {#if !problem && !loading && (bookmarks.length || pins.length || findTicks.length || useTicks.length)}
+    <!-- The ticks are at the right edge of `frame`, outside the element
+           that scrolls, so nothing in the code moves them. A press on a
+           tick is not a press in the code. The wheel over a tick scrolls
+           the code (`onTickWheel`). The ticks of the search are drawn
+           first, so that the tick of a bookmark at the same height is on
+           top. The ticks of the uses of the selected name are in their own
+           lane and cover neither. -->
+    <div class="source-ticks" style:right="{barWidth}px" onwheel={onTickWheel}>
+      {#each useTicks as tick (tick.line)}
+        <button
+          class="source-tick use"
+          class:selected={tick.selected}
+          style:top="{tick.top}px"
+          aria-label="Go to the use on line {tick.line}"
+          onmousedown={(event) => {
+            // A press here is not a press in the code, so the selected
+            // name stays selected.
+            event.stopPropagation();
+            event.preventDefault();
+          }}
+          onclick={(event) => {
+            event.stopPropagation();
+            showLine(tick.line);
+          }}
+        ></button>
+      {/each}
+      {#each findTicks as tick (tick.index)}
+        <button
+          class="source-tick found"
+          style:top="{tick.top}px"
+          aria-label="Go to the match on line {tick.line}"
+          onmousedown={(event) => {
+            // The press does not move the keyboard focus, so that Enter
+            // in the box of the search still goes to the next place.
+            event.stopPropagation();
+            event.preventDefault();
+          }}
+          onclick={(event) => {
+            event.stopPropagation();
+            goToMatch(tick.index);
+          }}
+        ></button>
+      {/each}
+      {#each bookmarks as mark (mark.line)}
+        <button
+          class="source-tick"
+          style:top="{tickTop(mark.line)}px"
+          title="Bookmark on line {mark.line}"
+          aria-label="Go to the bookmark on line {mark.line}"
+          onmousedown={(event) => event.stopPropagation()}
+          onclick={(event) => {
+            event.stopPropagation();
+            app.selectFile(relPath, mark.line);
+          }}
+        ></button>
+      {/each}
+      {#each pins as pin (pin.line)}
+        <button
+          class="source-tick pin"
+          class:both={bookmarked.has(pin.line)}
+          style:top="{tickTop(pin.line)}px"
+          title="Pinned line {pin.line}"
+          aria-label="Go to the pinned line {pin.line}"
+          onmousedown={(event) => event.stopPropagation()}
+          onclick={(event) => {
+            event.stopPropagation();
+            app.selectFile(relPath, pin.line);
+          }}
+        ></button>
+      {/each}
     </div>
   {/if}
 </div>

@@ -304,6 +304,15 @@
       app.dockOpen = true;
   }
 
+  // The tab of the sidebar that Command (Control outside macOS) and Shift
+  // with each of these keys opens (see `onKey`). The Search tab has the
+  // key F, which `onKey` handles by itself because it also starts a search.
+  const SIDE_KEYS: Record<string, SideTab> = {
+    e: 'files',
+    t: 'trail',
+    c: 'commits',
+  };
+
   function onKey(event: KeyboardEvent) {
     const mod = event.metaKey || event.ctrlKey;
     const key = event.key.toLowerCase();
@@ -426,6 +435,25 @@
       event.preventDefault();
       app.sidebarOpen = true;
       search.open(searchSeed(window.getSelection()?.toString() ?? ''));
+      return;
+    }
+    // The key with Shift and E, T or C opens the sidebar on its Files, Trail
+    // or Commits tab. C does nothing in a folder that is not inside a git
+    // repository, which has no Commits tab. In full screen the sidebar is
+    // hidden, so the keys do nothing there.
+    if (
+      app.workspace &&
+      !app.dialog &&
+      !app.theater &&
+      event.shiftKey &&
+      !event.altKey &&
+      key in SIDE_KEYS
+    ) {
+      const tab = SIDE_KEYS[key];
+      if (tab === 'commits' && !app.gitRepo) return;
+      event.preventDefault();
+      app.sidebarOpen = true;
+      changes.tab = tab;
       return;
     }
     // The key with E lists the code trail in a dialog (TrailDialog.svelte),
@@ -566,7 +594,7 @@
               role="tab"
               aria-selected={sideTab === 'files'}
               aria-label="Files"
-              data-tip="Files"
+              data-tip="Files ({shift}{cmd}E)"
               onclick={() => (changes.tab = 'files')}
               ><Icon name="files" size={15} /></button
             >
@@ -586,7 +614,7 @@
               role="tab"
               aria-selected={sideTab === 'trail'}
               aria-label="Trail"
-              data-tip="Trail and pinned lines"
+              data-tip="Trail and pinned lines ({shift}{cmd}T)"
               onclick={() => (changes.tab = 'trail')}
               ><Icon name="trail" size={15} /></button
             >
@@ -597,7 +625,7 @@
                 role="tab"
                 aria-selected={commitsOpen}
                 aria-label="Commits"
-                data-tip="Commits"
+                data-tip="Commits ({shift}{cmd}C)"
                 onclick={() => (changes.tab = 'commits')}
                 ><Icon name="commit" size={15} /></button
               >

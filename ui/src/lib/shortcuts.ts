@@ -105,6 +105,9 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
     title: 'Panels',
     shortcuts: [
       command('Show or hide the sidebar', '0'),
+      command('Show the files in the sidebar', '⇧E'),
+      command('Show the trail in the sidebar', '⇧T'),
+      command('Show the commits in the sidebar', '⇧C'),
       command('Show or hide the inspector', '⌥0'),
       command('Show or hide the job panel', '⇧Y'),
     ],

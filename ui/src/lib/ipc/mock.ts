@@ -331,6 +331,7 @@ const DEFAULT_SETTINGS: Settings = {
     diffIgnoreWhitespace: false,
     showWhitespace: false,
     showLineEndings: false,
+    wrapLogLines: false,
   },
   checkForUpdates: true,
   vimKeys: false,

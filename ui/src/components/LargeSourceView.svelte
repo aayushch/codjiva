@@ -54,6 +54,7 @@
   import { tick, untrack } from 'svelte';
   import Icon from './Icon.svelte';
   import LogFilterView from './LogFilterView.svelte';
+  import WrapProbe from './WrapProbe.svelte';
   import LogSyntaxAgent from './LogSyntaxAgent.svelte';
   import LogTable from './LogTable.svelte';
 
@@ -223,6 +224,10 @@
   } = $props();
 
   let viewport: HTMLDivElement | undefined = $state();
+  // The element around `viewport`. It also holds the strip of the ticks,
+  // which is at its right edge, beside `viewport` and not inside it, so
+  // the strip does not move or change when the lines scroll.
+  let frame: HTMLDivElement | undefined = $state();
   // The element that holds the lines in the page.
   let rows: HTMLDivElement | undefined = $state();
   // The file on screen with the chunks of it that are in memory, or
@@ -245,6 +250,9 @@
   let loading = $state(true);
   let scrollTop = $state(0);
   let height = $state(600);
+  // How wide the view is, in pixels, as `measure` saw it last. Wrapped
+  // lines are measured again when it changes.
+  let viewWidth = $state(0);
   // The path of the file that is on screen, or null while none is.
   let shownPath: string | null = null;
   // A number that goes up when `file` turned out to be an older state of
@@ -272,13 +280,46 @@
   // The height all lines of the file have together, and the height of the
   // element they are placed in.
   const fullHeight = $derived(count * lineHeight);
-  const sizerHeight = $derived(Math.min(fullHeight, PAGE_LIMIT));
-  const scaled = $derived(fullHeight > PAGE_LIMIT);
+
+  // Wrapped lines. With the Wrap button of the log bar on (`wrap`), a line
+  // that is wider than the view is drawn on as many rows as it needs, and
+  // the view does not scroll sideways. A wrapped line is still one line:
+  // it has one number, and the scroll position counts it as one line.
+  //
+  // The scroll position stays `(index + part) * lineHeight` pixels, as
+  // without wrapping. It then means that the line with that index is the
+  // first one in view (`topLine`), and that `part` of its height, a number
+  // from 0 to 1, is above the top edge of the view. So a line of five rows
+  // scrolls past in the distance a line of one row does. Only the lines in
+  // the page are laid out, and nothing more of the file is read than
+  // without wrapping.
+  //
+  // The height of a wrapped line is known only once it is laid out.
+  //   - The lines in the page are placed by the effect below `anchor`,
+  //     which measures the first line in view after each change.
+  //   - Where the view has to be scrolled to so that a certain line ends
+  //     at a certain height of the view is worked out by WrapProbe.svelte.
+  //     One of them works out `endTop`, the position at which the last
+  //     line of the file ends at the bottom edge of the view. The view
+  //     scrolls no further than that. Another one is drawn while `ask` is
+  //     set, and the view is scrolled to the position it gives.
+  const wrap = $derived(log && app.wrapLogLines);
+  let endTop = $state(0);
+  // How far the view can scroll, as a height in pixels of the file: that
+  // height less the height of the view is the last scroll position. With
+  // wrapping it is taken from `endTop`. `endTop` is never less than the
+  // last scroll position without wrapping, which is used until the last
+  // lines of the file are measured.
+  const rangeHeight = $derived(
+    wrap ? Math.max(endTop, fullHeight - height, 0) + height : fullHeight,
+  );
+  const sizerHeight = $derived(Math.min(rangeHeight, PAGE_LIMIT));
+  const scaled = $derived(rangeHeight > PAGE_LIMIT);
   // How many pixels of the file one pixel of the scroll position stands
   // for. It is 1 unless the file is taller than PAGE_LIMIT.
   function ratio() {
     const room = sizerHeight - height;
-    return scaled && room > 0 ? (fullHeight - height) / room : 1;
+    return scaled && room > 0 ? (rangeHeight - height) / room : 1;
   }
   // The scroll position of the element, as `measure` saw it last.
   let nativeTop = $state(0);
@@ -300,6 +341,33 @@
     Math.min(count, Math.ceil((scrollTop + height) / lineHeight) + OVERSCAN),
   );
   const gutter = $derived(String(count).length);
+
+  // The width of the longest line that has been in the page since the file
+  // was put on screen, in pixels, and the font size it was measured at.
+  // The width is 0 while no line has been wider than the view.
+  // `.source-sizer` is at least `leastWidth` pixels wide, so the view can
+  // scroll as far sideways as that line needs after the line has left the
+  // page. Without it the room to scroll sideways would shrink when a long
+  // line leaves the page, and the lines in view would move sideways.
+  let widest = $state({ fontSize: 0, width: 0 });
+  // A width that was measured at another font size is not used.
+  const leastWidth = $derived(widest.fontSize === fontSize ? widest.width : 0);
+  // Measures the lines in the page whenever they change. `.source-rows` is
+  // as wide as its longest line, and never narrower than `.source-sizer`,
+  // which is as wide as the view or `leastWidth`. So a width greater than
+  // both of those is the width of a line.
+  // Nothing is measured while the text about the last change of a line
+  // (`blame`) is in the page, because that text makes its line longer.
+  $effect(() => {
+    void shownLines;
+    const [view, holder, size] = [viewport, rows, fontSize];
+    if (!view || !holder) return;
+    if (blame?.found && blame.line > first && blame.line <= last) return;
+    const least = untrack(() => leastWidth);
+    const drawn = holder.offsetWidth;
+    if (drawn > Math.max(least, view.clientWidth))
+      widest = { fontSize: size, width: drawn };
+  });
   // The lines in the page.
   //   - `index` is the index of the line, counted from 0.
   //   - `html` is the line as HTML. It is undefined while the chunk of the
@@ -338,6 +406,180 @@
     return lines;
   });
 
+  // The line that is the first one in view, counted from 0, and how much
+  // of its height is above the top edge of the view, as a number from 0
+  // to 1 (see "Wrapped lines").
+  const topLine = $derived(
+    Math.min(
+      Math.max(0, Math.floor(scrollTop / lineHeight)),
+      Math.max(0, count - 1),
+    ),
+  );
+  const topPart = $derived(
+    Math.min(1, Math.max(0, scrollTop / lineHeight - topLine)),
+  );
+  // What the effect below measured of the line `topLine` when the lines
+  // are wrapped: which line it was (`line`), how far its top edge is from
+  // the top edge of `.source-rows` (`top`), and how tall it is (`height`),
+  // both in pixels.
+  let anchor = $state({ line: -1, top: 0, height: 0 });
+  // The first and the last line that are in view with their whole height
+  // when the lines are wrapped, as the effect below saw them last. They
+  // are numbers of lines, counted from 1.
+  let wrapWhole: [number, number] = [1, 1];
+  // How far the top edge of `.source-rows` is from the top edge of
+  // `.source-sizer`, in pixels.
+  //   - Without wrapping, the lines in the page are at their distance
+  //     from the top of the file. In a file taller than PAGE_LIMIT they
+  //     are moved by the difference between the scroll position of the
+  //     element and the place in the file it stands for.
+  //   - With wrapping, the line `topLine` is at the top edge of the view,
+  //     moved up by the part of its height that `topPart` says.
+  const rowsTop = $derived(
+    wrap
+      ? nativeTop - anchor.top - topPart * anchor.height
+      : first * lineHeight + nativeTop - scrollTop,
+  );
+  // Measures the line `topLine` whenever the lines in the page, the scroll
+  // position or the width of the view changed, while the lines are
+  // wrapped. It also works out `wrapWhole` from the heights of the lines
+  // below it, and then moves the line cursor of the Vim keys into the
+  // view (`keepCursorInView`).
+  $effect(() => {
+    if (!wrap) return;
+    void shownLines;
+    void viewWidth;
+    const [holder, line, part, tall] = [rows, topLine, topPart, height];
+    const from = line - first;
+    const top = holder?.children[from] as HTMLElement | undefined;
+    if (!holder || !top) return;
+    const now = { line, top: top.offsetTop, height: top.offsetHeight };
+    const edge = now.top + part * now.height;
+    let [firstWhole, lastWhole] = [0, 0];
+    for (let at = from; at < holder.children.length; at++) {
+      const row = holder.children[at] as HTMLElement;
+      const above = row.offsetTop - edge;
+      if (above > tall) break;
+      if (above < -0.5 || above + row.offsetHeight > tall + 0.5) continue;
+      if (!firstWhole) firstWhole = first + at + 1;
+      lastWhole = first + at + 1;
+    }
+    wrapWhole = firstWhole ? [firstWhole, lastWhole] : [line + 1, line + 1];
+    untrack(() => {
+      if (
+        anchor.line !== now.line ||
+        anchor.top !== now.top ||
+        anchor.height !== now.height
+      )
+        anchor = now;
+      keepCursorInView();
+    });
+  });
+
+  // A scroll position the view was asked to find while the lines are
+  // wrapped, or null: the position at which line `end`, counted from 1,
+  // ends `room` pixels below the top edge of the view. WrapProbe.svelte
+  // works it out, and the view is scrolled there (`onAskTop`). It is
+  // worked out again when the text of the lines arrives or the width of
+  // the view changes, so that the line stays where it was asked to be. It
+  // is set to null when the user scrolls and when the view is scrolled to
+  // another place (`measure`, `scrollTo`).
+  let ask = $state<{ end: number; room: number } | null>(null);
+  const onAskTop = (top: number) => scrollTo(top, true);
+  // How many lines WrapProbe.svelte is given: as many as fill the view
+  // when each is one row tall, which is the least a line can be.
+  const probeLines = $derived(Math.ceil(height / lineHeight) + 1);
+  // The lines that end with line `end`, counted from 1, for
+  // WrapProbe.svelte: their text with the marks for spaces and line
+  // endings, without colours, which do not change where a line wraps.
+  // `cut` is true for a line that has the note that its end is not shown.
+  type ProbeRow = {
+    index: number;
+    number: number;
+    html: string;
+    cut: boolean;
+  };
+  function probeRows(end: number): ProbeRow[] {
+    const from = file;
+    const lines: ProbeRow[] = [];
+    if (!from) return lines;
+    for (let index = Math.max(0, end - probeLines); index < end; index++)
+      lines.push({
+        index,
+        number: index + 1,
+        html: markLine(
+          escapeHtml(from.textOf(index + 1) ?? ''),
+          app.showWhitespace,
+          app.showLineEndings ? from.endingOf(index) : null,
+        ),
+        cut: from.isCut(index + 1),
+      });
+    return lines;
+  }
+  const endRows = $derived.by(() => {
+    void drawn;
+    return wrap ? probeRows(count) : [];
+  });
+  const askRows = $derived.by(() => {
+    void drawn;
+    return wrap && ask ? probeRows(ask.end) : [];
+  });
+  // What WrapProbe.svelte measures again for, besides its lines.
+  const probeLayout = $derived(`${viewWidth} ${fontSize} ${gutter}`);
+  // The view keeps to the end of the file while `following` is true. With
+  // wrapped lines the end is known once the last lines are measured.
+  $effect(() => {
+    void endTop;
+    if (wrap && following) untrack(toEnd);
+  });
+  // Asks for the scroll position at which line `end`, counted from 1, ends
+  // `room` pixels below the top edge of the view, and scrolls there.
+  function askFor(end: number, room: number) {
+    ask = { end: Math.min(Math.max(1, end), Math.max(1, count)), room };
+  }
+  // Scrolls so that line `number` starts a third of the way down the view.
+  // With wrapped lines that is the position at which the line before it
+  // ends there.
+  function scrollLineToThird(number: number) {
+    const view = viewport;
+    if (!view) return;
+    const top = (number - 1) * lineHeight;
+    if (!wrap) scrollTo(top - view.clientHeight / 3);
+    else if (number <= 1) scrollTo(0);
+    else askFor(number - 1, view.clientHeight / 3);
+  }
+  // True when line `number` is in view, and with wrapped lines in view
+  // with its whole height. Without wrapping, the first two and the last
+  // two lines of the view do not count.
+  function lineInView(number: number): boolean {
+    if (wrap) return number >= wrapWhole[0] && number <= wrapWhole[1];
+    const top = (number - 1) * lineHeight;
+    return (
+      top >= realTop + 2 * lineHeight &&
+      top <= realTop + (viewport?.clientHeight ?? height) - 2 * lineHeight
+    );
+  }
+
+  // Reads the chunks of the lines WrapProbe.svelte measures. The chunks of
+  // the lines in the page are asked for last, so that they count as the
+  // ones used last and are kept.
+  $effect(() => {
+    const from = file;
+    if (!from || loading || !wrap) return;
+    const [start, end, lines, total, asked] = [
+      first,
+      last,
+      probeLines,
+      count,
+      ask,
+    ];
+    untrack(() => {
+      void from.want(Math.max(0, total - lines), total);
+      if (asked) void from.want(Math.max(0, asked.end - lines), asked.end);
+      void from.want(start, end);
+    });
+  });
+
   // Reads the chunks of the lines in the page whenever those lines change.
   $effect(() => {
     const from = file;
@@ -357,13 +599,22 @@
     // component set itself keeps the place in the file it was set for. Any
     // other one comes from the scroll bar and is turned into its share of
     // the file.
-    const scrolled = untrack(() =>
-      !scaled
-        ? native
-        : Math.abs(native - ownNative) < 1
-          ? realTop
-          : native * ratio(),
-    );
+    //
+    // With wrapped lines the place is kept in the same way, also in a file
+    // that is not taller than PAGE_LIMIT. The browser rounds the scroll
+    // position to whole pixels, and one pixel of it can be many pixels of
+    // a tall line. For the same reason a position within a pixel of the
+    // last one counts as the last one, so that the last line of the file
+    // ends exactly at the bottom edge of the view.
+    const scrolled = untrack(() => {
+      const own = Math.abs(native - ownNative) < 1;
+      const place =
+        own && (scaled || wrap) ? realTop : scaled ? native * ratio() : native;
+      return wrap && place >= mostTop() - 1 ? mostTop() : place;
+    });
+    // The user scrolled: a position the view was asked to find for wrapped
+    // lines must not move the view any more.
+    if (Math.abs(native - ownNative) >= 1) ask = null;
     // The bar for the selected lines is placed in the window, so it would
     // stay behind when the code scrolls away under it. `lastScrolled` is a
     // plain variable, so that reading it here makes no effect run again.
@@ -380,26 +631,34 @@
     scrollTop = scrolled;
     nativeTop = native;
     height = viewport.clientHeight;
+    viewWidth = viewport.clientWidth;
     app.sourceTop = Math.floor(scrolled / lineHeight) + 1;
-    untrack(keepCursorInView);
+    // With wrapped lines, which lines are in view is known only after the
+    // lines are laid out. The effect below `anchor` moves the line cursor
+    // then.
+    if (!untrack(() => wrap)) untrack(keepCursorInView);
   }
 
   // How far into the file the view can scroll at most, in pixels of the
   // file: the view then shows the end of the file.
   const mostTop = () =>
-    Math.max(0, fullHeight - (viewport?.clientHeight ?? height));
+    Math.max(0, rangeHeight - (viewport?.clientHeight ?? height));
 
   // Scrolls the view so that it is `to` pixels into the file, or as near to
-  // that as the file allows.
-  function scrollTo(to: number) {
+  // that as the file allows. `ask` is set to null, so that a position the
+  // view was asked to find for wrapped lines does not move the view
+  // afterwards. With `forAsk` true, `ask` is kept: the call is the answer
+  // to it.
+  function scrollTo(to: number, forAsk = false) {
     const view = viewport;
     if (!view) return;
+    if (!forAsk) ask = null;
     untrack(() => {
-      const most = Math.max(0, fullHeight - view.clientHeight);
+      const most = Math.max(0, rangeHeight - view.clientHeight);
       const real = Math.min(Math.max(0, to), most);
       view.scrollTop = real / ratio();
       ownNative = view.scrollTop;
-      realTop = scaled ? real : ownNative;
+      realTop = scaled || wrap ? real : ownNative;
     });
     measure();
   }
@@ -409,7 +668,7 @@
   // is set again for the place in the file the view is at, so that the
   // view stays on its lines.
   $effect(() => {
-    void fullHeight;
+    void rangeHeight;
     untrack(() => {
       const view = viewport;
       if (!view || !scaled) return;
@@ -426,6 +685,14 @@
   function onWheel(event: WheelEvent) {
     if (event.ctrlKey || !viewport) return;
     event.preventDefault();
+    onTickWheel(event);
+  }
+  // Scrolls the view by the distance the wheel reports. It is also the
+  // handler of the wheel and the trackpad while the pointer is over the
+  // tick strip or a tick. Those are not inside `viewport`, so the browser
+  // does not scroll the lines by itself there, in a file of any height.
+  function onTickWheel(event: WheelEvent) {
+    if (event.ctrlKey || !viewport) return;
     const unit =
       event.deltaMode === 1 ? lineHeight : event.deltaMode === 2 ? height : 1;
     viewport.scrollLeft += event.deltaX * unit;
@@ -440,10 +707,30 @@
     return () => view.removeEventListener('wheel', onWheel);
   });
 
+  // Page Down, Page Up and the space bar while the lines are wrapped. The
+  // browser would scroll by the height of the view, which is more lines
+  // than the view shows when lines are wrapped. Page Down makes the last
+  // line that is in view with its whole height the first one, and Page Up
+  // makes the first such line the last one. Returns true when `event` was
+  // such a key.
+  function onWrapPageKey(event: KeyboardEvent): boolean {
+    const space = event.key === ' ';
+    const down = event.key === 'PageDown' || (space && !event.shiftKey);
+    const up = event.key === 'PageUp' || (space && event.shiftKey);
+    if (!down && !up) return false;
+    event.preventDefault();
+    const [firstWhole, lastWhole] = wrapWhole;
+    if (down) scrollTo(Math.max(lastWhole - 1, topLine + 1) * lineHeight);
+    else askFor(firstWhole, height);
+    return true;
+  }
+
   // The keys that scroll, in a file taller than PAGE_LIMIT. Returns true
   // when `event` was such a key and the view has scrolled.
   function onScrollKey(event: KeyboardEvent): boolean {
-    if (!scaled || !codeActive || event.altKey) return false;
+    if (!codeActive || event.altKey) return false;
+    if (wrap && onWrapPageKey(event)) return true;
+    if (!scaled) return false;
     const page = Math.max(lineHeight, height - 2 * lineHeight);
     const command = event.metaKey || event.ctrlKey;
     const by: Record<string, number> = {
@@ -499,6 +786,7 @@
       following = realTop >= untrack(mostTop) - 1;
     drawn++;
     problem = null;
+    if (path !== shownPath) widest = { fontSize: 0, width: 0 };
     shownPath = path;
     loading = false;
     // The file may have changed since its bookmarks and its pinned lines
@@ -750,6 +1038,13 @@
   function toggleFollow() {
     following = !following;
     if (following) toEnd();
+  }
+
+  // The Wrap button: wraps lines that are wider than the view from now on,
+  // in every log, or stops doing so (see "Wrapped lines").
+  function toggleWrap() {
+    app.wrapLogLines = !app.wrapLogLines;
+    void app.saveLayout();
   }
 
   // Reads the file again from its start, after it changed in another way
@@ -1208,13 +1503,9 @@
     if (loading || !viewport) return;
     const [toTop, toLine] = untrack(() => [top, line]);
     cursor = toLine ?? toTop ?? 1;
-    scrollTo(
-      toTop != null
-        ? (toTop - 1) * lineHeight
-        : toLine == null
-          ? 0
-          : (toLine - 1) * lineHeight - viewport.clientHeight / 3,
-    );
+    if (toTop != null) scrollTo((toTop - 1) * lineHeight);
+    else if (toLine == null) scrollTo(0);
+    else untrack(() => scrollLineToThird(toLine));
   });
 
   $effect(() => {
@@ -1624,8 +1915,12 @@
   //     from the last line in view going backward, so that the nearest
   //     bookmark outside the view is found.
   function goToBookmark(forward: boolean) {
-    const firstInView = Math.floor(scrollTop / lineHeight) + 1;
-    const lastInView = Math.ceil((scrollTop + height) / lineHeight);
+    const [firstInView, lastInView] = wrap
+      ? wrapWhole
+      : [
+          Math.floor(scrollTop / lineHeight) + 1,
+          Math.ceil((scrollTop + height) / lineHeight),
+        ];
     const from = vim
       ? cursor
       : line != null && line >= firstInView && line <= lastInView
@@ -1690,8 +1985,9 @@
 
   // How wide the strip the ticks are drawn on is, in pixels, or 0 for a
   // file without a tick. The ticks are in three lanes, whose places are
-  // set in app-extra.css (`.source[data-reader='chunks'] .source-tick`).
-  // Counted from the right edge of the view, the lane of the errors and
+  // set in app-extra.css
+  // (`.source-ticks[data-reader='chunks'] .source-tick`). Counted from the
+  // right edge of `frame`, the lane of the errors and
   // warnings ends after 16 pixels, the lane of the bookmarks, the pinned
   // lines and the search after 24, and the lane of the uses of the
   // selected name after 30. The strip reaches 3 pixels past the lane
@@ -1703,16 +1999,17 @@
     return levelTicks.length ? 19 : 0;
   });
 
+  // How much room the strip of the ticks takes at the right edge of
+  // `frame`, in pixels. `viewport` ends that far from the edge. It is 0
+  // while the strip is not drawn: while the file is read, and when it
+  // could not be read.
+  const stripRoom = $derived(problem || loading ? 0 : tickStrip);
+
   // Scrolls so that line `number` is in view. A line outside the view is put
   // a third of the way down it. The selected name stays selected.
   function showLine(number: number) {
     if (!viewport) return;
-    const top = (number - 1) * lineHeight;
-    if (
-      top < realTop + 2 * lineHeight ||
-      top > realTop + viewport.clientHeight - 2 * lineHeight
-    )
-      scrollTo(top - viewport.clientHeight / 3);
+    if (!lineInView(number)) scrollLineToThird(number);
   }
 
   // Goes to the place with the index `index`.
@@ -1998,13 +2295,8 @@
     if (!match || !viewport) return;
     if (from) findFrom = match.line;
     cursor = match.line;
-    const top = (match.line - 1) * lineHeight;
     const view = viewport;
-    if (
-      top < realTop + 2 * lineHeight ||
-      top > realTop + view.clientHeight - 2 * lineHeight
-    )
-      scrollTo(top - view.clientHeight / 3);
+    if (!lineInView(match.line)) scrollLineToThird(match.line);
     // The line may be in a chunk that is still being read.
     const shown = file;
     (shown ? shown.want(match.line - 1, match.line) : Promise.resolve())
@@ -2098,6 +2390,7 @@
   // Both are a line of the file, also when the view is less than one line
   // tall.
   function wholeLinesInView(view: HTMLDivElement): [number, number] {
+    if (wrap) return wrapWhole;
     const end = Math.max(1, count);
     const firstWhole = Math.ceil(realTop / lineHeight) + 1;
     const lastWhole = Math.floor((realTop + view.clientHeight) / lineHeight);
@@ -2112,7 +2405,9 @@
   // after every scroll, so the line cursor follows the view while the user
   // scrolls with the mouse, as the cursor of Vim does.
   function keepCursorInView() {
-    if (!vim || !viewport) return;
+    // While `ask` is set, the view is on its way to the line the cursor
+    // was put on.
+    if (!vim || !viewport || ask) return;
     const [firstWhole, lastWhole] = wholeLinesInView(viewport);
     const kept = Math.min(Math.max(cursor, firstWhole), lastWhole);
     if (kept !== cursor) cursor = kept;
@@ -2131,6 +2426,7 @@
     if (!view) return;
     const target = Math.min(Math.max(1, to), Math.max(1, count));
     cursor = target;
+    if (wrap) return showCursorWrapped(view);
     const top = (target - 1) * lineHeight;
     const above = realTop - top;
     const below = top + lineHeight - (realTop + view.clientHeight);
@@ -2138,6 +2434,23 @@
       scrollTo(top - view.clientHeight / 3);
     else if (above > 0) scrollTo(top);
     else if (below > 0) scrollTo(top + lineHeight - view.clientHeight);
+  }
+
+  // Scrolls so that the line of the line cursor is in view, while the lines
+  // are wrapped.
+  //   - A line that is in view with its whole height is not scrolled to.
+  //   - A line further away than the view holds lines of one row is put a
+  //     third of the way down the view.
+  //   - A nearer line above the view becomes the first line in view.
+  //   - A nearer line below the view becomes the last line in view.
+  function showCursorWrapped(view: HTMLDivElement) {
+    const [firstWhole, lastWhole] = wrapWhole;
+    if (cursor >= firstWhole && cursor <= lastWhole) return;
+    const far = Math.ceil(view.clientHeight / lineHeight);
+    if (cursor < firstWhole - far || cursor > lastWhole + far)
+      scrollLineToThird(cursor);
+    else if (cursor < firstWhole) scrollTo((cursor - 1) * lineHeight);
+    else askFor(cursor, view.clientHeight);
   }
 
   // Scrolls the view by half its height, down or with `down` false up, and
@@ -2151,7 +2464,10 @@
     // scrolling moves the line cursor into the view (`keepCursorInView`).
     const to = cursor + (down ? half : -half);
     scrollTo(realTop + (down ? half : -half) * lineHeight);
-    moveCursor(to);
+    // With wrapped lines the cursor is put on the line, and moved into the
+    // view once the lines are laid out (`keepCursorInView`).
+    if (wrap) cursor = Math.min(Math.max(1, to), Math.max(1, count));
+    else moveCursor(to);
   }
 
   // Scrolls so that the line of the line cursor is at the top, in the
@@ -2162,6 +2478,13 @@
     if (!view) return;
     const top = (cursor - 1) * lineHeight;
     const room = view.clientHeight - lineHeight;
+    if (wrap && place !== 'top')
+      return askFor(
+        cursor,
+        place === 'middle'
+          ? (view.clientHeight + lineHeight) / 2
+          : view.clientHeight,
+      );
     scrollTo(
       place === 'top' ? top : place === 'middle' ? top - room / 2 : top - room,
     );
@@ -2497,7 +2820,7 @@
   onkeyup={underline}
   oncopy={onCopy}
   onmousedowncapture={(event) => {
-    codeActive = !!viewport?.contains(event.target as Node);
+    codeActive = !!frame?.contains(event.target as Node);
     allSelected = false;
   }}
   onmouseup={(event) => {
@@ -2636,6 +2959,14 @@
       >
     {/if}
     <button
+      class="log-wrap tip-end"
+      class:on={app.wrapLogLines}
+      aria-pressed={app.wrapLogLines}
+      disabled={tabling}
+      data-tip="Wrap lines that are wider than the view"
+      onclick={toggleWrap}>Wrap</button
+    >
+    <button
       class="log-follow"
       class:on={following}
       aria-pressed={following}
@@ -2709,6 +3040,7 @@
     {syntax}
     {lineHeight}
     {fontSize}
+    {wrap}
     bind:following
     onOpen={showInFile}
     onSummary={(summary, problem) => {
@@ -2719,126 +3051,245 @@
 {/if}
 <!-- The keyboard has its own way to every command a click gives here: F12,
      Shift with F12 and Escape act on the selected name, see `onKey`. -->
-<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 <div
-  class="source"
-  data-reader="chunks"
+  class="source-frame"
   class:filtered={filtering || tabling}
-  class:linking={!!hover}
-  style:--source-font-size="{fontSize}px"
-  style:--source-line-height="{lineHeight}px"
-  bind:this={viewport}
-  onscroll={measure}
-  onmousedown={(event) => {
-    pressedAt = { x: event.clientX, y: event.clientY };
-    selecting = event.button === 0;
-    // A right-click on the selection keeps it, for the menu.
-    if (event.button === 0) discuss.clearSelection();
-  }}
-  onclick={onClick}
-  ondblclick={onDoubleClick}
-  oncontextmenu={onMenu}
-  onmousemove={(event) => {
-    pointer = { x: event.clientX, y: event.clientY };
-    if (event.buttons) hover = null;
-    else underline(event);
-  }}
-  onmouseleave={() => {
-    pointer = null;
-    hover = null;
-  }}
+  bind:this={frame}
 >
-  {#if finding}
-    <!-- The bar stays in the top right corner of the view while the code
+  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+  <div
+    class="source"
+    data-reader="chunks"
+    class:linking={!!hover}
+    style:margin-right="{stripRoom}px"
+    style:--source-font-size="{fontSize}px"
+    style:--source-line-height="{lineHeight}px"
+    bind:this={viewport}
+    onscroll={measure}
+    onmousedown={(event) => {
+      pressedAt = { x: event.clientX, y: event.clientY };
+      selecting = event.button === 0;
+      // A right-click on the selection keeps it, for the menu.
+      if (event.button === 0) discuss.clearSelection();
+    }}
+    onclick={onClick}
+    ondblclick={onDoubleClick}
+    oncontextmenu={onMenu}
+    onmousemove={(event) => {
+      pointer = { x: event.clientX, y: event.clientY };
+      if (event.buttons) hover = null;
+      else underline(event);
+    }}
+    onmouseleave={() => {
+      pointer = null;
+      hover = null;
+    }}
+  >
+    {#if finding}
+      <!-- The bar stays in the top right corner of the view while the code
          scrolls under it. A press in the bar is not a press in the code. -->
-    <div class="source-find-holder">
-      <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-      <div
-        class="source-find"
-        role="search"
-        onmousedown={(event) => event.stopPropagation()}
-        onclick={(event) => event.stopPropagation()}
-        ondblclick={(event) => event.stopPropagation()}
-        oncontextmenu={(event) => event.stopPropagation()}
-      >
-        <input
-          class="input"
-          placeholder="Find in this file"
-          aria-label="Find in this file"
-          spellcheck="false"
-          autocomplete="off"
-          bind:this={findInput}
-          bind:value={findQuery}
-          onkeydown={onFindKey}
-        />
-        <span class="find-count" aria-live="polite"
-          >{findQuery ? findCountText : ''}</span
-        >
-        <button
-          class="tb-btn find-case tip-end"
-          class:on={findCase}
-          aria-pressed={findCase}
-          aria-label="Match case"
-          data-tip="Match case"
-          onclick={() => (findCase = !findCase)}>Aa</button
-        >
-        <button
-          class="tb-btn tip-end"
-          aria-label="Previous match"
-          data-tip="Previous (Shift+Enter)"
-          disabled={!findTotal}
-          onclick={() => findNext(false)}><Icon name="up" /></button
-        >
-        <button
-          class="tb-btn tip-end"
-          aria-label="Next match"
-          data-tip="Next (Enter)"
-          disabled={!findTotal}
-          onclick={() => findNext(true)}><Icon name="down" /></button
-        >
-        <button
-          class="tb-btn tip-end"
-          aria-label="Close the search"
-          data-tip="Close (Esc)"
-          onclick={() => (finding = false)}><Icon name="close" /></button
-        >
-      </div>
-    </div>
-  {/if}
-  {#if copying}
-    <!-- The note stays in the top left corner of the view while the code
-         scrolls under it. -->
-    <div class="source-find-holder">
-      <div class="source-busy" role="status">Copying the whole file…</div>
-    </div>
-  {/if}
-  {#if problem}
-    <div class="source-note">{problem}</div>
-  {:else if loading}
-    {#if readingLong}
-      <div class="source-note">Reading…</div>
-    {/if}
-  {:else}
-    <!-- The ticks stay at the right edge of the view while the code
-         scrolls. They are drawn on `.source-tick-margin`, a strip that is
-         as tall as the view and `tickStrip` pixels wide, and has the
-         background of the view, so no text is under a tick. A file
-         without a tick has no strip. A press on the strip or on a tick is
-         not a press in the code. The ticks of the search are drawn
-         before the ticks of the bookmarks, so that the tick of a bookmark
-         at the same height is on top. -->
-    <div class="source-ticks">
-      {#if tickStrip}
-        <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <div class="source-find-holder">
+        <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
         <div
-          class="source-tick-margin"
-          style:width="{tickStrip}px"
-          style:height="{height}px"
+          class="source-find"
+          role="search"
           onmousedown={(event) => event.stopPropagation()}
           onclick={(event) => event.stopPropagation()}
           ondblclick={(event) => event.stopPropagation()}
           oncontextmenu={(event) => event.stopPropagation()}
-        ></div>
+        >
+          <input
+            class="input"
+            placeholder="Find in this file"
+            aria-label="Find in this file"
+            spellcheck="false"
+            autocomplete="off"
+            bind:this={findInput}
+            bind:value={findQuery}
+            onkeydown={onFindKey}
+          />
+          <span class="find-count" aria-live="polite"
+            >{findQuery ? findCountText : ''}</span
+          >
+          <button
+            class="tb-btn find-case tip-end"
+            class:on={findCase}
+            aria-pressed={findCase}
+            aria-label="Match case"
+            data-tip="Match case"
+            onclick={() => (findCase = !findCase)}>Aa</button
+          >
+          <button
+            class="tb-btn tip-end"
+            aria-label="Previous match"
+            data-tip="Previous (Shift+Enter)"
+            disabled={!findTotal}
+            onclick={() => findNext(false)}><Icon name="up" /></button
+          >
+          <button
+            class="tb-btn tip-end"
+            aria-label="Next match"
+            data-tip="Next (Enter)"
+            disabled={!findTotal}
+            onclick={() => findNext(true)}><Icon name="down" /></button
+          >
+          <button
+            class="tb-btn tip-end"
+            aria-label="Close the search"
+            data-tip="Close (Esc)"
+            onclick={() => (finding = false)}><Icon name="close" /></button
+          >
+        </div>
+      </div>
+    {/if}
+    {#if copying}
+      <!-- The note stays in the top left corner of the view while the code
+         scrolls under it. -->
+      <div class="source-find-holder">
+        <div class="source-busy" role="status">Copying the whole file…</div>
+      </div>
+    {/if}
+    {#if problem}
+      <div class="source-note">{problem}</div>
+    {:else if loading}
+      {#if readingLong}
+        <div class="source-note">Reading…</div>
+      {/if}
+    {:else}
+      <div
+        class="source-sizer"
+        class:wrap
+        style:height="{sizerHeight}px"
+        style:min-width="{wrap ? 0 : leastWidth}px"
+      >
+        <div
+          class="source-rows"
+          class:wrap
+          style:top="{rowsTop}px"
+          bind:this={rows}
+        >
+          {#each shownLines as row (row.index)}
+            {@const number = row.index + 1}
+            {@const found = marks.get(number)}
+            <div
+              class="source-line {row.look?.classes ?? ''}"
+              style={row.look?.style || undefined}
+              class:ref={number === line}
+              class:vim-cursor={vim && number === cursor}
+              class:bookmarked={bookmarked.has(number)}
+              class:pinned={pinned.has(number)}
+              class:found={!canMark && currentMatch?.line === number}
+              class:in-scope={!!openNow &&
+                number >= openNow.startLine &&
+                number <= openNow.endLine}
+              data-line={number}
+            >
+              <span class="source-mark"
+                >{#if found}<button
+                    class="scope-mark tip-start"
+                    class:visual={found.some((one) => one.artifacts.length > 0)}
+                    class:lost={found.every((one) => one.now.state === 'lost')}
+                    class:on={found.some((one) =>
+                      sameScope(one.scope, app.scope),
+                    )}
+                    data-tip={markTip(found)}
+                    aria-label="Open the discussion and visuals of {scopeTitle(
+                      found[0].scope,
+                      found[0].now,
+                    )}"
+                    onmousedown={(event) => event.stopPropagation()}
+                    onclick={(event) => openMark(event, found)}
+                  ></button>{:else if pinned.has(number)}<span
+                    class="bookmark-mark pin"
+                    class:both={bookmarked.has(number)}
+                  ></span>{:else if bookmarked.has(number)}<span
+                    class="bookmark-mark"
+                  ></span>{/if}</span
+              ><span class="source-num" style:width="{gutter + 2}ch"
+                >{number}</span
+              ><span class="source-text"
+                >{@html markLine(
+                  row.html ?? '',
+                  app.showWhitespace,
+                  app.showLineEndings
+                    ? (file?.endingOf(row.index) ?? null)
+                    : null,
+                )}</span
+              >{#if file?.isCut(number)}<span class="source-long"
+                  >… this line is longer than 2 MB, and the rest of it is not
+                  shown</span
+                >{/if}{#if blame?.line === number && blame.found}
+                {@const found = blame.found}
+                <!-- The text is not part of the code: a press on it selects
+                   nothing and follows no name. -->
+                <!-- svelte-ignore a11y_no_static_element_interactions -->
+                <span
+                  class="source-blame"
+                  class:committed={found.committed}
+                  class:in-selection={blameInSelection}
+                  onmousedown={(event) => event.stopPropagation()}
+                  onclick={(event) => event.stopPropagation()}
+                  onmousemove={(event) => {
+                    if (found.committed) overBlame(event, event.currentTarget);
+                  }}
+                  onmouseleave={hideBlameCardSoon}
+                  >{blameLabel(found, blame.asked)}</span
+                >
+              {/if}
+            </div>
+          {/each}
+        </div>
+        {#if wrap}
+          <!-- The lines WrapProbe.svelte measures (see "Wrapped lines").
+               They have the number and the text of a line of the page,
+               so they wrap where that line wraps. -->
+          {#snippet probeRow(row: ProbeRow)}
+            <div class="source-line">
+              <span class="source-mark"></span><span
+                class="source-num"
+                style:width="{gutter + 2}ch">{row.number}</span
+              ><span class="source-text">{@html row.html}</span
+              >{#if row.cut}<span class="source-long"
+                  >… this line is longer than 2 MB, and the rest of it is not
+                  shown</span
+                >{/if}
+            </div>
+          {/snippet}
+          <WrapProbe
+            rows={endRows}
+            room={height}
+            {lineHeight}
+            layout={probeLayout}
+            row={probeRow}
+            onTop={(top) => (endTop = top)}
+          />
+          {#if ask}
+            <WrapProbe
+              rows={askRows}
+              room={ask.room}
+              {lineHeight}
+              layout={probeLayout}
+              row={probeRow}
+              onTop={onAskTop}
+            />
+          {/if}
+        {/if}
+      </div>
+    {/if}
+  </div>
+  {#if !problem && !loading}
+    <!-- The ticks are drawn on `.source-tick-margin`, a strip at the
+         right edge of `frame` that is as tall as `frame` and `tickStrip`
+         pixels wide. The element that scrolls ends where the strip
+         starts (`stripRoom`), so no text is under a tick, the scroll bar
+         is left of the strip, and nothing in the lines moves the strip.
+         A file without a tick has no strip. The wheel over the strip or
+         a tick scrolls the lines (`onTickWheel`). The ticks of the search
+         are drawn before the ticks of the bookmarks, so that the tick of
+         a bookmark at the same height is on top. -->
+    <div class="source-ticks" data-reader="chunks" onwheel={onTickWheel}>
+      {#if tickStrip}
+        <div class="source-tick-margin" style:width="{tickStrip}px"></div>
       {/if}
       {#each levelTicks as tick (tick.top)}
         <button
@@ -2919,88 +3370,6 @@
           }}
         ></button>
       {/each}
-    </div>
-    <div class="source-sizer" style:height="{sizerHeight}px">
-      <!-- In a file taller than PAGE_LIMIT the rows are moved by the
-           difference between the scroll position of the element and the
-           place in the file it stands for. Otherwise that difference is
-           0. -->
-      <div
-        class="source-rows"
-        style:top="{first * lineHeight + nativeTop - scrollTop}px"
-        bind:this={rows}
-      >
-        {#each shownLines as row (row.index)}
-          {@const number = row.index + 1}
-          {@const found = marks.get(number)}
-          <div
-            class="source-line {row.look?.classes ?? ''}"
-            style={row.look?.style || undefined}
-            class:ref={number === line}
-            class:vim-cursor={vim && number === cursor}
-            class:bookmarked={bookmarked.has(number)}
-            class:pinned={pinned.has(number)}
-            class:found={!canMark && currentMatch?.line === number}
-            class:in-scope={!!openNow &&
-              number >= openNow.startLine &&
-              number <= openNow.endLine}
-            data-line={number}
-          >
-            <span class="source-mark"
-              >{#if found}<button
-                  class="scope-mark tip-start"
-                  class:visual={found.some((one) => one.artifacts.length > 0)}
-                  class:lost={found.every((one) => one.now.state === 'lost')}
-                  class:on={found.some((one) =>
-                    sameScope(one.scope, app.scope),
-                  )}
-                  data-tip={markTip(found)}
-                  aria-label="Open the discussion and visuals of {scopeTitle(
-                    found[0].scope,
-                    found[0].now,
-                  )}"
-                  onmousedown={(event) => event.stopPropagation()}
-                  onclick={(event) => openMark(event, found)}
-                ></button>{:else if pinned.has(number)}<span
-                  class="bookmark-mark pin"
-                  class:both={bookmarked.has(number)}
-                ></span>{:else if bookmarked.has(number)}<span
-                  class="bookmark-mark"
-                ></span>{/if}</span
-            ><span class="source-num" style:width="{gutter + 2}ch"
-              >{number}</span
-            ><span class="source-text"
-              >{@html markLine(
-                row.html ?? '',
-                app.showWhitespace,
-                app.showLineEndings
-                  ? (file?.endingOf(row.index) ?? null)
-                  : null,
-              )}</span
-            >{#if file?.isCut(number)}<span class="source-long"
-                >… this line is longer than 2 MB, and the rest of it is not
-                shown</span
-              >{/if}{#if blame?.line === number && blame.found}
-              {@const found = blame.found}
-              <!-- The text is not part of the code: a press on it selects
-                   nothing and follows no name. -->
-              <!-- svelte-ignore a11y_no_static_element_interactions -->
-              <span
-                class="source-blame"
-                class:committed={found.committed}
-                class:in-selection={blameInSelection}
-                onmousedown={(event) => event.stopPropagation()}
-                onclick={(event) => event.stopPropagation()}
-                onmousemove={(event) => {
-                  if (found.committed) overBlame(event, event.currentTarget);
-                }}
-                onmouseleave={hideBlameCardSoon}
-                >{blameLabel(found, blame.asked)}</span
-              >
-            {/if}
-          </div>
-        {/each}
-      </div>
     </div>
   {/if}
 </div>

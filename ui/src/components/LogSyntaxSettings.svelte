@@ -12,8 +12,11 @@
   //     the text of one syntax is written.
   //   - "File associations" lists which syntax the files with a certain
   //     name get. Each line has the name or pattern on the left and the
-  //     syntax on the right. A line is added with the boxes in the last
-  //     row of the list.
+  //     syntax on the right. A pattern that is too long for its place is
+  //     cut in the middle: its start and its last part, which for a path
+  //     is the name of the file, stay in view, and the whole pattern is
+  //     shown while the pointer is on it. A line is added with the boxes
+  //     in the last row of the list.
   //
   // Syntax files are kept in the folder the app keeps its own files in.
   // They belong to the user and not to a workspace, so they are never
@@ -181,8 +184,15 @@ style = "warn"
   </p>
   <div class="syntax-list syntax-files">
     {#each associations as one (one.pattern)}
+      <!-- Where the last part of the pattern starts: at its last "/", or
+           at its start when it has none. -->
+      {@const cut = Math.max(0, one.pattern.lastIndexOf('/'))}
       <div class="syntax-row">
-        <code class="syntax-pattern">{one.pattern}</code>
+        <code class="syntax-pattern" title={one.pattern}
+          ><span class="syntax-pattern-start">{one.pattern.slice(0, cut)}</span
+          ><span class="syntax-pattern-end">{one.pattern.slice(cut)}</span
+          ></code
+        >
         <span class="syntax-arrow" aria-hidden="true">→</span>
         <span class="syntax-gets"
           >{nameOf(one.syntax)}{#if one.force}<span class="syntax-kind"

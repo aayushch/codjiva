@@ -1275,6 +1275,11 @@ class AppState {
   // layout of the panels.
   showWhitespace = $state(false);
   showLineEndings = $state(false);
+  // Whether the view of a file the user treats as a log wraps a line that
+  // is wider than the view (see "Wrapped lines" in LargeSourceView.svelte).
+  // The Wrap button of the log bar changes it. It is one setting for all
+  // logs, and it is kept with the layout of the panels.
+  wrapLogLines = $state(false);
 
   // Shows the changes of the file at `path`, in the Source view. `commit`
   // is the hash of the commit to start on. Without it, the view starts on
@@ -3458,6 +3463,7 @@ class AppState {
     this.diffIgnoreWhitespace = !!layout.diffIgnoreWhitespace;
     this.showWhitespace = !!layout.showWhitespace;
     this.showLineEndings = !!layout.showLineEndings;
+    this.wrapLogLines = !!layout.wrapLogLines;
   }
 
   // Writes the panels' sizes and open states to the settings, if they differ
@@ -3484,6 +3490,7 @@ class AppState {
       diffIgnoreWhitespace: this.diffIgnoreWhitespace,
       showWhitespace: this.showWhitespace,
       showLineEndings: this.showLineEndings,
+      wrapLogLines: this.wrapLogLines,
     };
     if (JSON.stringify(layout) === JSON.stringify(this.settings.layout)) return;
     await this.saveSettings({ ...this.settings, layout });

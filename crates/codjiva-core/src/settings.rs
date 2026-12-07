@@ -156,6 +156,10 @@ pub struct Layout {
     /// the end of each line that says whether it ends with LF, CRLF or CR.
     pub show_whitespace: bool,
     pub show_line_endings: bool,
+    /// With `wrap_log_lines`, the view of a file the user treats as a log
+    /// wraps a line that is wider than the view, and does not scroll
+    /// sideways.
+    pub wrap_log_lines: bool,
 }
 
 impl Default for Layout {
@@ -177,6 +181,7 @@ impl Default for Layout {
             diff_ignore_whitespace: false,
             show_whitespace: false,
             show_line_endings: false,
+            wrap_log_lines: false,
         }
     }
 }

@@ -204,6 +204,12 @@ html.dragging-handle iframe {
 .tabs .tab.on {
   background: var(--shell-button);
 }
+/* A button of the toolbar that cannot be used for what is on screen. It
+   stays in its place, so the buttons beside it do not move. */
+.tabs .tab:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
 
 /* ---------- canvas, frames ---------- */
 .canvas iframe {
@@ -313,6 +319,18 @@ html.dragging-handle iframe {
 /* ---------- source viewer ---------- */
 /* Ligatures are off so code is shown character for character, for example !=
    and not a single glyph. */
+/* The element around the source view (`.source`) in SourceView.svelte and
+   LargeSourceView.svelte. It takes the room the view has in the window and
+   gives all of it to `.source`. The ticks at the right edge of the view
+   (`.source-ticks`) are placed in it, beside `.source` and not inside it. */
+.source-frame {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
 /* The source view scrolls by itself. `min-height: 0` lets it be shorter than
    the file, and `overscroll-behavior` keeps a scroll that reaches the end of
    the file from moving anything around the view. */
@@ -326,9 +344,10 @@ html.dragging-handle iframe {
   line-height: var(--source-line-height, 20px);
   font-variant-ligatures: none;
 }
+/* SourceView.svelte and LargeSourceView.svelte set the least width of this
+   element to the width of the longest line that has been in the page. */
 .source-sizer {
   position: relative;
-  min-width: max-content;
 }
 
 /* ---- the log view (LargeSourceView.svelte) */
@@ -401,6 +420,106 @@ html.dragging-handle iframe {
   justify-content: center;
   gap: 6px;
   width: 78px;
+}
+/* The Wrap button of the log bar. It has a fixed width and is beside the
+   Follow button, so neither moves when the number of new lines appears.
+   It has the border and the colour of the Follow button while lines are
+   wrapped. */
+.log-wrap {
+  flex: none;
+  width: 52px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--shell-border);
+  border-radius: var(--radius-s);
+  background: none;
+  color: var(--second);
+  font: inherit;
+  cursor: pointer;
+}
+.log-wrap:hover:not(:disabled) {
+  background: var(--shell-button);
+}
+.log-wrap.on {
+  border-color: var(--accent);
+  color: var(--first, var(--second));
+}
+.log-wrap:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+/* Wrapped lines of the log view and wrapped rows of its filtered view
+   (see "Wrapped lines" in LargeSourceView.svelte). The rows are as wide as
+   the view. In each row the mark and the number are floated to the left,
+   and the text is a block beside them that takes the rest of the width
+   and wraps inside it, so the rows of a wrapped line all start where its
+   text starts. A row is as tall as its text and at least one line tall.
+   The rows WrapProbe.svelte lays out (`.wrap-probe`) are styled the same,
+   so they wrap at the same places. */
+.source-rows.wrap,
+.log-filter-rows.wrap {
+  width: 100%;
+  min-width: 0;
+}
+.source-rows.wrap .source-line,
+.wrap-probe .source-line,
+.log-filter-rows.wrap .flt-row,
+.wrap-probe .flt-row {
+  display: flow-root;
+  height: auto;
+  min-height: var(--source-line-height, 20px);
+}
+.source-rows.wrap .source-mark,
+.source-rows.wrap .source-num,
+.wrap-probe .source-mark,
+.wrap-probe .source-num,
+.log-filter-rows.wrap .flt-num,
+.wrap-probe .flt-num {
+  float: left;
+}
+.log-filter-rows.wrap .flt-num,
+.wrap-probe .flt-num {
+  height: var(--source-line-height, 20px);
+}
+.source-rows.wrap .source-text,
+.wrap-probe .source-text,
+.log-filter-rows.wrap .flt-text,
+.wrap-probe .flt-text {
+  display: flow-root;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+/* With wrapped lines, the lines below the view can reach past the end of
+   the element that gives the view its height. They are cut off there, so
+   that they do not add to how far the view scrolls. */
+.source-sizer.wrap,
+.log-filter-sizer.wrap {
+  overflow: hidden;
+}
+/* The text about the last change of a line (`.source-blame`) follows the
+   text of the line. With wrapped lines it is placed over the right end of
+   the last row of the line, on the background of the view, so that it
+   does not make the line taller than WrapProbe.svelte measures it. */
+.source-rows.wrap .source-line {
+  position: relative;
+}
+.source-rows.wrap .source-blame {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  background: var(--ground);
+}
+/* The element WrapProbe.svelte lays its rows out in. It is as wide as the
+   view, takes no room and is not visible. */
+.wrap-probe {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  pointer-events: none;
 }
 /* The dot of the Follow button is filled while the view keeps to the end
    of the file. */
@@ -644,7 +763,7 @@ html.dragging-handle iframe {
 /* While the filtered view is on screen, the lines of the file take no
    room. They stay laid out, so that they are scrolled where they were
    when the filter is turned off. */
-.source.filtered {
+.source-frame.filtered {
   flex: 0 0 0;
   height: 0;
   visibility: hidden;
@@ -661,9 +780,10 @@ html.dragging-handle iframe {
   line-height: var(--source-line-height, 20px);
   font-variant-ligatures: none;
 }
+/* LogFilterView.svelte sets the least width of this element to the width
+   of the longest row that has been in the page. */
 .log-filter-sizer {
   position: relative;
-  min-width: max-content;
 }
 .log-filter-rows {
   position: absolute;
@@ -1225,13 +1345,31 @@ html.dragging-handle iframe {
 .syntax-files .syntax-row > .btn {
   justify-self: end;
 }
+/* The name or pattern of a file association. It is in two parts, side by
+   side: the part up to its last "/", and the part from there to its end,
+   which for a path is the name of the file. When the pattern is wider
+   than its place, the first part is cut at its end with "…", so the start
+   of the pattern and its last part stay in view. The last part is cut
+   only when it does not fit by itself. */
 .syntax-pattern {
-  overflow: hidden;
-  text-overflow: ellipsis;
+  display: flex;
+  min-width: 0;
   white-space: nowrap;
   color: var(--second);
   font-family: var(--mono, ui-monospace, monospace);
   font-size: calc(12px * var(--ui-scale));
+}
+.syntax-pattern-start,
+.syntax-pattern-end {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.syntax-pattern-start {
+  flex: 0 1 auto;
+}
+.syntax-pattern-end {
+  flex: none;
+  max-width: 100%;
 }
 .syntax-arrow {
   color: var(--muted);
@@ -2558,11 +2696,6 @@ button.log-command:hover {
   width: 1920px;
   height: 1080px;
   border: 0;
-}
-
-.check .why.limits {
-  color: var(--shell-text-2);
-  margin-top: 3px;
 }
 
 /* ---- pipelines: ticking artifacts in the library, and the pipeline inspector
@@ -4538,18 +4671,26 @@ iframe {
 .source-tick.pin.both {
   background: linear-gradient(90deg, var(--main) 50%, var(--accent) 50%);
 }
-/* The ticks of the bookmarks. The holder has no height and stays at the top
-   left corner of the view while the code scrolls, and is as wide as the
-   view. Each tick is placed from that corner: at the right edge, and as far
-   down as SourceView.svelte says. The holder lets clicks through to the
-   code, and a tick takes them. */
+/* The holder of the ticks of the source view: bookmarks, pinned lines,
+   places the search found, uses of the selected name, and in a log the
+   errors and warnings. The holder has no width, is as tall as
+   `.source-frame` and is at its right edge. It is not inside `.source`,
+   the element that scrolls, so the ticks stay where they are whatever the
+   code does. Each tick is placed from the holder: its distance from the
+   right edge is set here, and how far down it is is set by the component.
+   The holder takes no clicks, and a tick takes them.
+     - In SourceView.svelte the ticks lie over the code. That component
+       moves the holder left by the width of a scroll bar that is drawn
+       beside the code, so the ticks are beside that scroll bar.
+     - In LargeSourceView.svelte the ticks are on a strip
+       (`.source-tick-margin`) beside `.source`, see there. */
 .source-ticks {
-  position: sticky;
+  position: absolute;
   top: 0;
-  left: 0;
+  bottom: 0;
+  right: 0;
   z-index: 2;
-  width: 100%;
-  height: 0;
+  width: 0;
   pointer-events: none;
 }
 /* A tick is 16 pixels in from the right edge of the view. Two things lie
@@ -4614,15 +4755,15 @@ iframe {
   opacity: 1;
 }
 /* The strip the ticks of LargeSourceView.svelte are drawn on. It is at the
-   right edge of the view, as tall as the view, and has the background of
-   the view, so the text of a long line ends at its left edge and no text
-   is under a tick. LargeSourceView.svelte sets its width (`tickStrip`):
-   the strip is as wide as the lanes that have a tick need. The strip
-   takes the pointer, so a click on it does not select the text under
-   it. */
+   right edge of `.source-frame` and as tall as it. LargeSourceView.svelte
+   sets its width (`tickStrip`): the strip is as wide as the lanes that
+   have a tick need. The same component ends `.source` where the strip
+   starts, so no text is under the strip, and the scroll bar of `.source`
+   is left of it. The strip takes the pointer. */
 .source-tick-margin {
   position: absolute;
   top: 0;
+  bottom: 0;
   right: 0;
   border-left: 1px solid var(--shell-border-soft);
   background: var(--ground);
@@ -4630,9 +4771,10 @@ iframe {
 }
 /* The lanes of the ticks in that view. They are narrower and closer to
    each other than in SourceView.svelte, so the strip covers little of the
-   view. The first 12 pixels from the right edge stay free for the scroll
-   bar that macOS draws over the view while it scrolls. From there to the
-   left:
+   view. The first 12 pixels from the right edge stay free, because the
+   handle that changes the width of the panel on the right (`.splitter`)
+   lies over them and would take the pointer from a tick. From there to
+   the left:
      - errors and warnings, 4 pixels wide, 12 pixels from the edge,
      - bookmarks, pinned lines and places the search found, 6 pixels wide,
        18 pixels from the edge,
@@ -4640,29 +4782,27 @@ iframe {
    A tick keeps its width while the pointer is over it, and only gets its
    full colour. `tickStrip` in LargeSourceView.svelte is worked out from
    these measures. */
-.source[data-reader='chunks'] .source-tick.level,
-.source[data-reader='chunks'] .source-tick.level:hover {
+.source-ticks[data-reader='chunks'] .source-tick.level,
+.source-ticks[data-reader='chunks'] .source-tick.level:hover {
   right: 12px;
   width: 4px;
 }
-.source[data-reader='chunks'] .source-tick,
-.source[data-reader='chunks'] .source-tick:hover,
-.source[data-reader='chunks'] .source-tick.found,
-.source[data-reader='chunks'] .source-tick.found:hover {
+.source-ticks[data-reader='chunks'] .source-tick,
+.source-ticks[data-reader='chunks'] .source-tick:hover,
+.source-ticks[data-reader='chunks'] .source-tick.found,
+.source-ticks[data-reader='chunks'] .source-tick.found:hover {
   right: 18px;
   width: 6px;
   border-radius: 1px;
 }
-.source[data-reader='chunks'] .source-tick.use,
-.source[data-reader='chunks'] .source-tick.use:hover {
+.source-ticks[data-reader='chunks'] .source-tick.use,
+.source-ticks[data-reader='chunks'] .source-tick.use:hover {
   right: 26px;
   width: 4px;
 }
-/* In that view the room after the end of a line is as wide as the widest
-   strip, which is 33 pixels, and 24 pixels more, so the end of the
-   longest line can be scrolled out from under the strip. */
+/* In that view there are 24 pixels of room after the end of a line. */
 .source[data-reader='chunks'] .source-text {
-  padding-right: 57px;
+  padding-right: 24px;
 }
 /* The bookmark button of the toolbar, with the number of bookmarks of the
    file beside its icon. */

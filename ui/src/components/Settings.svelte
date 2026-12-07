@@ -149,27 +149,86 @@
         {@const s = app.settings}
 
         {#if section === 'agent'}
+          <!-- One row for each agent: its name and its version. The path
+               of its program, what is known about it and what it may
+               change in a workspace are the tooltip of the "ⓘ" at the end
+               of the row. The settings of the chosen agent, its model and
+               whether it loads the user's own setup, are directly below
+               its row. -->
           {#each app.agents as agent (agent.id)}
-            <label class="check" class:off={!agent.ok}>
-              <input
-                type="radio"
-                name="agent"
-                disabled={!agent.ok}
-                checked={app.activeAgent?.id === agent.id}
-                onchange={() => set('agent', agent.id)}
-              />
-              <span
-                >{agent.name}{agent.version ? ' · ' + agent.version : ''}
-                <div class="why">
-                  {agent.ok ? (agent.path ?? '') : 'Not available'}{agent.note
-                    ? (!agent.ok || agent.path ? ' · ' : '') + agent.note
-                    : ''}
-                </div>
-                {#if agent.ok && agent.limits}<div class="why limits">
-                    {agent.limits}
-                  </div>{/if}</span
-              >
-            </label>
+            {@const chosen = app.activeAgent?.id === agent.id}
+            {@const about = [
+              agent.ok ? agent.path : null,
+              agent.note,
+              agent.ok ? agent.limits : null,
+            ]
+              .filter(Boolean)
+              .join('\n\n')}
+            <div class="agent" class:off={!agent.ok}>
+              <label class="agent-pick">
+                <input
+                  type="radio"
+                  name="agent"
+                  disabled={!agent.ok}
+                  checked={chosen}
+                  onchange={() => set('agent', agent.id)}
+                />
+                <span class="agent-name">{agent.name}</span>
+                {#if agent.version}<span class="agent-version"
+                    >{agent.version}</span
+                  >{/if}
+              </label>
+              {#if !agent.ok}<span class="agent-missing">Not available</span
+                >{/if}
+              {#if about}<span
+                  class="agent-about"
+                  role="img"
+                  title={about}
+                  aria-label="About {agent.name}: {about}">ⓘ</span
+                >{/if}
+            </div>
+            {#if chosen && (agent.kind !== 'api' || agent.plainArgs?.length)}
+              <div class="agent-own">
+                {#if agent.kind !== 'api'}
+                  <div class="agent-model">
+                    <label for="set-model">Model</label>
+                    <input
+                      id="set-model"
+                      class="input"
+                      aria-label="Model for {agent.name}"
+                      value={s.models[agent.id] ?? ''}
+                      placeholder={agent.defaultModel
+                        ? `default: ${agent.defaultModel}`
+                        : "the agent's own default"}
+                      spellcheck="false"
+                      onchange={(e) =>
+                        set('models', {
+                          ...s.models,
+                          [agent.id]: e.currentTarget.value.trim(),
+                        })}
+                    />
+                  </div>
+                {/if}
+                {#if agent.plainArgs?.length}
+                  <label class="check own-setup"
+                    ><input
+                      type="checkbox"
+                      checked={s.agentCustomizations}
+                      onchange={(e) =>
+                        set('agentCustomizations', e.currentTarget.checked)}
+                    />
+                    <span
+                      >Let {agent.name} load my own setup
+                      <span class="why"
+                        >· off: started with
+                        <code>{agent.plainArgs.join(' ')}</code>, without {agent.plainNote ||
+                          'the setup you made for it'}</span
+                      ></span
+                    ></label
+                  >
+                {/if}
+              </div>
+            {/if}
           {:else}
             <p class="lead">
               {app.agentsLoaded
@@ -177,52 +236,6 @@
                 : 'Looking for agents…'}
             </p>
           {/each}
-          {#if app.activeAgent && app.activeAgent.kind !== 'api'}
-            <div class="field">
-              <label for="set-model">Model for {app.activeAgent.name}</label>
-              <input
-                id="set-model"
-                class="input"
-                value={s.models[app.activeAgent.id] ?? ''}
-                placeholder={app.activeAgent.defaultModel ??
-                  "the agent's own default"}
-                spellcheck="false"
-                onchange={(e) =>
-                  set('models', {
-                    ...s.models,
-                    [app.activeAgent!.id]: e.currentTarget.value.trim(),
-                  })}
-              />
-              <div class="why">
-                {#if app.activeAgent.defaultModel}Leave empty to use <code
-                    >{app.activeAgent.defaultModel}</code
-                  >, which is quick and draws well. Type another model's name to
-                  use that one.{:else}Leave empty to use the model the agent
-                  chooses by itself.{/if}
-              </div>
-            </div>
-          {/if}
-          {#if app.activeAgent?.plainArgs?.length}
-            <label class="check"
-              ><input
-                type="checkbox"
-                checked={s.agentCustomizations}
-                onchange={(e) =>
-                  set('agentCustomizations', e.currentTarget.checked)}
-              />
-              <span
-                >Let {app.activeAgent.name} load my own setup
-                <div class="why">
-                  With this off, Codjiva starts {app.activeAgent.name} with
-                  <code>{app.activeAgent.plainArgs.join(' ')}</code>, which
-                  keeps out {app.activeAgent.plainNote ||
-                    'the setup you made for it'}, so that it does not change
-                  what a job draws. Turn this on to start it without
-                  <code>{app.activeAgent.plainArgs.join(' ')}</code>.
-                </div></span
-              ></label
-            >
-          {/if}
           <button class="btn small rescan" onclick={() => app.loadAgents(true)}
             >Look for agents again</button
           >
@@ -653,6 +666,73 @@
   }
   .pane .seg {
     flex-wrap: wrap;
+  }
+  /* A row of the Agent section: the radio button, the name and the
+     version of an agent on one line, and at its right end "Not available"
+     for an agent that was not found and the "ⓘ" whose tooltip tells more
+     about the agent. */
+  .agent {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    border-bottom: 1px solid var(--shell-border-soft);
+  }
+  .agent-pick {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    flex: 1;
+    min-width: 0;
+    padding: 7px 0;
+    cursor: pointer;
+  }
+  .agent.off .agent-pick {
+    opacity: 0.6;
+    cursor: default;
+  }
+  .agent-name {
+    flex: none;
+  }
+  .agent-version,
+  .agent-missing {
+    font-size: calc(11px * var(--ui-scale));
+    color: var(--muted);
+  }
+  .agent-version {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .agent-missing {
+    flex: none;
+  }
+  .agent-about {
+    flex: none;
+    padding: 0 2px;
+    color: var(--muted);
+    cursor: help;
+  }
+  .agent-about:hover {
+    color: var(--second);
+  }
+  /* The settings of the chosen agent, below its row and in line with its
+     name. */
+  .agent-own {
+    display: grid;
+    gap: 8px;
+    padding: 8px 0 10px 28px;
+    border-bottom: 1px solid var(--shell-border-soft);
+  }
+  .agent-model {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    align-items: center;
+    gap: 10px;
+  }
+  .check.own-setup {
+    padding: 0;
+    border-bottom: 0;
   }
   /* The "Look for agents again" button, below the last option of the Agent
      section. */
