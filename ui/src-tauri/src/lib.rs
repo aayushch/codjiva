@@ -818,6 +818,7 @@ pub fn run() {
             nav::nav_lookup,
             nav::nav_references,
             nav::nav_cancel,
+            nav::nav_outline,
             nav::nav_symbols,
             nav::nav_refresh,
             nav::text_search,

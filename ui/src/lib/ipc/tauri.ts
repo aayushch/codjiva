@@ -209,6 +209,7 @@ export const tauriApi: Api = {
     });
   },
   navCancel: () => invoke('nav_cancel'),
+  navOutline: (relPath) => invoke('nav_outline', { relPath }),
   navSymbols: (query, limit) => invoke('nav_symbols', { query, limit }),
   navRefresh: () => invoke('nav_refresh'),
   async textSearch(query, onEvent) {

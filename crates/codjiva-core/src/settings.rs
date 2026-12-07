@@ -137,10 +137,13 @@ pub struct Layout {
     /// selected name is defined and used, and the discussion and the visual
     /// of the selected code. `source_split` is the share of the panel's
     /// height that the upper section has, in percent. With
-    /// `source_swapped`, the discussion is the upper section.
+    /// `source_swapped`, the discussion is the upper section. With
+    /// `source_outline`, the first of the two sections shows the outline of
+    /// the file in place of the definitions and uses of the selected name.
     pub source_panel_width: u32,
     pub source_split: u32,
     pub source_swapped: bool,
+    pub source_outline: bool,
     /// How the diff view of a file is laid out. With `diff_split`, the old
     /// version is on the left and the new version on the right; without it,
     /// both are in one column. With `diff_whole_file`, every line of the
@@ -176,6 +179,7 @@ impl Default for Layout {
             source_panel_width: 380,
             source_split: 40,
             source_swapped: false,
+            source_outline: false,
             diff_split: false,
             diff_whole_file: false,
             diff_ignore_whitespace: false,
@@ -249,6 +253,11 @@ pub struct Settings {
     /// Whether the file tree also lists the files and folders that an ignore
     /// file such as `.gitignore` leaves out.
     pub show_ignored_files: bool,
+    /// How the two columns of the diff view scroll up and down. With true,
+    /// which is the default, both columns are inside one scrolling element.
+    /// With false, each column is a scrolling element of its own and the
+    /// interface moves the other column when one was scrolled.
+    pub diff_scroll_as_one: bool,
 }
 
 impl Default for Settings {
@@ -280,6 +289,7 @@ impl Default for Settings {
             check_for_updates: true,
             vim_keys: false,
             show_ignored_files: false,
+            diff_scroll_as_one: true,
         }
     }
 }
@@ -556,6 +566,7 @@ mod tests {
         assert_eq!(settings.layout, Layout::default());
         assert!(settings.check_for_updates);
         assert!(!settings.vim_keys);
+        assert!(settings.diff_scroll_as_one);
         std::fs::write(dir.path().join("settings.json"), r#"{"effort": null}"#)
             .unwrap();
         assert_eq!(

@@ -342,6 +342,12 @@ class AppState {
   // The first line in view in the source viewer, which the viewer keeps up to
   // date. It is not shown anywhere, so it is a plain number.
   sourceTop = 1;
+  // The line of the file the user is at in the source viewer, which the
+  // viewer keeps up to date: the line that was clicked or jumped to last
+  // while it is in view, and otherwise the line a third of the way down the
+  // view. The outline of the file marks the definition this line is in
+  // (OutlinePanel.svelte).
+  sourceFocus = $state(1);
   // How many times the file in the source viewer has changed on disk while
   // it was selected. The viewer reads the file again when this changes.
   sourceRefresh = $state(0);
@@ -736,6 +742,10 @@ class AppState {
   sourcePanelWidth = $state(SOURCE_PANEL_WIDTH);
   sourceSplit = $state(40);
   sourceSwapped = $state(false);
+  // What the first of the two sections of that panel shows: where the
+  // selected name is defined and used, or the outline of the file. The
+  // button at the right end of the section's heading changes it.
+  sourceTab = $state<'refs' | 'outline'>('refs');
   // An artifact of the selected file is on screen: the open tab is Blueprint
   // or Film, the file has an artifact of that kind, and its details are loaded.
   // The inspector describes that artifact, so it can only show while this is
@@ -2975,7 +2985,7 @@ class AppState {
         },
       });
     this.setSymbol(path, lookup);
-    this.inspectorOpen = true;
+    this.showReferences();
     if (!target)
       this.notify(`No definition of ${lookup.name} was found in this folder.`);
   }
@@ -2983,7 +2993,14 @@ class AppState {
   // Makes the name at a place of a file the selected name and opens the
   // panel that lists its references.
   async findReferences(path: string, line: number, column: number) {
-    if (await this.selectSymbol(path, line, column)) this.inspectorOpen = true;
+    if (await this.selectSymbol(path, line, column)) this.showReferences();
+  }
+
+  // Opens the panel on the right of the source view with the definitions
+  // and uses of the selected name, also when it was showing the outline.
+  private showReferences() {
+    this.inspectorOpen = true;
+    this.sourceTab = 'refs';
   }
 
   // Shows a place in the source viewer: the file at `path`, scrolled to the
@@ -3458,6 +3475,7 @@ class AppState {
       Math.max(SOURCE_SPLIT_MIN, layout.sourceSplit ?? 40),
     );
     this.sourceSwapped = !!layout.sourceSwapped;
+    this.sourceTab = layout.sourceOutline ? 'outline' : 'refs';
     this.diffSplit = !!layout.diffSplit;
     this.diffWholeFile = !!layout.diffWholeFile;
     this.diffIgnoreWhitespace = !!layout.diffIgnoreWhitespace;
@@ -3485,6 +3503,7 @@ class AppState {
       sourcePanelWidth: Math.round(this.sourcePanelWidth),
       sourceSplit: Math.round(this.sourceSplit),
       sourceSwapped: this.sourceSwapped,
+      sourceOutline: this.sourceTab === 'outline',
       diffSplit: this.diffSplit,
       diffWholeFile: this.diffWholeFile,
       diffIgnoreWhitespace: this.diffIgnoreWhitespace,

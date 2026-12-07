@@ -326,6 +326,7 @@ const DEFAULT_SETTINGS: Settings = {
     sourcePanelWidth: 380,
     sourceSplit: 40,
     sourceSwapped: false,
+    sourceOutline: false,
     diffSplit: false,
     diffWholeFile: false,
     diffIgnoreWhitespace: false,
@@ -336,6 +337,7 @@ const DEFAULT_SETTINGS: Settings = {
   checkForUpdates: true,
   vimKeys: false,
   showIgnoredFiles: false,
+  diffScrollAsOne: true,
 };
 
 // A small stand-in for the desktop app's pattern matching. It knows the three
@@ -876,6 +878,8 @@ const KINDS: Record<string, NavKind> = {
   var: 'variable',
 };
 const endingOf = (path: string) => path.split('.').pop() ?? '';
+// The endings of the files that have an outline in the mock workspace.
+const OUTLINED = new Set(['go', 'py', 'ts', 'js', 'rs', 'c', 'h', 'cpp']);
 // What the stand-in agent answers when it is asked which kind of artifact
 // suits a file: an order of the six kinds that depends only on the file's
 // ending, so that a test knows it. `suggestions` holds the answers given so
@@ -1737,6 +1741,48 @@ export const mockApi: Api = {
     });
   },
   async navCancel() {},
+  // The outline of a file of the mock workspace, for a file whose ending
+  // is one of `OUTLINED`. It is a stand-in for the parser of the core.
+  //   - The definitions are the ones `definitionsIn` finds in the file.
+  //   - A definition whose line is indented is inside the definition
+  //     before it that is not indented.
+  //   - A definition ends at the next line that is a closing brace with
+  //     the same indentation. Without such a line it ends at the last line
+  //     with text before the next definition that is not indented more.
+  async navOutline(relPath) {
+    if (!(relPath in FILES) || !OUTLINED.has(endingOf(relPath))) return null;
+    const lines = fileLines(relPath);
+    const indent = (text: string) => text.length - text.trimStart().length;
+    const found = definitionsIn(relPath, null)
+      .filter((one) => one.path === relPath)
+      .sort((a, b) => a.line - b.line || a.column - b.column);
+    return found.map((one, at) => {
+      const own = indent(one.text);
+      const closing = lines.findIndex(
+        (text, row) =>
+          row >= one.line && text.trimEnd() === ' '.repeat(own) + '}',
+      );
+      const next = found.find(
+        (other, i) => i > at && indent(other.text) <= own,
+      );
+      let last =
+        closing >= 0 ? closing + 1 : (next?.line ?? lines.length + 1) - 1;
+      if (next && last >= next.line) last = next.line - 1;
+      while (last > one.line && !lines[last - 1].trim()) last--;
+      return {
+        name: one.text.slice(one.column, one.endColumn),
+        kind: one.kind,
+        container: null,
+        declaration: false,
+        line: one.line,
+        column: one.column,
+        endColumn: one.endColumn,
+        firstLine: one.line,
+        lastLine: last,
+        depth: own > 0 ? 1 : 0,
+      };
+    });
+  },
   async navSymbols(query, limit = 50) {
     const wanted = query.trim().toLowerCase();
     if (!wanted) return [];

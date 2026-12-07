@@ -1097,6 +1097,20 @@
   // The Vim keys typed so far that are not a whole command yet.
   let vimPending = NO_KEYS;
 
+  // Tells the app which line the user is at (`app.sourceFocus`), for the
+  // outline of the file, which marks the definition that line is in.
+  //   - While the line of the line cursor is in view, it is that line. A
+  //     click on a line and a jump to a line put the line cursor there.
+  //   - Otherwise it is the line a third of the way down the view.
+  $effect(() => {
+    const firstInView = Math.floor(scrollTop / lineHeight) + 1;
+    const lastInView = Math.ceil((scrollTop + height) / lineHeight);
+    app.sourceFocus =
+      cursor >= firstInView && cursor <= lastInView
+        ? cursor
+        : Math.floor((scrollTop + height / 3) / lineHeight) + 1;
+  });
+
   // The first and the last line that are in view with their whole height.
   // Both are a line of the file, also when the view is less than one line
   // tall.

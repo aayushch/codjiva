@@ -1,12 +1,12 @@
 //! The commands of code navigation in the source view: what a name is and
-//! where it is defined, where it is used, and which definitions have a name
-//! like the one the user typed. The command that finds text in the files of
-//! the workspace is here too.
+//! where it is defined, where it is used, what a file defines, and which
+//! definitions have a name like the one the user typed. The command that
+//! finds text in the files of the workspace is here too.
 
 use crate::AppState;
 use codjiva_core::error::{AppError, Result};
 use codjiva_core::nav::{
-    self, Lookup, RefsEvent, SymbolHit, TextEvent, TextQuery,
+    self, Lookup, OutlineEntry, RefsEvent, SymbolHit, TextEvent, TextQuery,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -125,6 +125,25 @@ pub async fn nav_references(
 #[tauri::command]
 pub fn nav_cancel(state: State<'_, AppState>) {
     state.nav.next_search();
+}
+
+/// Lists what a file defines, in the order of the file, for the outline of
+/// the file. Returns nothing for a file that has no outline, such as a file
+/// whose language has no parser (see `Index::outline` in the nav crate).
+#[tauri::command]
+pub async fn nav_outline(
+    rel_path: String,
+    app: AppHandle,
+) -> Result<Option<Vec<OutlineEntry>>> {
+    // An outline reads and parses a file, so it runs off the interface's
+    // thread.
+    tauri::async_runtime::spawn_blocking(move || {
+        let workspace = app.state::<AppState>().workspace()?;
+        workspace.resolve(&rel_path)?;
+        Ok(workspace.nav().outline(&rel_path))
+    })
+    .await
+    .map_err(failed)?
 }
 
 /// Lists definitions whose name contains `query`, best first.

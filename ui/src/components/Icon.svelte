@@ -52,7 +52,9 @@
     | 'doc'
     | 'config'
     | 'image'
-    | 'build';
+    | 'build'
+    | 'outline'
+    | 'references';
 
   let { name, size = 14 }: { name: Name; size?: number } = $props();
 
@@ -161,6 +163,12 @@
       'M2 3h12v10H2z M2 11.5l3.5-3.5 2.5 2.5 2-2 4 4 M11.5 6a1 1 0 1 1-2 0 1 1 0 0 1 2 0z',
     // A box seen from a corner: a file that says how the project is built.
     build: 'M8 1.5 14 4.5v7L8 14.5 2 11.5v-7z M2 4.5 8 7.5l6-3 M8 7.5v7',
+    // Three lines, each starting further right than the one above it: the
+    // outline of a file, with definitions inside definitions.
+    outline: 'M2.5 3.5h11 M5.5 8h8 M8.5 12.5h5',
+    // Three lines, each after a dot: the list of the places that use a
+    // name.
+    references: 'M2.5 4h.5 M6 4h7.5 M2.5 8h.5 M6 8h7.5 M2.5 12h.5 M6 12h7.5',
   };
 </script>
 

@@ -46,7 +46,8 @@ mod text;
 
 pub use grammar::{family_of, has_grammar};
 pub use index::{
-    definitions_of, extents_of, Extent, Index, IndexedDef, SymbolHit,
+    definitions_of, extents_of, Extent, Index, IndexedDef, OutlineEntry,
+    SymbolHit,
 };
 pub use lookup::{lookup, Basis, Group, Lookup, Span, Target};
 pub use refs::{references, Reference, RefsEvent};

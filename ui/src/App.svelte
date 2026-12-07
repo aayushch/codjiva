@@ -234,6 +234,7 @@
       app.sourcePanelWidth,
       app.sourceSplit,
       app.sourceSwapped,
+      app.sourceTab,
     ];
     const timer = setTimeout(() => app.saveLayout(), 500);
     return () => clearTimeout(timer);

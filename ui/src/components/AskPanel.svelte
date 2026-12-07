@@ -152,6 +152,13 @@
   // user scrolls up to read, `following` becomes false and new text no longer
   // moves the log. Scrolling back to the end makes it true again.
   //
+  // The browser reports a scroll with a scroll event, and that event can
+  // arrive a frame after the log moved. Text that is added in between must
+  // not undo the scroll. So before the effect below moves the log, it
+  // compares the log's scroll position with `seenTop`, the position this
+  // component last read or set. If they differ, the user scrolled, and
+  // `following` is worked out again from where the log is now.
+  //
   // `following` is set to true again, and the log scrolls to its end, when
   // the user asks a question (a new `pending`) and when another discussion
   // is shown (another `key`, or another thread in place of one that was
@@ -165,9 +172,22 @@
   let lastThread: string | null = null;
   let lastPending: unknown = null;
 
+  // The scroll position of the log and the height of its content when this
+  // component last read them.
+  let seenTop = 0;
+  let seenHeight = 0;
+
+  // True when the log is within `AT_END` pixels of the end of a content
+  // that is `contentHeight` pixels tall.
+  function atEnd(element: HTMLElement, contentHeight: number) {
+    return contentHeight - element.scrollTop - element.clientHeight <= AT_END;
+  }
+
   function onLogScroll() {
     if (!log) return;
-    following = log.scrollHeight - log.scrollTop - log.clientHeight <= AT_END;
+    following = atEnd(log, log.scrollHeight);
+    seenTop = log.scrollTop;
+    seenHeight = log.scrollHeight;
   }
 
   $effect(() => {
@@ -180,8 +200,17 @@
     lastKey = key;
     lastThread = threadId;
     lastPending = pending;
+    if (!log) return;
     if (started) following = true;
-    if (following && log) log.scrollTop = log.scrollHeight;
+    // The user scrolled and the scroll event has not arrived yet. The text
+    // that was just added is already part of `log.scrollHeight`, so the
+    // position is compared with the height the content had before, or with
+    // the height it has now when the content became shorter.
+    else if (log.scrollTop !== seenTop)
+      following = atEnd(log, Math.min(seenHeight, log.scrollHeight));
+    if (following) log.scrollTop = log.scrollHeight;
+    seenTop = log.scrollTop;
+    seenHeight = log.scrollHeight;
   });
 
   $effect(() => {

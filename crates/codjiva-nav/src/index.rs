@@ -256,6 +256,81 @@ pub fn extents_of(path: &str, text: String) -> Vec<Extent> {
         .collect()
 }
 
+/// One definition of a file as the outline of the file lists it. Lines are
+/// counted from 1. `column` and `end_column` are the UTF-16 columns of the
+/// name in its line.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutlineEntry {
+    pub name: String,
+    pub kind: Kind,
+    /// The name of the class, namespace or other definition the code says
+    /// this one belongs to, if any. A Go method that is written outside its
+    /// type has the type here.
+    pub container: Option<String>,
+    /// True for a definition without its body, such as a prototype in a C
+    /// header.
+    pub declaration: bool,
+    /// The line of the name.
+    pub line: u32,
+    pub column: u32,
+    pub end_column: u32,
+    /// The first and the last line of the whole definition, with its body.
+    pub first_line: u32,
+    pub last_line: u32,
+    /// How many definitions of the list this one is written inside. A
+    /// method inside the braces of its class has 1, and the class has 0.
+    pub depth: u16,
+}
+
+/// What the parsed file `syntax` defines, in the order of the file, each
+/// definition with how deep it is written inside the others.
+///
+/// Prototypes are listed, so that a C header has its functions. Definitions
+/// inside function bodies are left out.
+fn outline_of(syntax: &Syntax) -> Vec<OutlineEntry> {
+    let lines = Lines::new(&syntax.text);
+    let mut defs: Vec<_> = syntax
+        .definitions()
+        .defs
+        .into_iter()
+        .filter(|def| !def.nested)
+        .collect();
+    // A definition comes before the ones that are written inside it: the
+    // one that starts first is first, and of two that start at the same
+    // byte the longer one is first.
+    defs.sort_by_key(|def| (def.range.start, std::cmp::Reverse(def.range.end)));
+    // The ends of the definitions the next one can be inside, outermost
+    // first.
+    let mut around: Vec<usize> = Vec::new();
+    defs.into_iter()
+        .map(|def| {
+            while around.last().is_some_and(|end| *end <= def.range.start) {
+                around.pop();
+            }
+            let depth = around.len().min(u16::MAX as usize) as u16;
+            around.push(def.range.end);
+            // The last byte of the definition decides its last line. The
+            // byte after it can already be on the next line.
+            let last = def.range.end.saturating_sub(1).max(def.range.start);
+            let first_line = lines.row_of(def.range.start) as u32 + 1;
+            let (line, column, end_column) = lines.place_of(def.name_range);
+            OutlineEntry {
+                name: def.name,
+                kind: def.kind,
+                container: def.container,
+                declaration: def.declaration,
+                line,
+                column,
+                end_column,
+                first_line,
+                last_line: lines.row_of(last) as u32 + 1,
+                depth,
+            }
+        })
+        .collect()
+}
+
 /// A definition in the compact form the index stores. `name`, `container`
 /// and `of_type` are numbers that stand for strings, see [`Names`].
 #[derive(Clone, Copy)]
@@ -919,6 +994,20 @@ impl Index {
         Some(parsed)
     }
 
+    /// The outline of the file at `path`: what the file defines, in the
+    /// order of the file. The file is read and parsed by [`Index::parsed`],
+    /// so a file that was parsed lately and has not changed is not read
+    /// again.
+    ///
+    /// Returns `None` for a file that has no outline:
+    ///   - a file that cannot be read, is too large or is not text;
+    ///   - a file whose language has no parser;
+    ///   - a file the parser gives up on.
+    pub fn outline(&self, path: &str) -> Option<Vec<OutlineEntry>> {
+        let parsed = self.parsed(path)?;
+        Some(outline_of(parsed.syntax()?))
+    }
+
     /// Definitions whose name contains `query`, ignoring case, best first:
     /// a name that equals the query, then names that start with it, then
     /// the others, shorter names first. Returns nothing for an empty query
@@ -1027,6 +1116,81 @@ mod tests {
         );
         // A language without a parser has no extents.
         assert!(extents_of("notes.txt", "func Read()".to_string()).is_empty());
+    }
+
+    #[test]
+    fn the_outline_lists_definitions_with_their_depth_and_lines() {
+        let go = "package a\n\ntype Meter struct {\n\ttotal int\n}\n\nfunc \
+                  (m *Meter) Add(n int) {\n\tstep := n\n\tm.total += \
+                  step\n}\n";
+        let python = "class Gauge:\n    def read(self):\n        return \
+                      1\n\n    class Scale:\n        def top(self):\n            \
+                      return 9\n\ndef main():\n    pass\n";
+        let header = "int read_meter(int channel);\n";
+        let (_dir, index) = workspace(&[
+            ("a/meter.go", go),
+            ("b/gauge.py", python),
+            ("c/meter.h", header),
+            (
+                "web/Dial.svelte",
+                "<script lang=\"ts\">\n  function turn() {}\n</script>\n<p>dial</p>\n",
+            ),
+            ("notes.txt", "func Read()\n"),
+        ]);
+        // Each entry as "depth name kind line first-last".
+        let listed = |path: &str| -> Vec<String> {
+            index
+                .outline(path)
+                .unwrap()
+                .into_iter()
+                .map(|one| {
+                    format!(
+                        "{} {} {:?} {} {}-{}",
+                        one.depth,
+                        one.name,
+                        one.kind,
+                        one.line,
+                        one.first_line,
+                        one.last_line
+                    )
+                })
+                .collect()
+        };
+        // The field is inside the braces of its struct. The method is
+        // written outside them, so it is not, and the variable in its body
+        // is not listed.
+        assert_eq!(
+            listed("a/meter.go"),
+            [
+                "0 Meter Struct 3 3-5",
+                "1 total Field 4 4-4",
+                "0 Add Method 7 7-10",
+            ]
+        );
+        let add = &index.outline("a/meter.go").unwrap()[2];
+        assert_eq!(add.container.as_deref(), Some("Meter"));
+        assert_eq!(
+            listed("b/gauge.py"),
+            [
+                "0 Gauge Class 1 1-7",
+                "1 read Method 2 2-3",
+                "1 Scale Class 5 5-7",
+                "2 top Method 6 6-7",
+                "0 main Function 9 9-10",
+            ]
+        );
+        // A prototype is listed.
+        let read = &index.outline("c/meter.h").unwrap()[0];
+        assert_eq!(
+            (read.name.as_str(), read.declaration),
+            ("read_meter", true)
+        );
+        // A file of markup has the outline of its script.
+        assert_eq!(listed("web/Dial.svelte"), ["0 turn Function 2 2-2"]);
+        // A language without a parser, and a file that is not there, have
+        // no outline.
+        assert_eq!(index.outline("notes.txt"), None);
+        assert_eq!(index.outline("a/gone.go"), None);
     }
 
     #[test]

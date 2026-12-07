@@ -773,6 +773,10 @@ export type Settings = {
   // Whether the file tree also lists the files and folders that an ignore
   // file such as `.gitignore` leaves out.
   showIgnoredFiles: boolean;
+  // How the two columns of the diff view scroll up and down. With true both
+  // columns are inside one scrolling element. With false each column is a
+  // scrolling element of its own (see DiffView.svelte).
+  diffScrollAsOne: boolean;
 };
 
 // A newer version of the app that the latest release offers. `notes` is the
@@ -796,9 +800,12 @@ export type Layout = {
   // The panel on the right of the source view: its width, the share of its
   // height that its upper section has, in percent, and whether the
   // discussion is the upper section in place of the references.
+  // With `sourceOutline`, the section that lists the definitions and uses
+  // of the selected name shows the outline of the file in their place.
   sourcePanelWidth: number;
   sourceSplit: number;
   sourceSwapped: boolean;
+  sourceOutline: boolean;
   // How the diff view of a file is laid out. With `diffSplit`, the old
   // version is on the left and the new version on the right; without it,
   // both are in one column. With `diffWholeFile`, every line of the file is
@@ -1207,6 +1214,28 @@ export type NavKind =
   | 'namespace'
   | 'module'
   | 'macro';
+// One definition of a file as the outline of the file lists it
+// (OutlinePanel.svelte). Lines are counted from 1.
+//   - `container` is the name of the class, namespace or other definition
+//     the code says this one belongs to, or null. A Go method that is
+//     written outside its type has the type here.
+//   - `declaration` is true for a definition without its body, such as a
+//     prototype in a C header.
+//   - `line`, `column` and `endColumn` say where the name is.
+//   - `firstLine` and `lastLine` are the first and the last line of the
+//     whole definition, with its body.
+//   - `depth` says how many definitions of the list this one is written
+//     inside. A method inside the braces of its class has 1, and the class
+//     has 0.
+export type OutlineEntry = NavSpan & {
+  name: string;
+  kind: NavKind;
+  container: string | null;
+  declaration: boolean;
+  firstLine: number;
+  lastLine: number;
+  depth: number;
+};
 // How close a definition is to the place the name was clicked, closest
 // first.
 //   - `scope`: the name is a parameter or a local variable, and this is the
@@ -2134,6 +2163,10 @@ export interface Api {
     onEvent: (event: NavRefsEvent) => void,
   ): Promise<void>;
   navCancel(): Promise<void>;
+  // Lists what a file defines, in the order of the file. Returns null for
+  // a file that has no outline: a file whose language has no parser, a file
+  // that is too large, and a file that is not text.
+  navOutline(relPath: string): Promise<OutlineEntry[] | null>;
   // Lists definitions whose name contains `query`, best first.
   navSymbols(query: string, limit?: number): Promise<SymbolHit[]>;
   // Asks the core to look for files that changed since navigation last read

@@ -8,6 +8,7 @@
   import { discuss } from '$lib/state/discuss.svelte';
   import Icon from './Icon.svelte';
   import LogInfoPanel from './LogInfoPanel.svelte';
+  import OutlinePanel from './OutlinePanel.svelte';
   import ScopePanel from './ScopePanel.svelte';
   import Splitter from './Splitter.svelte';
   import SymbolPanel from './SymbolPanel.svelte';
@@ -22,11 +23,23 @@
   // The two are independent: a click on a name changes only the first, and
   // selecting code changes only the second.
   //
+  // The heading of the first section has a button at its right end that
+  // changes what the section shows (`app.sourceTab`).
+  //   - While the section shows the references, the button has the icon of
+  //     an outline and the label "Outline". A click shows what the file
+  //     defines, as a tree (OutlinePanel.svelte), and the heading says
+  //     "Outline".
+  //   - While the section shows the outline, the button has the icon of a
+  //     list and the label "References". A click shows the references
+  //     again.
+  // The command "Find references" shows the references too. A click on a
+  // name in the code does not change what the section shows.
+  //
   // A file the user treats as a log (`app.isLog`) has no names to look
   // up. For such a file the first section is "Info" in place of
   // "References": what the log holds, and the watches of the file
-  // (LogInfoPanel.svelte). The rest of this comment says "references" for
-  // that section too.
+  // (LogInfoPanel.svelte). Its heading has no such button. The rest of
+  // this comment says "references" for that section too.
   //
   // How the height is shared.
   //   - While both sections have something to show, the upper one has
@@ -49,8 +62,10 @@
       : undefined,
   );
   const isLog = $derived(app.isLog(app.selected));
-  // The info of a log always has something to show.
-  const hasRefs = $derived(isLog || !!app.symbol);
+  const outline = $derived(!isLog && app.sourceTab === 'outline');
+  // The info of a log and the outline of a file always have something to
+  // show.
+  const hasRefs = $derived(isLog || outline || !!app.symbol);
   const fileThreads = $derived(discuss.threadsFor({ path, file: true }).length);
   const hasScope = $derived(
     !!app.scope || app.fileTalk || scopes.length > 0 || fileThreads > 0,
@@ -70,8 +85,14 @@
   // Opening something in a section opens the section, even if the user had
   // closed it.
   $effect(() => {
-    if (app.symbol) closed.refs = false;
+    if (app.symbol && app.sourceTab === 'refs') closed.refs = false;
   });
+  // Shows the references or the outline in the first section, and opens
+  // the section.
+  function choose(tab: 'refs' | 'outline') {
+    app.sourceTab = tab;
+    closed.refs = false;
+  }
   $effect(() => {
     if (app.scope || app.fileTalk) closed.scope = false;
   });
@@ -120,6 +141,8 @@
           <span class="chev">{open ? '▾' : '▸'}</span>
           {#if section === 'refs' && isLog}
             Info
+          {:else if section === 'refs' && outline}
+            Outline
           {:else if section === 'refs'}
             References{#if app.symbol}<span class="sp-what"
                 >{app.symbol.lookup.name}</span
@@ -131,6 +154,17 @@
               >{/if}
           {/if}
         </button>
+        {#if section === 'refs' && !isLog}
+          {@const other = outline ? 'refs' : 'outline'}
+          {@const label = outline ? 'References' : 'Outline'}
+          <button
+            class="tb-btn tip-end sp-switch"
+            data-tip={label}
+            aria-label={label}
+            onclick={() => choose(other)}
+            ><Icon name={outline ? 'references' : 'outline'} /></button
+          >
+        {/if}
         {#if section === 'scope'}
           {#if app.scope && app.scopeArtifactId}
             {@const id = app.scopeArtifactId}
@@ -161,11 +195,17 @@
         {/if}
       </div>
       {#if open}
-        <div class="sp-body" class:scope={section === 'scope'}>
+        <div
+          class="sp-body"
+          class:scope={section === 'scope'}
+          class:outlined={section === 'refs' && outline}
+        >
           {#if section === 'scope'}
             <ScopePanel />
           {:else if isLog}
             <LogInfoPanel />
+          {:else if outline}
+            <OutlinePanel {path} />
           {:else}
             <SymbolPanel />
           {/if}

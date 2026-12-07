@@ -1407,6 +1407,7 @@ check(
         (await sidePanel
           .locator('.sp-toggle', { hasText: 'References' })
           .count()) === 0 &&
+        (await sidePanel.locator('.sp-switch').count()) === 0 &&
         (await factsOf('Overview')).includes('Lines 8') &&
         (await factsOf('Overview')).includes('Entries 8') &&
         (await factsOf('Overview')).includes(
@@ -4271,7 +4272,120 @@ check(
   (await page.locator('.source .tk-keyword').count()) > 3,
   'the source is coloured',
 );
+// The brackets of the code are coloured as pairs. Line 24 is inside the
+// curly brackets of a function, so its brackets are one pair deeper than
+// the ones of line 20, where the function starts.
+const bracketsOf = (number) =>
+  page
+    .locator(`.source-line[data-line="${number}"] .source-text`)
+    .evaluate((code) =>
+      [...code.querySelectorAll('.br1, .br2, .br3')]
+        .flatMap((span) =>
+          [...span.textContent].map((bracket) => bracket + span.className),
+        )
+        .join(' '),
+    );
+const bracketColours = await page.evaluate(() =>
+  ['.br1', '.br2'].map(
+    (name) => getComputedStyle(document.querySelector(`.source ${name}`)).color,
+  ),
+);
+check(
+  (await bracketsOf(20)) === '(br1 )br1 (br1 )br1 {br1' &&
+    (await bracketsOf(24)) === '(br2 )br2 {br2' &&
+    bracketColours[0] !== bracketColours[1],
+  'a bracket has the colour of the bracket that closes it, and a pair inside another has the next colour',
+  `${await bracketsOf(20)} | ${await bracketsOf(24)} | ${bracketColours}`,
+);
 await shot('04-source');
+
+// ---- the outline of a file
+// The heading of the first section of the panel beside the source view has
+// a button that shows the outline of the file in place of the references,
+// and the references again. The button stays at the same place.
+{
+  const sidePanel = page.locator('.source-panel');
+  // The words of the heading of the first section, without its arrow.
+  const headingText = async () =>
+    (await sidePanel.locator('.sp-section.first .sp-toggle').innerText())
+      .replace(/[▾▸]/g, '')
+      .trim()
+      .toUpperCase();
+  const swap = sidePanel.locator('.sp-switch');
+  const names = () => sidePanel.locator('.outline-name').allTextContents();
+  const marked = () =>
+    sidePanel.locator('.outline-row.on .outline-name').allTextContents();
+  // What the button looks like: its label, the label the app shows for it
+  // while the pointer is over it, and where it is.
+  const swapLook = async () => {
+    await swap.hover();
+    return swap.evaluate((button) => ({
+      label: button.getAttribute('aria-label'),
+      shown: getComputedStyle(button, '::after').content,
+      native: button.getAttribute('title'),
+      left: Math.round(button.getBoundingClientRect().left),
+    }));
+  };
+  const before = await swapLook();
+  check(
+    (await headingText()) === 'REFERENCES' &&
+      before.label === 'Outline' &&
+      before.shown === '"Outline"' &&
+      before.native === null,
+    'the heading of the references has a button with the label Outline',
+    JSON.stringify(before),
+  );
+  await swap.click();
+  await sidePanel.locator('.outline-row').first().waitFor();
+  const after = await swapLook();
+  check(
+    (await names()).join() === 'maxBatch,ErrQueueFull,Handler,Submit,Flush' &&
+      (await sidePanel.locator('.symbol-empty, .symbol-panel').count()) === 0 &&
+      (await headingText()) === 'OUTLINE',
+    'the outline lists what the file defines, in the order of the file',
+    (await names()).join(),
+  );
+  check(
+    after.label === 'References' &&
+      after.shown === '"References"' &&
+      after.left === before.left,
+    'with the outline shown, the button has the label References and is at the same place',
+    JSON.stringify(after),
+  );
+  await sidePanel.locator('.outline-go', { hasText: 'Flush' }).click();
+  await page.locator('.source-line.ref[data-line="34"]').waitFor();
+  await sidePanel
+    .locator('.outline-row.on .outline-name', { hasText: 'Flush' })
+    .waitFor();
+  check(
+    (await marked()).join() === 'Flush',
+    'a click on a definition of the outline goes to it, and the outline marks it',
+    (await marked()).join(),
+  );
+  await shot('04a-outline');
+  // A click on another line of the code marks the definition that line is
+  // in.
+  await page.locator('.source-line[data-line="22"] .source-num').click();
+  await sidePanel
+    .locator('.outline-row.on .outline-name', { hasText: 'Submit' })
+    .waitFor();
+  check(true, 'the outline marks the definition of the line the user clicked');
+  // What the section shows is kept in the settings.
+  await page.waitForFunction(
+    () => window.__mockSettings().layout.sourceOutline === true,
+  );
+  check(true, 'the layout remembers that the outline is chosen');
+  await swap.click();
+  await sidePanel.locator('.symbol-empty').waitFor();
+  check(
+    (await sidePanel.locator('.outline').count()) === 0 &&
+      (await swap.getAttribute('aria-label')) === 'Outline',
+    'the button shows the definitions and uses of a name again',
+  );
+  await page.waitForFunction(
+    () => window.__mockSettings().layout.sourceOutline === false,
+  );
+}
 
 // ---- file tabs
 // Every file that was selected so far has a tab. The context menu of a tab
@@ -5101,7 +5215,7 @@ check(
   (await page.locator('.dialog.settings [role=tab]').allTextContents()).join(
     ', ',
   ) ===
-    'Agent, API keys, Jobs, Films, Companion files, Source code, Log syntax, Appearance, Keyboard shortcuts, Updates' &&
+    'Agent, API keys, Jobs, Films, Companion files, Source code, Log syntax, Appearance, Keyboard shortcuts, Experimental, Updates' &&
     (await page.locator('.pane h3').textContent()) === 'Agent',
   'Settings is divided into sections and opens on the first',
 );
@@ -7630,12 +7744,96 @@ check(
       (await newPane.locator('.diff-line.blank').count()) === 1,
     'two columns show the old version on the left and the new one on the right',
   );
+  // Both columns are inside one element that scrolls up and down, so a row
+  // of the left column is always beside the same row of the right column.
+  const bothColumns = page.locator('.diff-scroll');
+  // How far the view is scrolled, and how far each column is from the top
+  // of the window.
+  const columnsAt = () =>
+    page.evaluate(() => ({
+      scrolled: document.querySelector('.diff-scroll').scrollTop,
+      tops: [...document.querySelectorAll('.diff-pane')].map((column) =>
+        Math.round(column.getBoundingClientRect().top),
+      ),
+    }));
+  const columnsBefore = await columnsAt();
+  await bothColumns.evaluate((element) => (element.scrollTop = 240));
+  const columnsAfter = await columnsAt();
+  check(
+    columnsAfter.scrolled === 240 &&
+      columnsAfter.tops[0] === columnsBefore.tops[0] - 240 &&
+      columnsAfter.tops[1] === columnsAfter.tops[0],
+    'the two columns scroll up and down together',
+    JSON.stringify([columnsBefore, columnsAfter]),
+  );
+  // Wheel steps that follow each other quickly, as a trackpad sends them.
+  // The pointer is over the left column, and every step must count.
+  await bothColumns.evaluate((element) => (element.scrollTop = 0));
+  await page.waitForTimeout(100);
+  const oldBox = await oldPane.boundingBox();
+  const wheelOverOld = async () => {
+    await page.mouse.move(oldBox.x + oldBox.width / 2, oldBox.y + 300);
+    for (let step = 0; step < 10; step++) await page.mouse.wheel(0, 20);
+    await page.waitForTimeout(300);
+  };
+  await wheelOverOld();
+  const wheeled = await columnsAt();
+  check(
+    wheeled.scrolled === 200 && wheeled.tops[1] === wheeled.tops[0],
+    'a wheel over one column scrolls both columns',
+    JSON.stringify(wheeled),
+  );
+  await shot('12k-diff-split');
+
+  // With the setting "Scroll the two columns of the diff view as one" off,
+  // each column scrolls by itself and the other one is moved after it.
+  const scrollAsOne = async (on) => {
+    await page.keyboard.press(`${mod}+,`);
+    await section('Experimental').click();
+    const box = page
+      .locator('.dialog.settings label.check', { hasText: 'as one' })
+      .locator('input');
+    if (on) await box.check();
+    else await box.uncheck();
+    await page.getByRole('button', { name: 'Done' }).click();
+    await page.locator('.dialog.settings').waitFor({ state: 'detached' });
+  };
+  await scrollAsOne(false);
+  check(
+    (await page.evaluate(() => window.__mockSettings().diffScrollAsOne)) ===
+      false && (await top()) === 200,
+    'the setting that makes each column scroll by itself is saved, and the view stays where it was',
+    String(await top()),
+  );
   await oldPane.evaluate((element) => (element.scrollTop = 240));
   await page.waitForFunction(
     () =>
       document.querySelector('.diff-pane[data-column="new"]').scrollTop === 240,
   );
-  check(true, 'the two columns scroll up and down together');
+  check(true, 'a column that scrolls by itself is followed by the other one');
+  // Each wheel step must count: the column that follows the other must not
+  // move the column under the pointer back.
+  await oldPane.evaluate((element) => (element.scrollTop = 0));
+  await page.waitForFunction(
+    () =>
+      document.querySelector('.diff-pane[data-column="new"]').scrollTop === 0,
+  );
+  await page.waitForTimeout(100);
+  await wheelOverOld();
+  const wheeledApart = await page.evaluate(() =>
+    [...document.querySelectorAll('.diff-pane')].map((one) => one.scrollTop),
+  );
+  check(
+    wheeledApart.join() === '200,200',
+    'with columns that scroll by themselves every wheel step scrolls both',
+    wheeledApart.join(),
+  );
+  await scrollAsOne(true);
+  check(
+    (await columnsAt()).scrolled === 200,
+    'the view stays where it was when the columns scroll as one again',
+    JSON.stringify(await columnsAt()),
+  );
   check(
     await page.evaluate(() => {
       const layout = window.__mockSettings().layout;
@@ -7643,7 +7841,6 @@ check(
     }),
     'the layout of the diff view is kept in the settings',
   );
-  await shot('12k-diff-split');
   await page.getByRole('button', { name: 'Single' }).click();
   await page.getByRole('button', { name: 'Changes only' }).click();
   await page.locator('.diff-fold').first().waitFor();
@@ -8898,6 +9095,42 @@ check(
   await page.locator('.diff-line').first().waitFor();
   await changesButton.click();
   await page.locator('.source-line').first().waitFor();
+
+  // The diff view shows the text of the two versions before their colours
+  // are worked out. The colours are worked out in a worker. Here every
+  // message to a worker is sent 300 ms late, so the colours cannot be
+  // there when the rows are first drawn.
+  await page.evaluate(() => {
+    const send = Worker.prototype.postMessage;
+    window.__sendToWorker = send;
+    Worker.prototype.postMessage = function (...message) {
+      setTimeout(() => send.apply(this, message), 300);
+    };
+    const seen = (window.__diffSeen = { text: 0, colours: 0 });
+    const look = (now) => {
+      const codes = [...document.querySelectorAll('.diff-line .source-text')];
+      if (!seen.text && codes.some((code) => code.textContent.trim()))
+        seen.text = now;
+      if (codes.some((code) => code.querySelector('[class^="tk-"]')))
+        seen.colours = now;
+      if (!seen.colours) requestAnimationFrame(look);
+    };
+    requestAnimationFrame(look);
+  });
+  await changesButton.click();
+  await page.waitForFunction(() => window.__diffSeen.colours > 0);
+  const diffSeen = await page.evaluate(() => {
+    Worker.prototype.postMessage = window.__sendToWorker;
+    return window.__diffSeen;
+  });
+  check(
+    diffSeen.text > 0 && diffSeen.text < diffSeen.colours,
+    'the diff view shows the text before its colours are worked out',
+    JSON.stringify(diffSeen),
+  );
+  await changesButton.click();
+  await page.locator('.source-line').first().waitFor();
+
   await page.locator('.file-tab').filter({ hasText: 'guide.md' }).click();
   await page.locator('.source-line').first().waitFor();
   await page.evaluate(() => {

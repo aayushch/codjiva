@@ -2040,6 +2040,31 @@ button.log-command:hover {
 .tk-meta {
   color: var(--code-meta);
 }
+/* The colours of the brackets of code. lib/highlight-core.ts gives a round,
+   square or curly bracket the class `br1`, `br2` or `br3` by how deep it is
+   nested, and the same class to the bracket that closes it. So a pair has
+   one colour, and the pair inside it has the next. The three colours are
+   gold, orchid and blue. The first block is the dark theme and the second
+   the light theme. */
+:root {
+  --code-bracket-1: #e6c84a;
+  --code-bracket-2: #d67bd4;
+  --code-bracket-3: #4aa3ff;
+}
+:root[data-theme='light'] {
+  --code-bracket-1: #a06a00;
+  --code-bracket-2: #b02fa8;
+  --code-bracket-3: #1f5fd6;
+}
+.br1 {
+  color: var(--code-bracket-1);
+}
+.br2 {
+  color: var(--code-bracket-2);
+}
+.br3 {
+  color: var(--code-bracket-3);
+}
 
 /* ---------- dialogs ---------- */
 .scrim {
@@ -4105,6 +4130,113 @@ iframe {
   overscroll-behavior: contain;
   padding: 12px 16px;
 }
+/* ---------- the outline of a file (OutlinePanel.svelte) ----------
+   The section that holds the outline does not scroll and has no padding,
+   because `.outline` scrolls and its rows reach both edges of the panel. */
+.sp-body.outlined {
+  display: flex;
+  overflow: hidden;
+  padding: 0;
+}
+.outline {
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 6px 0;
+}
+.outline-note {
+  margin: 6px 16px;
+  color: var(--muted);
+}
+/* OutlinePanel.svelte sets the height of `.outline-sizer` to the height of
+   all rows, and the top of `.outline-rows` to where the first row that is
+   in the page belongs. The rows take no room of their own, so the height of
+   `.outline-sizer` alone decides how far the list scrolls. */
+.outline-sizer {
+  position: relative;
+}
+.outline-rows {
+  position: absolute;
+  left: 0;
+  right: 0;
+}
+/* One definition: the arrow that hides and shows the definitions under it,
+   or a gap of the same width, and then a button with the name and what
+   kind of thing it is. OutlinePanel.svelte indents the row by how deep the
+   definition is. */
+.outline-row {
+  display: flex;
+  align-items: center;
+  height: var(--outline-row);
+  padding-right: 10px;
+}
+.outline-row:hover,
+.outline-row.on {
+  background: color-mix(in srgb, var(--main) 12%, transparent);
+}
+.outline-row.on {
+  box-shadow: inset 2px 0 0 var(--main);
+}
+.outline-fold {
+  flex: none;
+  width: 16px;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: calc(11px * var(--ui-scale));
+  color: var(--muted);
+}
+button.outline-fold {
+  cursor: pointer;
+}
+button.outline-fold:hover {
+  color: var(--second);
+}
+.outline-go {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  height: 100%;
+  padding: 0 0 0 2px;
+  border: 0;
+  background: none;
+  font: inherit;
+  line-height: var(--outline-row);
+  text-align: left;
+  color: var(--ink);
+  cursor: pointer;
+}
+/* The name is cut short only after the words behind it are gone. */
+.outline-name {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--second);
+}
+.outline-name.call {
+  color: var(--code-function);
+}
+.outline-name.type {
+  color: var(--code-type);
+}
+.outline-name.value {
+  color: var(--code-number);
+}
+.outline-kind {
+  flex: 0 1000 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: calc(11px * var(--ui-scale));
+  color: var(--muted);
+}
 /* ---------- the info of a log (LogInfoPanel.svelte) ----------
    A column of parts, each with a small heading: Overview, Levels, Watches,
    Fields and Rules. */
@@ -5364,6 +5496,31 @@ button.diff-hash:hover {
 }
 .diff-panes.split .diff-pane + .diff-pane {
   border-left: 1px solid var(--shell-border);
+}
+/* The element around the columns (DiffView.svelte). Without the class
+   `as-one` it has no box of its own, and each column is laid out as if it
+   were directly inside `.diff-panes`. With `as-one` it is the element that
+   scrolls up and down, and the two columns lie side by side inside it. A
+   column is then as tall as all its rows, or as tall as the view when the
+   rows are shorter, and scrolls only sideways. A scroll up or down over a
+   column moves this element. */
+.diff-scroll {
+  display: contents;
+}
+.diff-scroll.as-one {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: flex-start;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.diff-scroll.as-one .diff-pane {
+  min-height: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior: contain auto;
 }
 /* DiffView.svelte sets the height of `.diff-sizer` to the height of all rows
    and its width to the width of the longest row. It is never narrower than

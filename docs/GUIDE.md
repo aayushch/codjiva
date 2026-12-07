@@ -223,6 +223,10 @@ A discussion or a picture can be about a part of a file: one function, one type,
   open discussion or picture in the other. Drag the line between them to give one more room. A button swaps
   them. Drag the panel's edge to make it as wide as you need, up to a narrow strip that is left for the
   code.
+- **Outline.** The button at the right end of the References heading shows what the file defines, as a
+  tree, in place of the references. A click on an entry goes to it, and the entry you are in is marked.
+  The same button shows the references again. Files in C, C++, Go, Java, JavaScript, TypeScript, Python and
+  Rust have an outline, and so has the script of a Svelte or Vue file.
 - **Maximise** shows the picture in place of the code, with the inspector and its Ask tab beside it.
   **Back to the code** in the toolbar returns.
 

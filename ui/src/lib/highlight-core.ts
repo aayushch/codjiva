@@ -13,6 +13,11 @@
 // of KINDS. Each piece is then written as `<span class="tk-keyword">` and so
 // on, and the style sheet gives each kind its colour in the dark and in the
 // light theme. A piece of no kind is written as plain text.
+//
+// Brackets. In a file that is coloured as a whole, the round, square and
+// curly brackets of the code are coloured by how deep they are nested: a
+// bracket and the bracket that closes it have the same colour, and a pair
+// inside it has the next colour. See `lineToHtml`.
 
 import type { GrammarState, HighlighterCore, ThemedToken } from 'shiki/core';
 
@@ -149,14 +154,35 @@ const SCOPES: [Kind, string[]][] = [
 // a colour: `kindOf` reads the kind back out of it.
 const colourOf = (kind: Kind) => `var(--code-${kind})`;
 
+// The font style Shiki reports for a piece that is text and not code: a
+// piece inside a comment, a string or a regular expression. It is never used
+// as a font style. `isText` reads it, so that a bracket in such a piece is
+// not taken for a bracket of the code. The colour of a piece cannot tell
+// this, because a piece inside a string can have another kind: the `\n` in
+// a string is a number.
+const TEXT_STYLE = 'underline';
+// The bit Shiki sets in `fontStyle` for `TEXT_STYLE`.
+const TEXT_STYLE_BIT = 4;
+// Scopes of code that is written inside a string, such as the `${...}` of
+// a template string. A piece inside them is code again.
+const CODE_IN_TEXT = [
+  'meta.template.expression',
+  'meta.embedded',
+  'meta.interpolation',
+];
+
 const CODE_THEME = {
   name: 'codjiva',
   type: 'dark' as const,
   colors: {},
-  tokenColors: SCOPES.map(([kind, scope]) => ({
-    scope,
-    settings: { foreground: colourOf(kind) },
-  })),
+  tokenColors: [
+    ...SCOPES.map(([kind, scope]) => ({
+      scope,
+      settings: { foreground: colourOf(kind) },
+    })),
+    { scope: ['comment', 'string'], settings: { fontStyle: TEXT_STYLE } },
+    { scope: CODE_IN_TEXT, settings: { fontStyle: '' } },
+  ],
 };
 
 // The kind of a piece of code, or null for plain text.
@@ -164,6 +190,10 @@ function kindOf(token: ThemedToken): Kind | null {
   const kind = token.color?.match(/^var\(--code-([a-z]+)\)$/)?.[1];
   return KINDS.includes(kind as Kind) ? (kind as Kind) : null;
 }
+
+// True for a piece inside a comment, a string or a regular expression.
+const isText = (token: ThemedToken) =>
+  ((token.fontStyle ?? 0) & TEXT_STYLE_BIT) !== 0;
 
 // The grammar of each language the app names (see lang.rs in the core crate),
 // by the id the app uses for it. Each grammar is loaded when a file of that
@@ -230,21 +260,86 @@ export const GRAMMARS: Record<string, () => Promise<unknown>> = {
 const escapeHtml = (text: string) =>
   text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
+// The brackets that are coloured as pairs. The closing bracket of a pair is
+// at the same position in `CLOSING` as its opening bracket is in `OPENING`.
+// `<` and `>` are not among them, because they are also the signs for less
+// and greater.
+const OPENING = '([{';
+const CLOSING = ')]}';
+// How many colours the pairs have. A pair that is nested this many pairs
+// deep has the colour of the outermost pair again.
+const BRACKET_COLOURS = 3;
+
+// The brackets of a file that are open at one place in it, outermost first.
+// Each entry is the position of the bracket in `OPENING`.
+export type OpenBrackets = number[];
+
 // Writes the pieces of one line as HTML. Pieces of the same kind that follow
 // each other share one <span>.
-export function lineToHtml(tokens: ThemedToken[]): string {
+//
+// With `open` given, the brackets of the code are coloured as pairs. `open`
+// holds the brackets that are open at the start of the line, and this
+// function changes it to the brackets that are open at the end of the line.
+// The caller passes the same array for each line of a file in turn.
+//   - An opening bracket is written as `<span class="br1">`, `br2` or `br3`
+//     by the number of brackets that are open around it, and is added to
+//     `open`.
+//   - A closing bracket whose opening bracket is the last of `open` gets
+//     the class of that opening bracket, and the opening bracket is removed
+//     from `open`.
+//   - A closing bracket whose opening bracket is further up in `open` is
+//     written in the same way, and the brackets that were opened after
+//     that opening bracket are removed from `open` with it. They were
+//     never closed.
+//   - A closing bracket with no opening bracket in `open` is written as
+//     the text around it is.
+//   - A bracket in a comment, a string or a regular expression is written
+//     as the text around it is.
+export function lineToHtml(
+  tokens: ThemedToken[],
+  open: OpenBrackets | null = null,
+): string {
   let html = '';
-  let open: Kind | null = null;
+  // The class of the <span> that is open in `html`, or null for none.
+  let span: string | null = null;
+  const write = (text: string, name: string | null) => {
+    if (name !== span) {
+      if (span) html += '</span>';
+      if (name) html += `<span class="${name}">`;
+      span = name;
+    }
+    html += escapeHtml(text);
+  };
   for (const token of tokens) {
     const kind = kindOf(token);
-    if (kind !== open) {
-      if (open) html += '</span>';
-      if (kind) html += `<span class="tk-${kind}">`;
-      open = kind;
+    const name = kind ? `tk-${kind}` : null;
+    const text = token.content;
+    if (!open || isText(token)) {
+      write(text, name);
+      continue;
     }
-    html += escapeHtml(token.content);
+    // The start of the part of `text` that is not written yet.
+    let from = 0;
+    for (let at = 0; at < text.length; at++) {
+      let depth: number;
+      const opens = OPENING.indexOf(text[at]);
+      if (opens >= 0) {
+        depth = open.length;
+        open.push(opens);
+      } else {
+        const closes = CLOSING.indexOf(text[at]);
+        if (closes < 0) continue;
+        depth = open.lastIndexOf(closes);
+        if (depth < 0) continue;
+        open.length = depth;
+      }
+      if (at > from) write(text.slice(from, at), name);
+      write(text[at], `br${(depth % BRACKET_COLOURS) + 1}`);
+      from = at + 1;
+    }
+    if (from < text.length) write(text.slice(from), name);
   }
-  return open ? html + '</span>' : html;
+  return span ? html + '</span>' : html;
 }
 
 // The highlighter, made on first use so that it is not part of the app's
@@ -311,9 +406,10 @@ export async function colourLines(
   if (body.split('\n').length > HIGHLIGHT_LIMIT_LINES) return plain();
   try {
     const [ready, name] = await highlighterFor(language);
+    const open: OpenBrackets = [];
     return ready
       .codeToTokensBase(body, { lang: name, theme: CODE_THEME.name })
-      .map(lineToHtml);
+      .map((line) => lineToHtml(line, open));
   } catch {
     return plain();
   }
@@ -349,6 +445,8 @@ export type BlockResult = { html: (string[] | null)[]; reached: number };
 // in any order.
 //
 // A file is known here by a number, its session, which `open` is given.
+//
+// The brackets of such a file are not coloured as pairs.
 export class BlockColours {
   // For each open session: the language of its file, and `starts`, where
   // `starts[b]` is the grammar state at the start of block `b`. A block
@@ -403,7 +501,7 @@ export class BlockColours {
           },
         );
         file.starts[first + i + 1] = ready.getLastGrammarState(tokens);
-        html.push(wanted[i] ? tokens.map(lineToHtml) : null);
+        html.push(wanted[i] ? tokens.map((line) => lineToHtml(line)) : null);
       }
       return { html, reached: file.starts.length - 1 };
     } catch {

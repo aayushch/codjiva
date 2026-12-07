@@ -18,7 +18,7 @@
   import { discuss } from '$lib/state/discuss.svelte';
   import { agoOf } from '$lib/blame';
   import { changeNote, shortHash, type ChangeTab } from '$lib/changes';
-  import { highlightLines, linesOf } from '$lib/highlight';
+  import { highlightLines, linesOf, plainLines } from '$lib/highlight';
   import { endingsOf, markLine, TAB_SIZE } from '$lib/whitespace';
   import { app, CODE_FONT_DEFAULT, codeFontSize } from '$lib/state/app.svelte';
   import { diffs } from '$lib/state/diffs.svelte';
@@ -113,6 +113,7 @@
   // Rows are `lineHeight` pixels tall, and only the rows in view, plus
   // `OVERSCAN` above and below, are in the page. In two columns each column
   // scrolls sideways by itself, and the two scroll up and down together.
+  // The setting `diffScrollAsOne` chooses how they do that (see `asOne`).
   //
   // `refresh` is a number that changes when the file changed on disk.
   let {
@@ -205,10 +206,20 @@
   // the new ones are still being read.
   const reading = $derived(sides != null && diffOf !== sides);
 
-  // The lines of both versions as HTML. They are plain text until the
-  // language of the file is known and the colours are worked out.
+  // The lines of both versions as HTML. Working out the colours of a large
+  // file takes seconds, so the lines are shown before the colours are known.
+  //   - When two other versions are shown, the lines are their text without
+  //     colours at once, and are replaced by the coloured lines when those
+  //     are worked out.
+  //   - When the same two versions were read again, because the file on
+  //     disk changed or "Ignore whitespace" was turned on or off, the lines
+  //     that are on screen stay until the new coloured lines are worked
+  //     out. So the colours do not go away and come back.
+  // `linesFor` is the text `diffOf` had for the versions the lines belong
+  // to.
   let oldHtml = $state.raw<string[]>([]);
   let newHtml = $state.raw<string[]>([]);
+  let linesFor: string | null = null;
   const language = $derived(
     entry
       ? entry.file.highlighter
@@ -222,7 +233,14 @@
     if (!shown) {
       oldHtml = [];
       newHtml = [];
+      linesFor = null;
       return;
+    }
+    const versions = untrack(() => diffOf);
+    if (versions !== linesFor) {
+      oldHtml = plainLines(shown.oldText);
+      newHtml = plainLines(shown.newText);
+      linesFor = versions;
     }
     let cancelled = false;
     Promise.all([
@@ -322,8 +340,26 @@
     const ending = app.showLineEndings ? 2 : 0;
     return `calc(${numbers * (gutter + 2) + 2 + code + ending}ch + 24px)`;
   }
-  // The scrolling element of each column, in the order of `columns`.
+  // The element of each column, in the order of `columns`. A column always
+  // scrolls sideways by itself.
   let panes = $state<(HTMLDivElement | undefined)[]>([]);
+  // The element around the columns (`.diff-scroll`).
+  let holder = $state<HTMLDivElement>();
+  // How the view scrolls up and down.
+  //   - With one column, the column itself scrolls. `asOne` is false.
+  //   - With two columns and the setting `diffScrollAsOne` on, `asOne` is
+  //     true. `holder` is the one element that scrolls up and down, and
+  //     both columns are inside it and as tall as all rows. The browser
+  //     moves them together, so neither is ahead of the other.
+  //   - With two columns and the setting off, `asOne` is false. Each
+  //     column scrolls up and down itself, and `onScroll` moves the other
+  //     column when one was scrolled. The other column can be seen to
+  //     follow a moment late.
+  const asOne = $derived(
+    app.diffSplit && (app.settings?.diffScrollAsOne ?? true),
+  );
+  // The element that scrolls up and down.
+  const mover = $derived(asOne ? holder : panes[0]);
   let scrollTop = $state(0);
   let height = $state(600);
   const ticks = $derived(changeTicks(rows, height));
@@ -338,25 +374,55 @@
   );
 
   $effect(() => {
-    const pane = panes[0];
-    if (!pane) return;
+    const element = mover;
+    if (!element) return;
     const observer = new ResizeObserver(() => {
-      height = pane.clientHeight;
+      height = element.clientHeight;
     });
-    observer.observe(pane);
+    observer.observe(element);
     return () => observer.disconnect();
   });
 
-  // A column was scrolled. The other column is scrolled to the same
-  // distance from the top.
+  // The scroll position this component gave a column when it moved that
+  // column to follow the other one. The browser reports every change of a
+  // scroll position with a scroll event, also a change that this component
+  // made, and that event arrives about one frame later.
+  const given = new WeakMap<HTMLDivElement, number>();
+
+  // Handles the scroll event of a column.
+  //   - While `asOne` is true, a column scrolls only sideways, and nothing
+  //     is done.
+  //   - If the column is where this component put it, the event reports
+  //     this component's own change. Nothing is done. If the position were
+  //     copied to the other column here, it would undo what the user
+  //     scrolled in the other column since.
+  //   - Otherwise the user scrolled the column, and the other column is
+  //     scrolled to the same distance from the top.
   function onScroll(event: Event) {
+    if (asOne) return;
     const from = event.currentTarget as HTMLDivElement;
+    const own = given.get(from) === from.scrollTop;
+    given.delete(from);
+    if (own) return;
     scrollTop = from.scrollTop;
-    for (const pane of panes)
-      if (pane && pane !== from && pane.scrollTop !== from.scrollTop)
-        pane.scrollTop = from.scrollTop;
+    for (const pane of panes) {
+      if (!pane || pane === from || pane.scrollTop === from.scrollTop) continue;
+      pane.scrollTop = from.scrollTop;
+      // The browser may round the position, so the position it reports is
+      // remembered, not the one that was asked for.
+      given.set(pane, pane.scrollTop);
+    }
+  }
+  // Handles the scroll event of `holder`, which scrolls only while `asOne`
+  // is true.
+  function onHolderScroll() {
+    if (asOne && holder) scrollTop = holder.scrollTop;
   }
   function scrollTo(top: number) {
+    if (asOne) {
+      if (holder) holder.scrollTop = top;
+      return;
+    }
     for (const pane of panes) if (pane) pane.scrollTop = top;
   }
   // Where the view scrolls to for the row at `index`: the row is a third of
@@ -371,10 +437,11 @@
     scrollTo(starts.length ? topFor(starts[0]) : 0);
   }
   // The columns are made again when the layout changes between one column
-  // and two. They then start at the top, so they are scrolled back to where
-  // the view was.
+  // and two, and another element scrolls up and down when `asOne` changes.
+  // The view then starts at the top, so it is scrolled back to where it
+  // was.
   $effect(() => {
-    void app.diffSplit;
+    void [app.diffSplit, asOne];
     const top = untrack(() => scrollTop);
     tick().then(() => scrollTo(top));
   });
@@ -439,9 +506,9 @@
   // that change are highlighted for a moment, so that the user can tell it
   // from the changes around it.
   function goToChange(forward: boolean) {
-    // The distance is read from the column itself. `scrollTop` is set by
-    // the scroll event, which arrives a moment after the column moved.
-    const from = panes[0]?.scrollTop ?? scrollTop;
+    // The distance is read from the element that scrolls. `scrollTop` is
+    // set by the scroll event, which arrives a moment after it moved.
+    const from = mover?.scrollTop ?? scrollTop;
     const at = forward
       ? starts.find((start) => topFor(start) > from + 1)
       : starts.filter((start) => topFor(start) < from - 1).pop();
@@ -807,66 +874,76 @@
           if (event.button === 0) picked = null;
         }}
       >
-        {#each columns as column, at (column)}
-          <div
-            class="diff-pane"
-            data-column={column}
-            bind:this={panes[at]}
-            onscroll={onScroll}
-          >
+        <div
+          class="diff-scroll"
+          class:as-one={asOne}
+          bind:this={holder}
+          onscroll={onHolderScroll}
+        >
+          {#each columns as column, at (column)}
             <div
-              class="diff-sizer"
-              style:height="{rows.length * lineHeight}px"
-              style:width={widthOf(column)}
+              class="diff-pane"
+              data-column={column}
+              bind:this={panes[at]}
+              onscroll={onScroll}
             >
-              <div class="diff-rows" style:top="{first * lineHeight}px">
-                {#each rows.slice(first, last) as row, i (first + i)}
-                  {#if row.kind === 'fold'}
-                    <button
-                      class="diff-fold"
-                      data-block={row.block}
-                      onclick={() => (opened = new Set([...opened, row.block]))}
-                      ><span
-                        >⋯ {row.lines} unchanged {row.lines === 1
-                          ? 'line'
-                          : 'lines'}</span
-                      ></button
-                    >
-                  {:else}
-                    <div
-                      class="diff-line {classOf(row, column)} {flashOf(
-                        first + i,
-                      )}"
-                      data-row={first + i}
-                    >
-                      {#if column !== 'new'}<span
-                          class="diff-num"
-                          style:width="{gutter + 2}ch">{row.old ?? ''}</span
-                        >{/if}{#if column !== 'old'}{#if onDisk && row.next != null}<button
-                            class="diff-num to-line"
-                            style:width="{gutter + 2}ch"
-                            title="Show this line in the file"
-                            onclick={() => app.selectFile(diskPath!, row.next!)}
-                            >{row.next}</button
-                          >{:else}<span
-                            class="diff-num"
-                            style:width="{gutter + 2}ch">{row.next ?? ''}</span
-                          >{/if}{/if}<span class="diff-sign"
-                        >{classOf(row, column) === 'added'
-                          ? '+'
-                          : classOf(row, column) === 'removed'
-                            ? '−'
-                            : ' '}</span
-                      ><span class="source-text"
-                        >{@html htmlOf(row, column)}</span
+              <div
+                class="diff-sizer"
+                style:height="{rows.length * lineHeight}px"
+                style:width={widthOf(column)}
+              >
+                <div class="diff-rows" style:top="{first * lineHeight}px">
+                  {#each rows.slice(first, last) as row, i (first + i)}
+                    {#if row.kind === 'fold'}
+                      <button
+                        class="diff-fold"
+                        data-block={row.block}
+                        onclick={() =>
+                          (opened = new Set([...opened, row.block]))}
+                        ><span
+                          >⋯ {row.lines} unchanged {row.lines === 1
+                            ? 'line'
+                            : 'lines'}</span
+                        ></button
                       >
-                    </div>
-                  {/if}
-                {/each}
+                    {:else}
+                      <div
+                        class="diff-line {classOf(row, column)} {flashOf(
+                          first + i,
+                        )}"
+                        data-row={first + i}
+                      >
+                        {#if column !== 'new'}<span
+                            class="diff-num"
+                            style:width="{gutter + 2}ch">{row.old ?? ''}</span
+                          >{/if}{#if column !== 'old'}{#if onDisk && row.next != null}<button
+                              class="diff-num to-line"
+                              style:width="{gutter + 2}ch"
+                              title="Show this line in the file"
+                              onclick={() =>
+                                app.selectFile(diskPath!, row.next!)}
+                              >{row.next}</button
+                            >{:else}<span
+                              class="diff-num"
+                              style:width="{gutter + 2}ch"
+                              >{row.next ?? ''}</span
+                            >{/if}{/if}<span class="diff-sign"
+                          >{classOf(row, column) === 'added'
+                            ? '+'
+                            : classOf(row, column) === 'removed'
+                              ? '−'
+                              : ' '}</span
+                        ><span class="source-text"
+                          >{@html htmlOf(row, column)}</span
+                        >
+                      </div>
+                    {/if}
+                  {/each}
+                </div>
               </div>
             </div>
-          </div>
-        {/each}
+          {/each}
+        </div>
         {#if ticks.length}
           <!-- The strip lies over the right edge of the columns and does not
                scroll with them. A press on a tick does not start a text

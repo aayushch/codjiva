@@ -45,6 +45,11 @@
       'Keyboard shortcuts',
       'The keys you can use in the app. They cannot be changed.',
     ],
+    [
+      'experimental',
+      'Experimental',
+      'Behaviour that is being tried out. A switch here can go away again.',
+    ],
     ['updates', 'Updates', 'Newer versions of Codjiva.'],
   ] as const;
   type Section = (typeof SECTIONS)[number][0];
@@ -534,6 +539,20 @@
               </dl>
             </section>
           {/each}
+        {:else if section === 'experimental'}
+          <label class="check"
+            ><input
+              type="checkbox"
+              checked={s.diffScrollAsOne}
+              onchange={(e) => set('diffScrollAsOne', e.currentTarget.checked)}
+            />
+            <span
+              >Scroll the two columns of the diff view as one
+              <div class="why">
+                Off: each column scrolls by itself and the other one follows it.
+              </div></span
+            >
+          </label>
         {:else if section === 'updates'}
           <div class="field">
             <span class="label">This version</span>

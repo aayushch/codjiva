@@ -359,15 +359,11 @@
           {#if agentProblem}
             <div class="syntax-problem" role="alert">{agentProblem}</div>
           {/if}
-          <div class="why">
-            {#if app.workspace}
-              The agent that is chosen in Settings gets the text on the left and
-              what you write here. Its answer replaces the text and is not saved
-              until you click Save.
-            {:else}
+          {#if !app.workspace}
+            <div class="why">
               Open a folder to ask the agent. The agent runs in the open folder.
-            {/if}
-          </div>
+            </div>
+          {/if}
         </section>
 
         <section class="syntax-notation">
