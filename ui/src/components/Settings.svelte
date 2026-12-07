@@ -56,6 +56,19 @@
   app.settingsSection = null;
   const current = $derived(SECTIONS.find(([id]) => id === section)!);
 
+  // Where the label of an "ⓘ" in the Agent section is shown. The label is
+  // drawn inside the scrolling part of the dialog (`.pane`), which cuts off
+  // whatever is outside it. When the pointer enters an "ⓘ" that has more
+  // room above it than below it in that part, the label is shown above the
+  // "ⓘ". Otherwise it is shown below.
+  let aboutAbove = $state(false);
+  function placeAbout(event: MouseEvent) {
+    const mark = event.currentTarget as HTMLElement;
+    const pane = mark.closest('.pane')!.getBoundingClientRect();
+    const at = mark.getBoundingClientRect();
+    aboutAbove = at.top - pane.top > pane.bottom - at.bottom;
+  }
+
   const lengths: [Settings['filmLength'], string][] = [
     ['short', '~1 min'],
     ['standard', '~3 min'],
@@ -151,8 +164,8 @@
         {#if section === 'agent'}
           <!-- One row for each agent: its name and its version. The path
                of its program, what is known about it and what it may
-               change in a workspace are the tooltip of the "ⓘ" at the end
-               of the row. The settings of the chosen agent, its model and
+               change in a workspace are the label of the "ⓘ" at the end
+               of the row, which is shown while the pointer is over it. The settings of the chosen agent, its model and
                whether it loads the user's own setup, are directly below
                its row. -->
           {#each app.agents as agent (agent.id)}
@@ -181,10 +194,12 @@
               {#if !agent.ok}<span class="agent-missing">Not available</span
                 >{/if}
               {#if about}<span
-                  class="agent-about"
+                  class="agent-about tip-end"
+                  class:tip-up={aboutAbove}
                   role="img"
-                  title={about}
-                  aria-label="About {agent.name}: {about}">ⓘ</span
+                  data-tip={about}
+                  aria-label="About {agent.name}: {about}"
+                  onmouseenter={placeAbout}>ⓘ</span
                 >{/if}
             </div>
             {#if chosen && (agent.kind !== 'api' || agent.plainArgs?.length)}
@@ -669,7 +684,7 @@
   }
   /* A row of the Agent section: the radio button, the name and the
      version of an agent on one line, and at its right end "Not available"
-     for an agent that was not found and the "ⓘ" whose tooltip tells more
+     for an agent that was not found and the "ⓘ" whose label tells more
      about the agent. */
   .agent {
     display: flex;
@@ -715,6 +730,16 @@
   }
   .agent-about:hover {
     color: var(--second);
+  }
+  /* The label of an "ⓘ" is several sentences long. It is as wide as its
+     longest line, up to 340px, and keeps the blank lines between its
+     parts. A path without spaces wraps at any character. */
+  .agent-about[data-tip]::after {
+    width: max-content;
+    max-width: 340px;
+    white-space: pre-line;
+    overflow-wrap: anywhere;
+    text-align: left;
   }
   /* The settings of the chosen agent, below its row and in line with its
      name. */

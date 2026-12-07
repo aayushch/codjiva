@@ -5222,8 +5222,9 @@ check(
   'a provider with a key can be chosen as the agent',
 );
 // Each agent is one row. The settings of the chosen agent are directly
-// below its row, and what is known about an agent is the tooltip of the
-// mark at the end of its row.
+// below its row, and what is known about an agent is the label of the
+// mark at the end of its row. The label is the app's own, not the one the
+// webview draws for a `title` attribute.
 const agentRows = await page.evaluate(() => {
   const rows = [...document.querySelectorAll('.dialog.settings .agent')];
   const chosen = rows.find((row) => row.querySelector('input').checked);
@@ -5235,8 +5236,9 @@ const agentRows = await page.evaluate(() => {
     model: !!own?.querySelector('#set-model'),
     modelInView:
       own.getBoundingClientRect().bottom <= pane.getBoundingClientRect().bottom,
-    tooltips: rows.filter((row) => row.querySelector('.agent-about[title]'))
+    labels: rows.filter((row) => row.querySelector('.agent-about[data-tip]'))
       .length,
+    titles: document.querySelectorAll('.dialog.settings .agent [title]').length,
   };
 });
 check(
@@ -5244,11 +5246,42 @@ check(
     agentRows.ownBelowChosen &&
     agentRows.model &&
     agentRows.modelInView &&
-    agentRows.tooltips > 0,
+    agentRows.labels > 0 &&
+    agentRows.titles === 0,
   'each agent is one row in Settings, and the model of the chosen agent is set directly below its row',
   JSON.stringify(agentRows),
 );
 await shot('18a-settings-agent');
+// The label of a mark is shown while the pointer is over the mark, and all
+// of it is inside the part of the dialog that scrolls.
+for (const which of ['first', 'last']) {
+  const about = page.locator('.dialog.settings .agent-about')[which]();
+  await about.hover();
+  const label = await about.evaluate((mark) => {
+    const style = getComputedStyle(mark, '::after');
+    const at = mark.getBoundingClientRect();
+    const pane = mark.closest('.pane').getBoundingClientRect();
+    const [wide, tall] = [parseFloat(style.width), parseFloat(style.height)];
+    const top = mark.classList.contains('tip-up')
+      ? at.top - 6 - tall
+      : at.bottom + 6;
+    return {
+      shown: style.display === 'block',
+      wide,
+      inside:
+        top >= pane.top &&
+        top + tall <= pane.bottom &&
+        at.right - wide >= pane.left,
+    };
+  });
+  check(
+    label.shown && label.wide <= 340 && label.inside,
+    `the label of the ${which} agent's mark is shown inside the dialog`,
+    JSON.stringify(label),
+  );
+  if (which === 'first') await shot('18b-settings-agent-label');
+}
+await page.mouse.move(0, 0);
 // The mock agent can be started without the user's own setup for it, so the
 // Agent section offers the switch that leaves those arguments out.
 const ownSetup = page.locator('label.check', { hasText: 'load my own setup' });
