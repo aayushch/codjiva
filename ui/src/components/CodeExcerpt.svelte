@@ -58,7 +58,7 @@
   <button
     class="ref"
     title="Open {path} at line {line}"
-    onclick={() => app.selectFile(path, line)}
+    onclick={() => app.openLine(path, line)}
     >{name}:{line}{end != null && end > line ? '–' + end : ''}</button
   >
   {#if problem}

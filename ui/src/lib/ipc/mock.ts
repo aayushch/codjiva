@@ -338,6 +338,11 @@ const DEFAULT_SETTINGS: Settings = {
   vimKeys: false,
   showIgnoredFiles: false,
   diffScrollAsOne: true,
+  lineEnding: 'git',
+  detectIndent: true,
+  indentWith: 'spaces',
+  tabSize: 4,
+  trimTrailingWhitespace: false,
 };
 
 // A small stand-in for the desktop app's pattern matching. It knows the three
@@ -1470,9 +1475,23 @@ export const mockApi: Api = {
   // A file of more than MOCK_LARGE_FROM characters, and the long log, is
   // answered as the core answers a file of more than 2 MiB: with its start
   // and `truncated` true.
+  // The end-to-end test names the files that have no stamp, and so cannot
+  // be changed, in `window.__mockNotEditable`, a map from a path to true.
+  // The end-to-end test can make the answer late: with a number in
+  // `window.__mockReadDelay`, the file is read at once and answered that
+  // many milliseconds later. The test is told that the file was read
+  // through `window.__mockOnRead`, a function it sets, which is called
+  // once.
   async fileRead(relPath): Promise<FileContent> {
     const text = FILES[relPath];
     const large = relPath === 'debug.log' || text?.length > MOCK_LARGE_FROM;
+    const w = window as any;
+    if (w.__mockOnRead) {
+      const told = w.__mockOnRead;
+      w.__mockOnRead = null;
+      told(relPath);
+    }
+    if (w.__mockReadDelay) await sleep(w.__mockReadDelay);
     if (text == null && !large)
       throw fail('not_found', 'Could not read that file.');
     return {
@@ -1480,7 +1499,32 @@ export const mockApi: Api = {
       text: large ? chunkedOf(relPath)!.text(0) : text,
       truncated: large,
       highlighter: langOf(relPath.split('/').pop()!)[1],
+      stamp:
+        large || (window as any).__mockNotEditable?.[relPath]
+          ? null
+          : mockStampOf(text),
     };
+  },
+  // A save changes the file of the mock workspace and reports the change a
+  // moment later, as the watcher of the app does. The end-to-end test
+  // reads the saves that were made in `window.__mockSaves`.
+  async fileSave(relPath, text, base) {
+    const before = FILES[relPath];
+    if (base != null && (before == null || mockStampOf(before) !== base))
+      throw fail(
+        'changed_on_disk',
+        'This file changed on disk since it was read.',
+      );
+    FILES[relPath] = text;
+    const w = window as any;
+    (w.__mockSaves ??= []).push({ relPath, text });
+    setTimeout(() => w.__mockEditFile(relPath), 30);
+    return { stamp: mockStampOf(text) };
+  },
+  // Git says nothing about the line break of a file, unless the end-to-end
+  // test has put 'lf' or 'crlf' in `window.__mockGitLineEnding`.
+  async gitLineEnding() {
+    return (window as any).__mockGitLineEnding ?? null;
   },
   // Every line of a file of the mock workspace was last changed by one
   // commit, made eight days ago. The user is its author on the odd lines.
@@ -2768,6 +2812,21 @@ export const mockApi: Api = {
     syntaxListeners.add(handler);
     return () => syntaxListeners.delete(handler);
   },
+  // The end-to-end test reads what the app was told in
+  // `window.__mockUnsaved`, and calls `window.__mockQuit()` as the app
+  // does when the user closes the window with changes that are not
+  // saved. `window.__mockQuitted` counts the times the app was ended.
+  async unsavedSet(unsaved) {
+    (window as any).__mockUnsaved = unsaved;
+  },
+  async quitNow() {
+    const w = window as any;
+    w.__mockQuitted = (w.__mockQuitted ?? 0) + 1;
+  },
+  async onQuitAsked(handler) {
+    (window as any).__mockQuit = handler;
+    return () => {};
+  },
   // The browser has no menu bar, so the handler is never called.
   async onMenuOpenFolder() {
     return () => {};
@@ -2793,16 +2852,21 @@ export const mockApi: Api = {
       : `/__artifact/${path}.html`;
   },
   // No newer version exists unless the page has put one in
-  // `window.__mockUpdate`, as the end-to-end test does.
+  // `window.__mockUpdate`, as the end-to-end test does. The test reads
+  // `window.__mockInstalled` to see that the version was installed.
   async updateCheck() {
     await sleep(150);
-    return (window as any).__mockUpdate ?? null;
+    const found = (window as any).__mockUpdate;
+    return found ? { installEndsApp: false, ...found } : null;
   },
-  async updateInstall(onProgress) {
+  async updateDownload(onProgress) {
     for (const percent of [20, 55, 90, 100]) {
       await sleep(120);
       onProgress(percent);
     }
+  },
+  async updateInstall() {
+    (window as any).__mockInstalled = true;
   },
   async relaunch() {
     (window as any).__mockRelaunched = true;
@@ -2811,6 +2875,16 @@ export const mockApi: Api = {
     (window as any).__mockOpenedReleases = true;
   },
 };
+
+// The stamp the mock gives a file with this text: its length and a
+// number worked out from its characters. Texts that differ have, in
+// practice, different stamps.
+function mockStampOf(text: string): string {
+  let sum = 0;
+  for (let i = 0; i < text.length; i++)
+    sum = (Math.imul(sum, 31) + text.charCodeAt(i)) | 0;
+  return `mock:${text.length}:${sum}`;
+}
 
 // The paths of the files of the mock workspace as they were when a change
 // was last reported, or when the page was loaded, joined by line breaks.

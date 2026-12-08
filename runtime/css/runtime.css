@@ -1324,6 +1324,55 @@ body.cj-sizing * {
   cursor: row-resize !important;
 }
 
+/* A bar of examples in a narrow frame.
+   The bar of a lanes view has no field: the viewer chooses a scenario with
+   one of the buttons in `#cj-presets`, and the body has the class
+   `cj-choices`. Inside the Codjiva app such a view can be shown in a frame
+   that is narrower than the first row of the bar needs, for example in the
+   panel beside the code. The rules below apply to a frame that is at most
+   687px wide. A wider frame keeps the layout above.
+
+   Why 687px. In the first row, the label, the step buttons and the speed
+   buttons take 463px with the gaps between them and the padding of the bar.
+   The button of a scenario with the longest label the schema allows, 28
+   characters, is 224px wide. In a frame narrower than 463px + 224px such a
+   button is wider than the room that is left for it, and lies over the step
+   buttons.
+
+   In a frame that narrow:
+     - The label and the scenarios are a line of their own. The scenarios do
+       not wrap. The line scrolls sideways (75-stepper.js lets the wheel of
+       a mouse move it).
+     - The step buttons and the speed buttons are the next line.
+     - The slider is as wide as the bar.
+     - The strip under the stage has two columns, one for each of the two
+       panels a lanes view has. It is at most a third as tall as the stage
+       and the strip together, where the layout above leaves the stage
+       120px. */
+@media (max-width: 687px) {
+  html.embed body.cj-choices .cj-sb-row {
+    flex-wrap: wrap;
+    row-gap: 8px;
+  }
+  html.embed body.cj-choices .cj-sb-row > .cj-sb-presets {
+    flex: 1 1 calc(100% - 82px);
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  html.embed body.cj-choices .cj-sb-tape:empty {
+    display: none;
+  }
+  html.embed body.cj-choices .cj-sb-scrub {
+    flex: 1;
+    width: auto;
+  }
+  html.embed body.cj-choices #steppanel {
+    grid-template-columns: 1fr 1fr;
+    max-height: max(80px, calc(100% / 3));
+  }
+}
+
 /* ---------- views ----------
    The words of one scenario of a lanes view, or of one page of a map, are
    held in a box of no size at the corner of the sheet, so that they can be

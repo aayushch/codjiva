@@ -8,6 +8,7 @@
   import { targetOfArtifact } from '$lib/jobs';
   import { api } from '$lib/ipc';
   import { app, type MenuItem } from '$lib/state/app.svelte';
+  import { edits } from '$lib/state/edits.svelte';
   import CommitPicker from './CommitPicker.svelte';
   import Icon from './Icon.svelte';
 
@@ -39,9 +40,11 @@
   // word "suggested". The last command of the menu asks the agent.
   //
   // A visual of a part of a file. While such a visual fills the editor area
-  // (`app.spotlight`), the bar names the file and the part, has a button
-  // that goes back to the code, and has the controls of the visual. The
-  // controls that choose a view of the file are not shown.
+  // (`app.spotlight`), the bar names the file the part is in and the part,
+  // and has the controls of the visual. Of the controls that choose a view
+  // of the file, only the "Source" button is shown, at the right end of the
+  // bar as for a file. It shows the code again, with the visual beside it
+  // (`app.closeSpotlight`).
   //
   // The copy button puts the path inside the workspace on the clipboard, which
   // is the path the bar shows. A right-click on the path opens a menu that
@@ -89,6 +92,9 @@
   // for a discussion, the bookmarks, the log view and the marks for spaces
   // and line endings can be used only then.
   const textShown = $derived(app.tab === 'source' && !app.rendered);
+  // True while the file on screen has changes the user made in the source
+  // view and did not save (see edits.svelte.ts).
+  const unsaved = $derived(!!app.selected && edits.unsaved.has(app.selected));
   const bookmarkMenu = (): MenuItem[] => {
     const path = app.selected ?? '';
     if (!bookmarks.length)
@@ -388,21 +394,30 @@
       'A source file of one of its parts changed after this version was made',
     )}
   {:else if app.spotlight && artifact?.scope}
+    <!-- The file the part is in. It is not always the selected file: the
+         visual of a pinned discussion can be shown from beside any file. -->
+    {@const names = artifact.scope.path.split('/')}
     <span class="crumb"
-      >{#each parts.slice(0, -1) as part}{part}{' / '}{/each}{parts[
-        parts.length - 1
+      >{#each names.slice(0, -1) as part}{part}{' / '}{/each}{names[
+        names.length - 1
       ]}{' › '}<b>{scopeTitle(artifact.scope, artifact.scopeNow)}</b></span
-    >
-    <button
-      class="btn small back-to-code"
-      title="Show the code again, with this visual beside it"
-      onclick={() => app.closeSpotlight()}
-      ><Icon name="code" size={14} /> Back to the code</button
     >
     <span class="spacer"></span>
     {@render controls(
       'The code of this part changed after this version was made',
     )}
+    <span class="divider"></span>
+    <span class="tabs">
+      <button
+        class="tab source-tab tip-end"
+        data-tip="Source · {mac
+          ? '⌥V'
+          : 'Alt+V'} shows the code again, with this visual beside it"
+        aria-label="Source"
+        onclick={() => app.closeSpotlight()}
+        ><Icon name="code" size={16} /></button
+      >
+    </span>
   {:else if app.selectedChange}
     {@const shown = app.selectedChange}
     {@const names = shown.file.path.split('/')}
@@ -511,6 +526,16 @@
         <!-- The buttons from here to the Source button are in the bar for
              every file, in the same places. A button that cannot be used
              for what is on screen is disabled. -->
+        <!-- Saves the changes the user made to the file in the source
+             view. It is disabled while the file has none. -->
+        <button
+          class="tab save-tab tip-end"
+          disabled={!unsaved}
+          data-tip="Save · {mac ? '⌘S' : 'Ctrl+S'}"
+          aria-label="Save the changes of this file"
+          onclick={() => app.selected && app.saveFile(app.selected)}
+          ><Icon name="save" size={16} /></button
+        >
         <button
           class="tab preview-tab tip-end"
           class:on={!!app.rendered}

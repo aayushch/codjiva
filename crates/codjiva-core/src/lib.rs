@@ -9,6 +9,7 @@ pub mod artifacts;
 pub mod blame;
 pub mod companions;
 pub mod compose;
+pub mod edit;
 pub mod env;
 pub mod error;
 pub mod git_changes;

@@ -242,12 +242,12 @@ class DiscussState {
   // (`thread` is null).
   followRef(thread: Thread | null, ref: AnswerRef) {
     if (!thread || !isCodeThread(thread))
-      return app.selectFile(ref.path, ref.line);
+      return app.openLine(ref.path, ref.line);
     if (ref.path !== thread.path) {
       app.pinThread(thread.id);
       this.open(thread);
     }
-    return app.selectFile(ref.path, ref.line, undefined, {
+    return app.openLine(ref.path, ref.line, {
       kind: 'discussion',
       from: thread.path,
       to: {

@@ -1,7 +1,7 @@
 // The Api implementation used inside the desktop app: every method calls one
 // Tauri command.
 
-import { Channel, invoke } from '@tauri-apps/api/core';
+import { Channel, invoke as send, type InvokeArgs } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { open, save } from '@tauri-apps/plugin-dialog';
@@ -19,6 +19,74 @@ import type {
   FileWatches,
 } from './types';
 import type { Update } from '@tauri-apps/plugin-updater';
+import { Lane } from './lane';
+
+// The commands that are called one at a time, in the order the interface
+// asked for them (see lane.ts). The Rust side runs each of them on a thread
+// of its own (`off_main` and `off_thread` in src-tauri/src/lib.rs), so
+// without this two of them could run at the same time and finish in either
+// order. What they answer and what they leave on disk depends on that
+// order: `tree_children` lists a folder of the workspace that
+// `workspace_open` opened, and `workspace_session_set` writes the file
+// that `workspace_session_get` reads.
+//
+// `quit_now` is in the list so that the app ends after the calls that were
+// asked for before it, such as the last `workspace_session_set`.
+const IN_ORDER = new Set([
+  'artifact_delete',
+  'artifact_detail',
+  'artifact_export',
+  'artifact_open_in_browser',
+  'artifact_reveal',
+  'artifact_set_current',
+  'compose_propose',
+  'file_filter_row',
+  'file_image',
+  'file_watch',
+  'files_named',
+  'files_search',
+  'gitignore_add',
+  'gitignore_keep_tracked',
+  'gitignore_stop_asking',
+  'guard_revert',
+  'nav_symbols',
+  'open_external',
+  'quit_now',
+  'reveal',
+  'settings_set',
+  'store_ensure',
+  'suggest_cached',
+  'syntax_associations',
+  'syntax_associations_set',
+  'syntax_delete',
+  'syntax_list',
+  'syntax_of',
+  'syntax_save',
+  'syntax_text',
+  'thread_delete',
+  'tree_children',
+  'workspace_close',
+  'workspace_last',
+  'workspace_open',
+  'workspace_recent',
+  'workspace_session_get',
+  'workspace_session_set',
+]);
+// The commands of IN_ORDER that write a whole state. Of several calls of
+// one of them that wait in a row, only the last one is made (see lane.ts).
+const NEWEST_ONLY = new Set(['settings_set', 'workspace_session_set']);
+const lane = new Lane();
+
+// Calls a command of the Rust side. A command of IN_ORDER is called when
+// the commands of IN_ORDER asked for before it have answered. Every other
+// command is called at once.
+function invoke<T>(command: string, args?: InvokeArgs): Promise<T> {
+  if (!IN_ORDER.has(command)) return send<T>(command, args);
+  return lane.run(
+    () => send<T>(command, args),
+    NEWEST_ONLY.has(command) ? command : null,
+  );
+}
 
 let platform = '';
 // The update the last `updateCheck` found, which `updateInstall` installs.
@@ -50,6 +118,9 @@ export const tauriApi: Api = {
     invoke('tree_children', { relPath, showIgnored }),
   fileInfo: (relPath) => invoke('file_info', { relPath }),
   fileRead: (relPath) => invoke('file_read', { relPath }),
+  fileSave: (relPath, text, base) =>
+    invoke('file_save', { relPath, text, base }),
+  gitLineEnding: (relPath) => invoke('git_line_ending', { relPath }),
   fileOpen: (relPath) => invoke('file_open', { relPath }),
   fileChunk: (relPath, chunk, stamp, from) =>
     invoke('file_chunk', { relPath, chunk, stamp, from }),
@@ -246,6 +317,11 @@ export const tauriApi: Api = {
   async onSyntaxChanged(handler) {
     return listen('syntax-changed', () => handler());
   },
+  unsavedSet: (unsaved) => invoke('unsaved_set', { unsaved }),
+  quitNow: () => invoke('quit_now'),
+  async onQuitAsked(handler) {
+    return listen('quit-asked', () => handler());
+  },
   async onMenuOpenFolder(handler) {
     return listen('menu-open-folder', () => handler());
   },
@@ -262,13 +338,18 @@ export const tauriApi: Api = {
     const { check } = await import('@tauri-apps/plugin-updater');
     foundUpdate = await check();
     if (!foundUpdate) return null;
-    return { version: foundUpdate.version, notes: foundUpdate.body ?? null };
+    return {
+      version: foundUpdate.version,
+      notes: foundUpdate.body ?? null,
+      // On Windows the updater starts the installer and ends the app.
+      installEndsApp: platform === 'windows',
+    };
   },
-  async updateInstall(onProgress) {
+  async updateDownload(onProgress) {
     if (!foundUpdate) throw new Error('There is no update to install.');
     let total = 0;
     let received = 0;
-    await foundUpdate.downloadAndInstall((event) => {
+    await foundUpdate.download((event) => {
       if (event.event === 'Started') {
         total = event.data.contentLength ?? 0;
       } else if (event.event === 'Progress') {
@@ -281,8 +362,15 @@ export const tauriApi: Api = {
       }
     });
   },
+  async updateInstall() {
+    if (!foundUpdate) throw new Error('There is no update to install.');
+    await foundUpdate.install();
+  },
+  // The app is restarted after the commands of IN_ORDER that were asked
+  // for before, so that what they write is on disk.
   async relaunch() {
     const { relaunch } = await import('@tauri-apps/plugin-process');
+    await lane.idle();
     await relaunch();
   },
   async openReleases() {

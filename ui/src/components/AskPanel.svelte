@@ -56,6 +56,14 @@
   // listed under the answer, and a click on one shows it on the visual. A
   // visual that was built before the runtime could draw notes shows a line
   // that offers to build it again, which takes no agent.
+  //
+  // Refining the visual. While a visual is on screen, the last answer can
+  // have a button under it that starts a job, which makes a new version of
+  // the visual from the discussion (`discuss.apply`). The button is shown
+  // only when the user asked a question after the version on screen was
+  // made (`followedUp`). The jobs that make a visual of code that has a
+  // discussion are given that discussion (see `app.askScoped`), so the
+  // version on screen already shows what was said before it was made.
   let {
     target,
     about = {},
@@ -94,6 +102,19 @@
           : 'code',
   );
   const isFilm = $derived(showsFilm(artifact));
+  // True when the discussion on show has a question that the user asked
+  // after the version of the visual on screen was made. It is false when
+  // no visual is on screen.
+  const followedUp = $derived.by(() => {
+    const made = artifact?.versions.find(
+      (one) => one.version === target.version,
+    )?.createdAt;
+    if (!made || !thread) return false;
+    const since = Date.parse(made);
+    return thread.messages.some(
+      (one) => one.role === 'user' && Date.parse(one.createdAt) > since,
+    );
+  });
   // The question that is waiting for its answer, when it was asked here.
   const pending = $derived(
     discuss.pending?.key === key ? discuss.pending : null,
@@ -345,14 +366,14 @@
               </button>
             {/if}
           {/each}
-          {#if artifact && target.version != null && thread && at === (thread.messages.length ?? 0) - 1}
+          {#if artifact && target.version != null && thread && followedUp && at === (thread.messages.length ?? 0) - 1}
             {@const version = target.version}
             <button
               class="btn small ask-apply"
               disabled={busy || !!pending || !app.activeAgent}
-              title="Make a new version of the {word} that shows what this discussion found"
+              title="Make a new version of the {word} that also shows what the discussion found after this version was made"
               onclick={() => discuss.apply(artifact, version, thread)}
-              >Change the {word} from this…</button
+              >Refine the {word} from the follow-up…</button
             >
           {/if}
         </div>

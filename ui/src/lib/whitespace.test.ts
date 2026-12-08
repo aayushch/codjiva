@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { endingsOf, markLine } from './whitespace';
+import { endingsOf, markLine, tabSizeOf } from './whitespace';
 
 describe('endingsOf', () => {
   it('tells LF from CRLF line by line', () => {
@@ -55,5 +55,17 @@ describe('markLine', () => {
 
   it('returns the line as it is with no marks asked for', () => {
     expect(markLine('a b', false, null)).toBe('a b');
+  });
+});
+
+describe('tabSizeOf', () => {
+  it('is the size that was chosen', () => {
+    expect(tabSizeOf(2)).toBe(2);
+    expect(tabSizeOf(8)).toBe(8);
+  });
+  it('is 4 for no size and for a size Settings does not offer', () => {
+    expect(tabSizeOf(undefined)).toBe(4);
+    expect(tabSizeOf(0)).toBe(4);
+    expect(tabSizeOf(1e9)).toBe(4);
   });
 });

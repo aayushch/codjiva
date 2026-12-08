@@ -19,7 +19,7 @@
   import { agoOf } from '$lib/blame';
   import { changeNote, shortHash, type ChangeTab } from '$lib/changes';
   import { highlightLines, linesOf, plainLines } from '$lib/highlight';
-  import { endingsOf, markLine, TAB_SIZE } from '$lib/whitespace';
+  import { endingsOf, markLine, tabSizeOf } from '$lib/whitespace';
   import { app, CODE_FONT_DEFAULT, codeFontSize } from '$lib/state/app.svelte';
   import { diffs } from '$lib/state/diffs.svelte';
   import Icon from './Icon.svelte';
@@ -294,9 +294,10 @@
   const columns = $derived<Column[]>(app.diffSplit ? ['old', 'new'] : ['both']);
 
   // How many character cells the longest line of `text` takes. A tab moves
-  // the line on to the next multiple of `TAB_SIZE` cells, counted from the
-  // start of the code, as the page draws it. Each other character counts as
-  // one cell.
+  // the line on to the next tab stop, counted from the start of the code,
+  // as the page draws it. The tab stops are `tabSize` cells apart. Each
+  // other character counts as one cell.
+  const tabSize = $derived(tabSizeOf(app.settings?.tabSize));
   function widestOf(text: string): number {
     let widest = 0;
     for (const line of linesOf(text)) {
@@ -306,7 +307,7 @@
         for (let at = 0; at < line.length; at++)
           cells =
             line[at] === '\t'
-              ? (Math.floor(cells / TAB_SIZE) + 1) * TAB_SIZE
+              ? (Math.floor(cells / tabSize) + 1) * tabSize
               : cells + 1;
       }
       widest = Math.max(widest, cells);
@@ -920,8 +921,7 @@
                               class="diff-num to-line"
                               style:width="{gutter + 2}ch"
                               title="Show this line in the file"
-                              onclick={() =>
-                                app.selectFile(diskPath!, row.next!)}
+                              onclick={() => app.openLine(diskPath!, row.next!)}
                               >{row.next}</button
                             >{:else}<span
                               class="diff-num"

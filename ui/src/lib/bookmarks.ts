@@ -48,6 +48,25 @@ export function nextBookmark(
   return above[above.length - 1] ?? list[list.length - 1];
 }
 
+// `list` with the text of every bookmark taken from the line the bookmark
+// is on, where `lines` is the code of the file, one entry for each line.
+// It is used after the user changed the file in the source view and saved
+// it, because a bookmark keeps the text of its line to find the line
+// again. Returns `list` itself when no text changed.
+export function retexted(
+  list: Bookmark[],
+  lines: readonly string[],
+): Bookmark[] {
+  let changed = false;
+  const next = list.map((mark) => {
+    const text = kept(lines[mark.line - 1] ?? mark.text);
+    if (text === mark.text) return mark;
+    changed = true;
+    return { ...mark, text };
+  });
+  return changed ? next : list;
+}
+
 // True when the lists `a` and `b` hold the same bookmarks in the same order.
 export function sameMarks(a: Bookmark[], b: Bookmark[]): boolean {
   return (

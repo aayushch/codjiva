@@ -148,46 +148,53 @@ pub async fn selfcheck_capture(
 /// the user editing it, so the tour can check that the app notices. It only
 /// works during a self-check, whose workspace is a throwaway copy.
 #[tauri::command]
-pub fn selfcheck_edit_file(
+pub async fn selfcheck_edit_file(
     rel_path: String,
-    state: tauri::State<'_, crate::AppState>,
+    app: AppHandle,
 ) -> Result<()> {
-    out_dir().ok_or_else(|| {
-        AppError::new(
-            "not_in_selfcheck",
-            "The app is not running its self-check.",
-        )
-    })?;
-    let path = state.workspace()?.resolve(&rel_path)?;
-    let mut text = std::fs::read_to_string(&path)
-        .map_err(|e| AppError::io("read the file", e))?;
-    text.push_str("\n// edited by the self-check\n");
-    std::fs::write(&path, text).map_err(|e| AppError::io("change the file", e))
+    crate::off_thread(app, move |workspace| {
+        out_dir().ok_or_else(|| {
+            AppError::new(
+                "not_in_selfcheck",
+                "The app is not running its self-check.",
+            )
+        })?;
+        let path = workspace.resolve(&rel_path)?;
+        let mut text = std::fs::read_to_string(&path)
+            .map_err(|e| AppError::io("read the file", e))?;
+        text.push_str("\n// edited by the self-check\n");
+        std::fs::write(&path, text)
+            .map_err(|e| AppError::io("change the file", e))
+    })
+    .await
 }
 
 /// Adds `text` to the end of a file of the open workspace, as a program
 /// that writes a log does, so the tour can check what the app does with a
 /// file that grows. It only works during a self-check.
 #[tauri::command]
-pub fn selfcheck_append(
+pub async fn selfcheck_append(
     rel_path: String,
     text: String,
-    state: tauri::State<'_, crate::AppState>,
+    app: AppHandle,
 ) -> Result<()> {
-    out_dir().ok_or_else(|| {
-        AppError::new(
-            "not_in_selfcheck",
-            "The app is not running its self-check.",
-        )
-    })?;
-    let path = state.workspace()?.resolve(&rel_path)?;
-    std::fs::OpenOptions::new()
-        .append(true)
-        .open(&path)
-        .and_then(|mut file| {
-            std::io::Write::write_all(&mut file, text.as_bytes())
-        })
-        .map_err(|e| AppError::io("add to the file", e))
+    crate::off_thread(app, move |workspace| {
+        out_dir().ok_or_else(|| {
+            AppError::new(
+                "not_in_selfcheck",
+                "The app is not running its self-check.",
+            )
+        })?;
+        let path = workspace.resolve(&rel_path)?;
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .and_then(|mut file| {
+                std::io::Write::write_all(&mut file, text.as_bytes())
+            })
+            .map_err(|e| AppError::io("add to the file", e))
+    })
+    .await
 }
 
 /// Writes the first byte of a file of the open workspace again, with the
@@ -197,46 +204,54 @@ pub fn selfcheck_append(
 /// that changed in another way than by being added to. It only works
 /// during a self-check.
 #[tauri::command]
-pub fn selfcheck_overwrite(
+pub async fn selfcheck_overwrite(
     rel_path: String,
-    state: tauri::State<'_, crate::AppState>,
+    app: AppHandle,
 ) -> Result<()> {
     use std::io::{Read, Seek, SeekFrom, Write};
-    out_dir().ok_or_else(|| {
-        AppError::new(
-            "not_in_selfcheck",
-            "The app is not running its self-check.",
-        )
-    })?;
-    let path = state.workspace()?.resolve(&rel_path)?;
-    let write = || -> std::io::Result<()> {
-        let mut file = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&path)?;
-        let mut first = [0u8; 1];
-        file.read_exact(&mut first)?;
-        file.seek(SeekFrom::Start(0))?;
-        file.write_all(&first)
-    };
-    write().map_err(|e| AppError::io("write over the file", e))
+    crate::off_thread(app, move |workspace| {
+        out_dir().ok_or_else(|| {
+            AppError::new(
+                "not_in_selfcheck",
+                "The app is not running its self-check.",
+            )
+        })?;
+        let path = workspace.resolve(&rel_path)?;
+        let write = || -> std::io::Result<()> {
+            let mut file = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&path)?;
+            let mut first = [0u8; 1];
+            file.read_exact(&mut first)?;
+            file.seek(SeekFrom::Start(0))?;
+            file.write_all(&first)
+        };
+        write().map_err(|e| AppError::io("write over the file", e))
+    })
+    .await
 }
 
 /// Writes the tour's report and quits the app. The exit code is 0 when every
 /// check passed.
 #[tauri::command]
-pub fn selfcheck_done(report: serde_json::Value, app: AppHandle) {
+pub async fn selfcheck_done(report: serde_json::Value, app: AppHandle) {
     let ok = report
         .get("ok")
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false);
-    if let Some(dir) = out_dir() {
-        let _ = std::fs::create_dir_all(&dir);
-        let _ = std::fs::write(
-            dir.join("report.json"),
-            serde_json::to_string_pretty(&report).unwrap_or_default(),
-        );
-    }
+    // The report is written on a thread of its own. The app ends when it
+    // is written, or when it could not be written.
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        if let Some(dir) = out_dir() {
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = std::fs::write(
+                dir.join("report.json"),
+                serde_json::to_string_pretty(&report).unwrap_or_default(),
+            );
+        }
+    })
+    .await;
     let code = if ok { 0 } else { 1 };
     app.exit(code);
     // The request to quit is handled by the window's event loop. A window that

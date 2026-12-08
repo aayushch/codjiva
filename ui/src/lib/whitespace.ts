@@ -16,11 +16,23 @@
 
 import { linesOf } from './highlight-core';
 
-// How many characters apart the tab stops of a line of code are. A tab
-// moves the text after it to the next tab stop. The style sheet draws the
-// code with this number (`tab-size` of `.source-text`), and DiffView.svelte
-// uses it to work out how wide a line is. The two must stay the same.
-export const TAB_SIZE = 4;
+// How many characters apart the tab stops of a line of code can be. A tab
+// moves the text after it to the next tab stop. The user picks one of
+// these numbers in Settings (`tabSize`).
+export const TAB_SIZES = [2, 4, 8];
+
+// How many characters apart the tab stops are for the setting `tabSize`
+// with the value `setting`. A value that is not one of TAB_SIZES, and no
+// value, count as 4.
+//
+// Three things use this number, and they must use the same one. App.svelte
+// gives it to the style sheet as `--tab-size`, which draws the code with
+// it. DiffView.svelte works out how wide a line is with it. The Tab key of
+// the source view puts in this many spaces (`indentBySetting` in
+// lib/edit-text.ts).
+export function tabSizeOf(setting: number | undefined): number {
+  return setting != null && TAB_SIZES.includes(setting) ? setting : 4;
+}
 
 // How a line ends.
 //   - 'lf': with a line feed, as on macOS and Linux.

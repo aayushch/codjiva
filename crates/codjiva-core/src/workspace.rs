@@ -10,6 +10,7 @@
 //! in (see the `codjiva-nav` crate). The index is brought up to date each time
 //! the files of the workspace have been listed.
 
+use crate::edit::stamp_of;
 use crate::error::{AppError, Result};
 use crate::lang;
 use crate::lines::{
@@ -25,6 +26,7 @@ use crate::watch::Changes;
 use ignore::WalkBuilder;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
@@ -99,6 +101,13 @@ pub struct FileContent {
     /// only its beginning.
     pub truncated: bool,
     pub highlighter: String,
+    /// The stamp of the bytes of the file (see `edit.rs`), which a save of
+    /// this text hands back. `None` when `text` is not exactly the content
+    /// of the file: when the file was cut (`truncated`), and when it has
+    /// bytes that are not valid UTF-8, which `text` holds replaced. Such a
+    /// text cannot be written back, so the interface does not let the user
+    /// change it.
+    pub stamp: Option<String>,
 }
 
 /// The greatest size of an image file that the viewer shows, in bytes.
@@ -805,9 +814,14 @@ impl Workspace {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
+        // The text is borrowed from the bytes exactly when no byte had to
+        // be replaced.
+        let text = String::from_utf8_lossy(shown);
+        let whole = !truncated && matches!(text, Cow::Borrowed(_));
         Ok(FileContent {
             rel_path: rel.to_string(),
-            text: String::from_utf8_lossy(shown).into_owned(),
+            stamp: whole.then(|| stamp_of(&bytes)),
+            text: text.into_owned(),
             truncated,
             highlighter: lang::of_file_name(&name)
                 .map(|l| l.highlighter.to_string())

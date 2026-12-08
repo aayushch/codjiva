@@ -7,6 +7,14 @@
 // signature against the public key in tauri.conf.json, and installs it. The
 // new version runs after a restart.
 //
+// Changes that are not saved. The user can have changed files in the
+// source view without saving them (see edits.svelte.ts), and the end of
+// the app loses those changes. Before the step that ends the app, the user
+// is therefore asked what to do with them (`AppState.settleUnsaved`): save
+// them, drop them, or not go on. On macOS and Linux that step is the
+// restart (`relaunch`). On Windows it is the installing itself, because
+// the installer ends the app (`endsApp`).
+//
 // `status` says where this is:
 //   - 'idle': no newer version is known.
 //   - 'checking': the release is being asked.
@@ -17,6 +25,7 @@
 
 import { api } from '$lib/ipc';
 import { app } from '$lib/state/app.svelte';
+import { edits } from '$lib/state/edits.svelte';
 
 export type UpdateStatus =
   'idle' | 'checking' | 'available' | 'downloading' | 'ready' | 'error';
@@ -32,6 +41,9 @@ class UpdaterState {
   // while the update is downloaded and installed.
   version = $state<string | null>(null);
   notes = $state<string | null>(null);
+  // True when installing the version on offer ends the app at once
+  // (`UpdateInfo.installEndsApp`).
+  private endsApp = false;
   // How much of the download has arrived, from 0 to 100.
   progress = $state(0);
   error = $state<string | null>(null);
@@ -85,6 +97,7 @@ class UpdaterState {
       if (found && found.version !== this.version) this.dismissed = false;
       this.version = found?.version ?? null;
       this.notes = found?.notes ?? null;
+      this.endsApp = found?.installEndsApp ?? false;
       this.status = found ? 'available' : 'idle';
       return true;
     } catch (error) {
@@ -97,15 +110,29 @@ class UpdaterState {
   }
 
   // Downloads and installs the version on offer.
+  //
+  // When installing ends the app (`endsApp`), the user is asked about
+  // changes that are not saved after the download and before the
+  // installing. If they answer "Cancel", or a file cannot be saved, the
+  // version is not installed and is on offer again.
   async install() {
     if (!this.version || this.status === 'downloading') return;
     this.status = 'downloading';
     this.progress = 0;
     this.error = null;
     try {
-      await api.updateInstall((percent) => {
+      await api.updateDownload((percent) => {
         this.progress = percent;
       });
+      if (this.endsApp) {
+        const goOn = await app.settleUnsaved(
+          [...edits.unsaved],
+          'Codjiva closes to install the update. ' +
+            'Changes that are not saved are lost.',
+        );
+        if (!goOn) return void (this.status = 'available');
+      }
+      await api.updateInstall();
       this.status = 'ready';
     } catch (error) {
       this.status = 'error';
@@ -113,8 +140,16 @@ class UpdaterState {
     }
   }
 
-  // Restarts the app, which then runs the installed update.
+  // Restarts the app, which then runs the installed update. With changes
+  // that are not saved, the user is asked about them first, and the app is
+  // not restarted when they answer "Cancel" or a file cannot be saved.
   async relaunch() {
+    const goOn = await app.settleUnsaved(
+      [...edits.unsaved],
+      'Codjiva restarts to use the update. ' +
+        'Changes that are not saved are lost.',
+    );
+    if (!goOn) return;
     try {
       await api.relaunch();
     } catch (error) {

@@ -817,7 +817,7 @@ html.dragging-handle iframe {
 }
 .flt-text {
   display: inline-block;
-  tab-size: 4;
+  tab-size: var(--tab-size, 4);
   color: var(--ink);
   padding-right: 24px;
 }
@@ -1710,13 +1710,89 @@ button.log-command:hover {
 .source-line.ref:hover {
   text-decoration: none;
 }
-/* The line that has the line cursor of the Vim keys (SourceView.svelte). A
-   thin frame is drawn around the line. The frame is an outline, so a line a
-   jump led to keeps its background and the bar at its left edge when the
-   line cursor is on it. */
-.source-line.vim-cursor {
+/* The line that has the line cursor of the Vim keys in
+   LargeSourceView.svelte, whose `.source` element has the attribute
+   `data-reader`. That view draws no caret, so a thin frame around the line
+   shows where the line cursor is. The frame is an outline, so a line a jump
+   led to keeps its background and the bar at its left edge when the line
+   cursor is on it. SourceView.svelte draws no frame: its caret shows the
+   line. */
+.source[data-reader='chunks'] .source-line.vim-cursor {
   outline: 1px solid color-mix(in srgb, var(--second) 30%, transparent);
   outline-offset: -1px;
+}
+/* The caret of the Vim keys in the normal mode (SourceView.svelte): a block
+   on the character the caret is on. It is see-through, so the character
+   stays readable, and the pointer goes through it to the code. Without a
+   width of its own it is one character wide, which is its width on an
+   empty line. */
+.vim-block {
+  position: absolute;
+  width: 1ch;
+  height: var(--source-line-height, 20px);
+  background: color-mix(in srgb, var(--ink) 38%, transparent);
+  pointer-events: none;
+}
+/* The text field that takes what the user types into the code
+   (SourceView.svelte). It lies over the line of the caret and reaches to
+   the right edge of the lines.
+
+   Its own text is not drawn: the line under it shows the same text with
+   its colours, at the same place. So the field has the font, the tab stops
+   and the line height of the code, and no padding and no border. What the
+   user sees of the field is its caret and the text that is selected in it.
+
+   The pointer goes through the field to the line under it, so that a
+   click, a drag that selects code and a click on a name work as they do on
+   every other line. */
+.source-field {
+  position: absolute;
+  right: 0;
+  height: var(--source-line-height, 20px);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  outline: 0;
+  resize: none;
+  overflow: hidden;
+  background: transparent;
+  color: transparent;
+  caret-color: var(--ink);
+  font: inherit;
+  line-height: inherit;
+  letter-spacing: inherit;
+  font-variant-ligatures: none;
+  white-space: pre;
+  tab-size: var(--tab-size, 4);
+  pointer-events: none;
+  appearance: none;
+  -webkit-appearance: none;
+}
+.source-field::selection {
+  color: transparent;
+  background: color-mix(in srgb, var(--main) 35%, transparent);
+}
+/* The bar that says the file changed on disk while the user has changes of
+   it that are not saved. It stays at the top of the view while the code
+   scrolls under it. */
+.source-changed {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 6px 5px 10px;
+  border: 1px solid var(--shell-border);
+  border-radius: 8px;
+  background: var(--shell-bar);
+  box-shadow: 0 6px 18px var(--drop);
+  font-size: calc(12px * var(--ui-scale));
+  line-height: 1.4;
+  white-space: nowrap;
+  color: var(--ink);
 }
 .source-num {
   display: inline-block;
@@ -1736,11 +1812,12 @@ button.log-command:hover {
    between the start of the code and the next tab stop, and that room
    changes with the width of the line numbers.
 
-   The tab stops are 4 characters apart. The number is also `TAB_SIZE` in
-   lib/whitespace.ts, and the two must stay the same. */
+   The tab stops are --tab-size characters apart. App.svelte sets it on
+   `.app` from the setting `tabSize` (see `tabSizeOf` in
+   lib/whitespace.ts). */
 .source-text {
   display: inline-block;
-  tab-size: 4;
+  tab-size: var(--tab-size, 4);
   color: var(--ink);
   padding-right: 24px;
 }
@@ -3494,6 +3571,14 @@ iframe {
   border-radius: 50%;
   background: var(--main);
 }
+/* The mark of a tab whose file has changes that are not saved. */
+.file-tab .unsaved {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
 /* The close button shows on the tab on screen, on the tab under the pointer
    and while the button itself has keyboard focus. */
 .file-tab-close {
@@ -5224,11 +5309,6 @@ button.outline-fold:hover {
 }
 
 /* ---------- a visual of a part of a file ---------- */
-/* In the toolbar, while such a visual fills the editor area. */
-.toolbar .back-to-code {
-  margin-left: 10px;
-  flex: none;
-}
 /* In the library: the file and the part, under the title. */
 .lib-item .m.lib-part {
   color: var(--accent);

@@ -218,11 +218,20 @@ export type FileInfo = {
   binary: boolean;
 };
 
+// The text of a file as one piece (`fileRead`).
+//   - `truncated` is true when the file is longer than `text`.
+//   - `highlighter` is the app's id for the file's language, or "".
+//   - `stamp` names the bytes of the file. Two reads give the same stamp
+//     exactly when the file has the same bytes, and `fileSave` takes it as
+//     its `base`. It is null when `text` is not exactly the content of the
+//     file: for a file that was cut, and for a file with bytes that are
+//     not valid UTF-8. Such a file cannot be changed in the source view.
 export type FileContent = {
   relPath: string;
   text: string;
   truncated: boolean;
   highlighter: string;
+  stamp: string | null;
 };
 
 // What the source view knows of a large file before it reads chunks of it
@@ -781,11 +790,36 @@ export type Settings = {
   // columns are inside one scrolling element. With false each column is a
   // scrolling element of its own (see DiffView.svelte).
   diffScrollAsOne: boolean;
+  // The line break the source view writes when it saves a file whose own
+  // lines do not decide it: a file with both kinds of line break, or with
+  // none. 'git' asks git (see `gitLineEnding`), 'lf' is a line feed and
+  // 'crlf' a carriage return and a line feed.
+  lineEnding: 'git' | 'lf' | 'crlf';
+  // Whether the Tab key of the source view puts in the indentation the
+  // file itself uses. With true, `indentWith` and `tabSize` are used only
+  // for a file without an indented line. With false they are used for
+  // every file.
+  detectIndent: boolean;
+  // What the Tab key puts in: `tabSize` spaces, or one tab character.
+  indentWith: 'spaces' | 'tabs';
+  // How many characters apart the tab stops of a line of code are, which
+  // is how wide a tab character is drawn at the start of a line: one of
+  // TAB_SIZES in lib/whitespace.ts.
+  tabSize: number;
+  // Whether a save in the source view first removes the spaces and tabs
+  // at the end of every line of the file.
+  trimTrailingWhitespace: boolean;
 };
 
 // A newer version of the app that the latest release offers. `notes` is the
-// text of the release, or null if it has none.
-export type UpdateInfo = { version: string; notes: string | null };
+// text of the release, or null if it has none. `installEndsApp` is true
+// when installing the version ends the app at once, without a restart the
+// user asks for. The installer on Windows works that way.
+export type UpdateInfo = {
+  version: string;
+  notes: string | null;
+  installEndsApp: boolean;
+};
 
 // The panels around the editor area as the user left them: which are open, and
 // their sizes in pixels. A height of null means the height the app chooses.
@@ -1730,6 +1764,24 @@ export interface Api {
   treeChildren(relPath: string, showIgnored: boolean): Promise<TreeEntry[]>;
   fileInfo(relPath: string): Promise<FileInfo>;
   fileRead(relPath: string): Promise<FileContent>;
+  // Writes `text` as the content of the file and answers with the stamp
+  // the file has after that. `base` is the stamp of the text the user
+  // started from (`FileContent.stamp`).
+  //   - With a `base`, a file that has another stamp on disk by now, or is
+  //     gone, is not written, and the call fails with the code
+  //     `changed_on_disk`.
+  //   - With null the file is written whatever is on disk. The source
+  //     view always gives a `base`.
+  // A file the user may not write to fails with `permission_denied`.
+  fileSave(
+    relPath: string,
+    text: string,
+    base: string | null,
+  ): Promise<{ stamp: string }>;
+  // The line break git is set up to put in the working tree for the file:
+  // 'lf' for a line feed, 'crlf' for a carriage return and a line feed.
+  // Null when git does not say, as for a folder that is not a repository.
+  gitLineEnding(relPath: string): Promise<'lf' | 'crlf' | null>;
   // The calls of LargeSourceView.svelte, which shows the files that are
   // larger than `fileRead` gives as one text.
   //   - `fileOpen` says how many lines a file has and where its chunks
@@ -2101,6 +2153,13 @@ export interface Api {
   // Calls `handler` whenever a syntax file or the list of associations
   // changed, also when the user saved a syntax file in another program.
   onSyntaxChanged(handler: () => void): Promise<() => void>;
+  // `unsavedSet` tells the app whether the interface holds changes of
+  // files that are not saved. While it does, closing the window or
+  // quitting does not end the app. `onQuitAsked` then calls `handler`, the
+  // interface asks the user about the changes, and `quitNow` ends the app.
+  unsavedSet(unsaved: boolean): Promise<void>;
+  quitNow(): Promise<void>;
+  onQuitAsked(handler: () => void): Promise<() => void>;
   // Calls `handler` when the user chooses "Open Folder…" in the File menu of
   // the menu bar, which only macOS has. Returns a function that stops it.
   onMenuOpenFolder(handler: () => void): Promise<() => void>;
@@ -2226,10 +2285,15 @@ export interface Api {
   // Asks the latest release on GitHub whether it is newer than this app.
   // Returns that version, or null if this app is the newest.
   updateCheck(): Promise<UpdateInfo | null>;
-  // Downloads the version `updateCheck` found, checks its signature and
-  // installs it. `onProgress` is called with the share of the download that
-  // has arrived, from 0 to 100. The new version runs after `relaunch`.
-  updateInstall(onProgress: (percent: number) => void): Promise<void>;
+  // Downloads the version `updateCheck` found and checks its signature.
+  // `onProgress` is called with the share of the download that has
+  // arrived, from 0 to 100.
+  updateDownload(onProgress: (percent: number) => void): Promise<void>;
+  // Installs the version `updateDownload` downloaded. With
+  // `UpdateInfo.installEndsApp` true, the app ends during this call and
+  // the promise does not resolve. Otherwise the new version runs after
+  // `relaunch`.
+  updateInstall(): Promise<void>;
   // Restarts the app.
   relaunch(): Promise<void>;
   // Opens the page of the latest release in the user's browser.

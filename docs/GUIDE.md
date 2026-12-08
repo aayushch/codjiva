@@ -20,7 +20,7 @@ The [README](../README.md) has the short version. This page has the details.
    doing. A blueprint takes about three minutes.
 3. **Explore the blueprint.** Click a part to see its role, the lines of its code, what it reads and writes,
    where the work goes from it, and the edge cases the agent found in it. The **Source** button, the `</>`
-   icon at the right end of the bar above the file, shows the file itself, read-only.
+   icon at the right end of the bar above the file, shows the file itself, and you can change it there.
 4. **Film** on the card asks which companion files the agent should read, what the film should show, and how
    long it should be. Codjiva suggests companions from the file's imports, its tests and the files that use
    it. Use **Ignore always…** next to a suggestion to keep that file, or a whole folder it is in, out of the
@@ -90,8 +90,10 @@ The **Ask** tab of the inspector holds the discussions about the blueprint, film
   **Notes on the blueprint** above the discussion hides the marks and keeps the notes. In a film, a note is a
   card that is shown for a few seconds at one moment of the film. A click on the note in the Ask tab goes to
   that moment and pauses.
-- **Change the blueprint from this…** under the last answer starts a job that makes a new version. The agent
-  is given the discussion with your instruction.
+- **Refine the blueprint from the follow-up…** under the last answer starts a job that makes a new version.
+  The agent is given the discussion with your instruction. The button appears once you have asked a
+  question after the version on screen was made. A picture that is made of code that has a discussion is
+  made with that discussion, so until then there is nothing new to draw.
 - **Several discussions.** The button with a speech bubble and a plus sign, in the heading of the panel,
   starts another discussion about the same picture. The bin button beside the name of a discussion removes
   it with its notes, on the second click.
@@ -161,12 +163,13 @@ Beside the Source view the panel on the right has a width of its own, and it has
 
 ## Following names in the Source view
 
-The **Source** view shows a file read-only, and the names in its code can be followed.
+The **Source** view shows the text of a file, and the names in its code can be followed.
 
 - Click a name to select it. Its other uses in the file are marked, and the panel on the right lists where
   the name is defined and where it is used. Click a place in a list to go there. Esc selects nothing.
-- ⌘-click a name (Ctrl+click on Windows and Linux) to go to its definition. F12 does the same for the selected
-  name, and Shift+F12 lists its references.
+- ⌘-click a name (Ctrl+click on Windows and Linux) to go to its definition. F12 does the same for the name
+  the caret is on, and Shift+F12 lists its references. Where the view has no caret, as in a large file,
+  they act on the name you clicked last.
 - A right-click on a name offers the same commands. For C and C++ it also offers **Go to declaration**, which
   is the prototype in the header, where **Go to definition** is the function with its body.
 - ⌘T (Ctrl+T) goes to a definition by its name. It is the dialog of ⌘P with a `#` in front of the text.
@@ -175,7 +178,7 @@ The **Source** view shows a file read-only, and the names in its code can be fol
   in the toolbar does the same.
 - **Vim keys** can be turned on in Settings under **Keyboard shortcuts**, which also lists them. They move
   through the Source view: `j` and `k`, `gg` and `G`, `:` for a line, `/`, `n` and `N` for the search, and
-  `mm`, `mn` and `mp` for bookmarks.
+  `mm`, `mn` and `mp` for bookmarks. They also change the text, as described under "Editing a file" below.
 - **Back** returns to the line you came from.
 
 Codjiva reads the code itself for this and starts no other program. It knows names, scopes, what each class
@@ -205,6 +208,37 @@ Parsed languages are C, C++, Go, Java, JavaScript, Python, Rust and TypeScript, 
 `<script>` tags of Svelte and Vue files. Any other language is read as text: a definition is a name after a
 keyword such as `class` or `def`, and a use is the same word. A name that is defined outside the open folder,
 for example in a standard library, is not found.
+
+## Editing a file
+
+You can change a file in the Source view. Preview, Changes, logs and files over 2 MB are shown only.
+
+- Click in the code and type. ⌘S (Ctrl+S) or the **Save** button in the toolbar saves. ⌘Z and ⇧⌘Z take a
+  change back and make it again.
+- With **Vim keys** on, the view starts in normal mode with a block caret. `h` `l` `w` `b` `e` `0` `^` `$` move
+  in the line. `i` `a` `I` `A` `o` `O` start typing and Esc stops. `x` `dd` `dw` `diw` delete, `cw` `ciw`
+  change, `yy` copies a line, `p` and `P` put it back, `u` and Ctrl+R undo and redo. `:w` saves, `:q` closes
+  the tab, `:wq` does both and `:q!` closes without saving.
+- A dot on the tab marks a file with changes that are not saved. They are kept while you look at other
+  files. Closing the tab, closing the folder, quitting, and installing or restarting for an update of the
+  app ask whether to save them.
+- If the file changes on disk while you have changes that are not saved, your changes stay on screen and a
+  bar above the code says so. The file is not saved from then on, so that the change on disk is not
+  written over. Copy what you need, then choose **Load from disk** in the bar, which asks first and then
+  drops your changes. Closing the tab without saving and opening the file again shows the file from disk
+  too.
+- Search, bookmarks, pins, the outline and the marks of discussions stay on their lines while you type. A
+  name on a line you changed can be followed again once the file is saved.
+- A line you added or changed shows **Not committed yet** as its last change until it has its saved text
+  again.
+- **Tab** puts in one level of the indentation the file uses. Settings → Source code says what it puts in
+  for a file without indentation, and can switch the detection off. **Tab size** there is how wide a tab
+  character is drawn.
+- A file is saved with the line endings it has. For a file with both kinds, or with none, Settings →
+  Source code chooses: what git is set up for, LF, or CRLF.
+- With **Trim trailing whitespace on save** on in Settings → Source code, saving removes the spaces and tabs
+  at the end of every line of the file, also of lines you did not change. Undo brings them back.
+- A file that is not valid UTF-8 cannot be changed.
 
 ## A part of a file
 
@@ -236,7 +270,7 @@ A discussion or a picture can be about a part of a file: one function, one type,
   The same button shows the references again. Files in C, C++, Go, Java, JavaScript, TypeScript, Python and
   Rust have an outline, and so has the script of a Svelte or Vue file.
 - **Maximise** shows the picture in place of the code, with the inspector and its Ask tab beside it.
-  **Back to the code** in the toolbar returns.
+  The **Source** button at the right end of the toolbar returns.
 
 Codjiva remembers the code by what it is, and not only by its line numbers.
 
@@ -271,8 +305,8 @@ agent run.
 
 ## What it does to your project
 
-- Codjiva writes only inside `<your project>/.codjiva/`. On first use it asks whether to add that folder to
-  `.gitignore`.
+- Codjiva writes only inside `<your project>/.codjiva/`, and to a file you changed in the Source view when
+  you save it. On first use it asks whether to add that folder to `.gitignore`.
 - The agent is told to write only into the folder of the version it is making. Claude Code is held to that by
   its own permission rules. Other agents cannot be confined that tightly; Settings says what each one can do.
 - After every agent run, Codjiva compares the whole project with a snapshot taken before the run. If a file
@@ -302,5 +336,9 @@ agent run.
 | Fix rounds | 3 | How often a result that fails its checks is sent back to the agent. A round that only repairs a result that could not be built or drawn is not counted, once per job. |
 | Spending limit per job | none | For agents that can enforce one. |
 | Never suggest these files and folders | `vendor/`, `third_party/`, `node_modules/` | Patterns for third-party and generated code that should not be suggested as companion files. One per line, written like a line of a `.gitignore` file: `vendor/` is every folder of that name, `/internal/generated/` is that one folder, `*.pb.go` is every file with that ending. |
+| Tab size | 4 | How many characters wide a tab is drawn in the Source view and in Changes: 2, 4 or 8. Also how many spaces the Tab key puts in when it indents with spaces. |
+| Use the indentation of the file | on | The Tab key of the Source view puts in what the file is indented with. **Indent with** (Spaces) and the number of spaces count for a file without an indented line, and for every file when this is off. |
+| Trim trailing whitespace on save | off | Saving a file in the Source view first removes the spaces and tabs at the end of every line of it. |
+| Line endings | As git is set up | For a saved file that has both kinds of line ending, or none. Git is asked for `.gitattributes`, `core.autocrlf` and `core.eol`. Where git says nothing, the file gets the ending most of its lines have. A file whose lines all end the same way keeps that ending. |
 | Look for updates automatically | on | Asks GitHub for the newest release shortly after the app starts and every two hours. With this off, the app looks only when you click **Check for updates**. |
 | Theme | Match the system | Light or dark, for the window and for the blueprints and films shown in it. An artifact made by an earlier version stays dark until it is made again, and an exported film is dark. |

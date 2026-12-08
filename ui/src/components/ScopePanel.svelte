@@ -144,7 +144,7 @@
   function selectNode(id: string | null) {
     nodeId = id;
     const place = nodes.find((one) => one.id === id)?.refs?.[0];
-    if (place && place.path === path) app.selectFile(path, place.line);
+    if (place && place.path === path) app.openLine(path, place.line);
   }
 
   const target = $derived<Target | null>(
@@ -218,7 +218,7 @@
         title={scopeElsewhere
           ? `Open ${scope.path} at these lines`
           : 'Show these lines in the code'}
-        onclick={() => app.selectFile(scope.path, now.startLine)}
+        onclick={() => app.openLine(scope.path, now.startLine)}
         >{scopeElsewhere ? `${scopeElsewhere} · ` : ''}{now.startLine ===
         now.endLine
           ? 'Line'
