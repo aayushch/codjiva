@@ -9174,8 +9174,12 @@ check(
   );
   // The discussion is deleted, so that the file has none for the checks
   // that follow.
-  await panel.getByRole('button', { name: 'Delete', exact: true }).click();
-  await panel.getByRole('button', { name: 'Delete?', exact: true }).click();
+  await panel
+    .getByRole('button', { name: 'Delete this discussion', exact: true })
+    .click();
+  await panel
+    .getByRole('button', { name: /^Click again to delete this discussion/ })
+    .click();
   await page.getByRole('button', { name: 'Close the discussion' }).click();
   await panel.locator('.scope-list').waitFor();
 
@@ -9620,12 +9624,18 @@ const words = async (locator) =>
   await stage.locator('.cj-node').first().click({ force: true });
   await ask.locator('.ask-box .pill').waitFor();
   const selectedPart = await ask.locator('.ask-box .pill').textContent();
-  await ask.getByRole('button', { name: 'New', exact: true }).click();
+  const newButton = page.getByRole('button', {
+    name: 'New discussion about this blueprint',
+    exact: true,
+  });
+  await newButton.click();
   check(
     (await ask.locator('.ask-q').count()) === 0 &&
       (await ask.locator('select[aria-label="Discussion"]').inputValue()) ===
-        '',
-    '"New" starts an empty discussion and keeps the earlier one in the list',
+        '' &&
+      (await question.evaluate((el) => el === document.activeElement)) &&
+      (await newButton.isDisabled()),
+    'the button in the row of the tabs starts an empty discussion, keeps the earlier one in the list, and puts the focus in the question box',
   );
   await question.fill('And this part?');
   await askButton.click();
@@ -9654,12 +9664,19 @@ const words = async (locator) =>
 
   // Deleting a discussion takes two clicks, and removes its notes.
   const marksBefore = await stage.locator('.cj-note').count();
-  const deleteButton = ask.getByRole('button', { name: /^Delete/ });
+  const deleteButton = ask.locator('.ask-head .tb-btn');
+  check(
+    (await deleteButton.getAttribute('aria-label')) ===
+      'Delete this discussion',
+    'the row that names a discussion has a button that deletes it',
+  );
   await deleteButton.click();
   check(
-    (await deleteButton.textContent()) === 'Delete?' &&
+    (await deleteButton.getAttribute('aria-label')) ===
+      'Click again to delete this discussion and its notes' &&
+      (await deleteButton.evaluate((el) => el.classList.contains('armed'))) &&
       (await askTab.locator('.count').textContent()) === '2',
-    'the first click on Delete only asks',
+    'the first click on the delete button only asks for a second click',
   );
   await deleteButton.click();
   await page.locator('.insp-tabs .itab .count', { hasText: '1' }).waitFor();
@@ -10120,6 +10137,202 @@ const words = async (locator) =>
   );
   await ask.locator('.ask-a.waiting').waitFor({ state: 'detached' });
   await page.evaluate(() => (window.__mockAskStream = 0));
+}
+
+// ---- pinned discussions
+// A discussion about code is closed when the user goes to another file. A
+// pinned discussion stays open, and the panel lists it beside every file. A
+// click on a link in an answer that leads to another file pins the
+// discussion. The button with the pin in the heading pins it and takes the
+// pin away.
+{
+  const panel = page.locator('.inspector.source-panel');
+  const scopeSection = panel.locator('.sp-section', { hasText: 'Discussion' });
+  const ask = panel.locator('.ask');
+  const heading = scopeSection.locator('.sp-what');
+  const pin = panel.getByRole('button', {
+    name: /^(Pin|Unpin) this discussion/,
+  });
+  const close = panel.getByRole('button', { name: 'Close the discussion' });
+  const pinnedRows = panel.locator('.scope-list .scope-row.pinned');
+
+  // The discussion about lines 21 to 23 of handler.go, with an answer that
+  // names a line of store.go.
+  await close.click();
+  await panel
+    .locator('.scope-list .scope-row', { hasText: 'lines 21–23' })
+    .click();
+  await ask.getByLabel('Question').fill('Where does the batch go elsewhere?');
+  await ask.getByRole('button', { name: 'Ask', exact: true }).click();
+  await ask.locator('.ask-a.waiting').waitFor();
+  await ask.locator('.ask-a.waiting').waitFor({ state: 'detached' });
+  const questions = await ask.locator('.ask-q').count();
+  const title = await ask
+    .locator('.ask-title, select[aria-label="Discussion"] option:checked')
+    .first()
+    .textContent();
+  check(
+    (await pin.getAttribute('aria-pressed')) === 'false' &&
+      (await heading.textContent()) === 'lines 21–23',
+    'a discussion is not pinned until the user pins it',
+    await heading.textContent(),
+  );
+
+  // A link to a line of the same file pins nothing.
+  await ask
+    .locator('button.ref', { hasText: 'internal/orders/handler.go:20' })
+    .last()
+    .click();
+  await page.locator('.source-line.ref[data-line="20"]').waitFor();
+  check(
+    (await pin.getAttribute('aria-pressed')) === 'false' &&
+      (await ask.locator('.ask-q').count()) === questions,
+    'a link to a line of the same file leaves the discussion open and not pinned',
+  );
+
+  // Without a pin, another file closes the discussion.
+  await row('store.go').click();
+  await page.locator('.source-line[data-line="6"]').waitFor();
+  await panel.locator('.sp-section').first().waitFor();
+  check(
+    (await ask.count()) === 0 && (await pinnedRows.count()) === 0,
+    'a discussion that is not pinned is closed when the user goes to another file',
+  );
+
+  // A link to a line of another file pins the discussion and keeps it open.
+  await row('handler.go').click();
+  await panel
+    .locator('.scope-list .scope-row', { hasText: 'lines 21–23' })
+    .click();
+  await ask
+    .locator('button.ref', { hasText: 'internal/orders/store.go:6' })
+    .click();
+  await page.locator('.source-line.ref[data-line="6"]').waitFor();
+  check(
+    (await ask.locator('.ask-q').count()) === questions &&
+      (await pin.getAttribute('aria-pressed')) === 'true' &&
+      (await heading.textContent()) === 'handler.go › lines 21–23' &&
+      /handler\.go · Lines 21–23/.test(
+        await words(scopeSection.locator('.scope-where')),
+      ) &&
+      (await page.locator('.source-line.in-scope').count()) === 0,
+    'a link to a line of another file pins the discussion, which stays open beside that file and names its own file',
+    `${await heading.textContent()} | ${await words(scopeSection.locator('.scope-where'))}`,
+  );
+  await shot('21b-pinned-discussion');
+
+  // The code trail lists the places the links of the discussion led to,
+  // under the file the discussion is about: the line of the same file from
+  // the click before, and the line of the other file.
+  await page.getByRole('tab', { name: 'Trail', exact: true }).click();
+  const trailList = page.locator('.trail-list').first();
+  const fromTalk = trailList.locator('.trail-row:not(.file)', {
+    has: page.locator('.nav-tag', { hasText: 'cited' }),
+  });
+  await fromTalk.nth(1).waitFor();
+  const talkStops = await fromTalk.evaluateAll((rows) =>
+    rows.map(
+      (row) =>
+        (row.classList.contains('on') ? '*' : '') +
+        row.querySelector('.name').textContent,
+    ),
+  );
+  const talkHint = await fromTalk
+    .nth(1)
+    .locator('.trail-go')
+    .getAttribute('title');
+  // The name of the file whose row is the last file row above the row of
+  // the stop in the other file.
+  const talkFile = await fromTalk.nth(1).evaluate((row) => {
+    let above = row.previousElementSibling;
+    while (above && !above.classList.contains('file'))
+      above = above.previousElementSibling;
+    return above?.querySelector('.name')?.textContent ?? null;
+  });
+  check(
+    talkStops.join(' | ') === 'handler.go:20 | *store.go:6' &&
+      talkFile === 'handler.go' &&
+      talkHint ===
+        `internal/orders/store.go:6, cited in the discussion "${title}", which is about handler.go:21`,
+    'a link of a discussion becomes a stop of the trail under the file the discussion is about',
+    `${talkStops.join(' | ')} / ${talkFile} / ${talkHint}`,
+  );
+  await shot('21d-trail-of-discussion');
+  await page.getByRole('tab', { name: 'Files', exact: true }).click();
+  await row('store.go').waitFor();
+
+  // With nothing open, the pinned discussion is listed beside the other
+  // file, and a click opens it there.
+  await close.click();
+  await pinnedRows.first().waitFor();
+  check(
+    (await pinnedRows.count()) === 1 &&
+      (await pinnedRows.locator('.pinned-title').textContent()) === title &&
+      /handler\.go › lines 21–23/.test(await words(pinnedRows)),
+    'with nothing open, the panel lists the pinned discussion beside another file',
+    await words(pinnedRows),
+  );
+  await shot('21c-pinned-list');
+  await pinnedRows.click();
+  await ask.locator('.ask-q').first().waitFor();
+  check(
+    (await ask.locator('.ask-q').count()) === questions &&
+      (await page.locator('.source-line[data-line="6"]').count()) === 1 &&
+      (await heading.textContent()) === 'handler.go › lines 21–23',
+    'a click on a pinned discussion opens it and leaves the file on screen',
+  );
+
+  // The link above the discussion goes to its own file.
+  await scopeSection.locator('.scope-where button.ref').click();
+  await page.locator('.source-line.ref[data-line="21"]').waitFor();
+  check(
+    (await page.locator('.source-line.in-scope').count()) === 3 &&
+      (await heading.textContent()) === 'lines 21–23' &&
+      (await pin.getAttribute('aria-pressed')) === 'true',
+    'the link above a pinned discussion goes to the code it is about',
+  );
+
+  // Without its pin, the discussion is closed by the next file again.
+  await pin.click();
+  check(
+    (await pin.getAttribute('aria-pressed')) === 'false',
+    'the pin button takes the pin away',
+  );
+  await row('store.go').click();
+  await page.locator('.source-line[data-line="6"]').waitFor();
+  check(
+    (await ask.count()) === 0 && (await pinnedRows.count()) === 0,
+    'a discussion whose pin was taken away is closed by the next file and is no longer listed',
+  );
+
+  // The pin button pins a discussion about a whole file too.
+  await row('handler.go').click();
+  await page.locator('.source-line').first().waitFor();
+  await page
+    .getByRole('button', { name: 'Discuss this file', exact: true })
+    .click();
+  await ask.locator('.ask-q').first().waitFor();
+  await pin.click();
+  await row('store.go').click();
+  await page.locator('.source-line[data-line="6"]').waitFor();
+  check(
+    (await ask.locator('.ask-q').count()) > 0 &&
+      (await heading.textContent()) === 'handler.go' &&
+      (await words(scopeSection.locator('.scope-where'))) === 'handler.go',
+    'a pinned discussion about a whole file stays open beside another file and names its file',
+    await heading.textContent(),
+  );
+  // Deleting a pinned discussion takes its pin with it.
+  await ask.locator('.ask-head .tb-btn').click();
+  await ask.locator('.ask-head .tb-btn').click();
+  await ask.locator('.ask-q').first().waitFor({ state: 'detached' });
+  await close.click();
+  check(
+    (await pinnedRows.count()) === 0,
+    'a pinned discussion that is deleted is no longer listed',
+  );
+  await row('handler.go').click();
+  await page.locator('.source-line').first().waitFor();
 }
 
 // ---- the app starts with the folder that was open when it last stopped

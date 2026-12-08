@@ -61,6 +61,7 @@ import {
 } from '$lib/trail';
 import { isPicture, previewKindOf, type PreviewKind } from '$lib/preview';
 import { GitPace } from '$lib/git-pace';
+import { linesOf } from '$lib/highlight-core';
 import { gitMarks, NO_MARKS } from '$lib/gitStatus';
 import {
   isChangeTab,
@@ -253,9 +254,13 @@ export type Place = {
 //     was followed from, when the caller knows it. Without `parent`, the
 //     name was followed from the current stop.
 //   - `stop`: the user goes to the stop `id`, which the trail already has.
+//   - `discussion`: the user clicked a link in an answer of a discussion
+//     about code. `to` is the place the link names, which becomes a stop of
+//     the trail. `from` is the path of the file the discussion is about.
 export type TrailVia =
   | { kind: 'follow'; from: string; to: Followed; parent?: number | null }
-  | { kind: 'stop'; id: number };
+  | { kind: 'stop'; id: number }
+  | { kind: 'discussion'; from: string; to: Followed };
 
 // How long no source file of a shown artifact must have changed before the
 // artifact is checked again for being stale.
@@ -569,24 +574,75 @@ class AppState {
     this.changeFocus++;
   }
 
-  // True while the panel beside the source view shows the discussions about
-  // the whole selected file, and not about a part of it.
-  fileTalk = $state(false);
+  // The path of the file whose whole-file discussions the panel beside the
+  // source view shows, or null while it shows none. It is the selected file,
+  // except while a pinned discussion is open (see `pinnedThreads`). A pinned
+  // discussion stays open when the user goes to another file, so this can
+  // then be a file that is not on screen.
+  talkFile = $state<string | null>(null);
 
-  // Opens the discussions about the whole selected file in the panel beside
-  // the source view, with the keyboard focus in the question box.
-  openFileTalk() {
+  // Opens the discussions about the whole file at `path` in the panel beside
+  // the source view. Without `path` it is the selected file. With `focus`,
+  // the question box of the panel takes the keyboard focus.
+  openFileTalk(path: string | null = this.selected, focus = true) {
+    if (!path) return;
     this.scope = null;
     this.scopeArtifactId = null;
-    this.fileTalk = true;
+    this.talkFile = path;
     this.inspectorOpen = true;
-    this.scopeFocus++;
+    if (focus) this.scopeFocus++;
   }
 
-  // The part of the selected file that is open in the panel beside the
-  // source view, or null. The panel shows the discussion about that part and
-  // the visuals that were made of it. `openScope` sets it.
+  // The part of a file that is open in the panel beside the source view, or
+  // null. The panel shows the discussion about that part and the visuals
+  // that were made of it. `openScope` sets it. It is a part of the selected
+  // file, except while a pinned discussion is open (see `pinnedThreads`). A
+  // pinned discussion stays open when the user goes to another file, so
+  // this can then be a part of a file that is not on screen.
   scope = $state<Scope | null>(null);
+
+  // The ids of the discussions the user pinned in the open workspace, the
+  // one that was pinned last at the end.
+  //
+  // A pinned discussion is about a part of a file or about a whole file.
+  // Pinning changes two things.
+  //   - While a pinned discussion is open in the panel beside the source
+  //     view, it stays open when the user goes to another file. A
+  //     discussion that is not pinned is closed then.
+  //   - The panel lists the pinned discussions beside every file, above
+  //     what the file on screen has (ScopePanel.svelte).
+  // The button with the pin in the heading of the panel pins the discussion
+  // on show and takes the pin away again. A click on a link in an answer
+  // pins the discussion when the link leads to another file than the one
+  // the discussion is about (`followRef` in state/discuss.svelte.ts).
+  //
+  // The list is kept with the file tabs on this computer, and is not
+  // written into the workspace. An id whose discussion no longer exists
+  // stays in the list and is not shown.
+  pinnedThreads = $state<string[]>([]);
+
+  // Pins the discussion with the id `id`, and keeps that for the next time
+  // the folder is opened. Nothing happens when it is pinned already.
+  pinThread(id: string) {
+    if (this.pinnedThreads.includes(id)) return;
+    this.pinnedThreads.push(id);
+    this.saveSession();
+  }
+
+  // Takes the pin away from the discussion with the id `id`. Nothing
+  // happens when it is not pinned.
+  unpinThread(id: string) {
+    if (!this.pinnedThreads.includes(id)) return;
+    this.pinnedThreads = this.pinnedThreads.filter((one) => one !== id);
+    this.saveSession();
+  }
+
+  // Returns true when the discussion that is on show in the panel beside
+  // the source view is pinned. state/discuss.svelte.ts sets this function
+  // when it is loaded, because that module knows which discussion of the
+  // open part is on show, and it imports this module. This module cannot
+  // import it back.
+  openTalkPinned: () => boolean = () => false;
   // The id of the visual of `scope` that the panel shows, or null while it
   // shows none.
   scopeArtifactId = $state<string | null>(null);
@@ -1078,6 +1134,13 @@ class AppState {
   //   - `via` says the user followed a name to one of its references. The
   //     same happens, unless the reference is in the file that was on
   //     screen already. Such a move inside a file adds no stop.
+  //   - `via` says the user clicked a link in an answer of a discussion.
+  //     The place becomes a stop under the stop of the file the discussion
+  //     is about. That file gets a stop first if it has none. The stop the
+  //     user was at does not matter, so every place one discussion led to
+  //     is under the same stop. A link to another line of the discussion's
+  //     own file adds a stop too. Only a link to the first line of the code
+  //     the discussion is about adds none.
   //   - Otherwise the user opened a file. If the current stop is in that
   //     file, nothing changes. If not, the stop of that file becomes the
   //     current one, and the file gets a stop if it has none.
@@ -1104,6 +1167,13 @@ class AppState {
         parent = currentStop(trail);
       }
       if (parent) this.trail = followed(trail, parent.id, via.to);
+      return;
+    }
+    if (via?.kind === 'discussion' && via.to.path === path) {
+      if (via.from === path && via.to.line === via.to.fromLine) return;
+      const trail = opened(this.trail, via.from);
+      const home = currentStop(trail);
+      if (home) this.trail = followed(trail, home.id, via.to);
       return;
     }
     if (currentStop(this.trail)?.path !== path)
@@ -1191,9 +1261,9 @@ class AppState {
 
   // Keeps the file tabs of the open workspace, and which of them is on
   // screen, for the next time the same folder is opened (see
-  // `restoreSession`). The bookmarks, the pinned lines and the code trail
-  // are kept with them. It is called after every change to the tabs, and
-  // after every change to the trail.
+  // `restoreSession`). The bookmarks, the pinned lines, the pinned
+  // discussions and the code trail are kept with them. It is called after
+  // every change to the tabs, and after every change to the trail.
   //
   // The tabs are a convenience, so a failure to keep them is not reported to
   // the user.
@@ -1211,6 +1281,7 @@ class AppState {
         selected: selected && isChangeTab(selected) ? null : selected,
         bookmarks: $state.snapshot(this.bookmarks),
         pins: $state.snapshot(this.pins),
+        pinnedThreads: $state.snapshot(this.pinnedThreads),
         logFiles: Object.keys(this.logFiles),
         trail: this.trail,
       })
@@ -1322,7 +1393,7 @@ class AppState {
   // be in the workspace.
   async openChange(entry: ChangeTab) {
     await this.move(async () => {
-      this.closeScope();
+      this.leaveScope();
       this.clearSymbol();
       changes.tabs[entry.key] = entry;
       this.selected = entry.key;
@@ -1543,10 +1614,27 @@ class AppState {
 
   // Pins the line of a stop of the code trail. Does nothing for a file the
   // user opened, which has no line, and for a line that is pinned already.
-  pinStop(stop: TrailStop) {
-    if (stop.line == null) return;
-    if (this.pinsOf(stop.path).some((pin) => pin.line === stop.line)) return;
-    this.togglePin(stop.path, stop.line, stop.text);
+  //
+  // A pinned line keeps the code of its line. A stop the user came to
+  // through a link of a discussion does not have that code (`text` is
+  // empty), so the file is read here to get it. When the file cannot be
+  // read, or does not have the line in the part that was read, the line is
+  // pinned without its code. The source view gives such a pin the code of
+  // its line the next time it loads the file.
+  async pinStop(stop: TrailStop) {
+    const line = stop.line;
+    if (line == null) return;
+    const pinned = () =>
+      this.pinsOf(stop.path).some((pin) => pin.line === line);
+    if (pinned()) return;
+    let text = stop.text;
+    if (!text && stop.how === 'discussion') {
+      const file = await api.fileRead(stop.path).catch(() => null);
+      text = (file && linesOf(file.text)[line - 1]) ?? '';
+      // The user may have pinned the line while the file was read.
+      if (pinned()) return;
+    }
+    this.togglePin(stop.path, line, text);
   }
 
   // Removes every bookmark of the file at `path`.
@@ -1577,10 +1665,10 @@ class AppState {
   // tabs is shown. With no remaining tab, nothing is selected, as in a folder
   // that is opened for the first time.
   //
-  // The bookmarks, the pinned lines and the code trail of the workspace are
-  // read with the tabs. The trail is not checked against the files here.
-  // `goToStop` takes a stop out of the trail when the user goes to it and
-  // its file is no longer there.
+  // The bookmarks, the pinned lines, the pinned discussions and the code
+  // trail of the workspace are read with the tabs. The trail is not checked
+  // against the files here. `goToStop` takes a stop out of the trail when the
+  // user goes to it and its file is no longer there.
   private async restoreSession() {
     let remembered: OpenFile[];
     let selected: string | null;
@@ -1590,6 +1678,7 @@ class AppState {
       selected = session.selected;
       this.bookmarks = session.bookmarks ?? {};
       this.pins = session.pins ?? {};
+      this.pinnedThreads = session.pinnedThreads ?? [];
       this.logFiles = Object.fromEntries(
         (session.logFiles ?? []).map((path) => [path, true as const]),
       );
@@ -1704,22 +1793,22 @@ class AppState {
     this.sourceLine = null;
     this.sourceSpan = null;
     this.spotlight = null;
-    this.closeScope();
+    this.leaveScope();
     this.clearSymbol();
     this.clearFeedbackContext();
   }
 
   // The panel beside the source view, and the visuals of a part of a file.
 
-  // Opens the part `scope` of the selected file in the panel beside the
-  // source view, and opens that panel. The panel shows the visual of the part
+  // Opens the part `scope` of its file in the panel beside the source view,
+  // and opens that panel. The panel shows the visual of the part
   // with the id `artifactId`, or the first visual the part has when none is
   // named. With `focus`, the question box of the panel takes the keyboard
   // focus, for a user who is about to ask.
   openScope(scope: Scope, artifactId: string | null = null, focus = false) {
     const same = this.scope?.id === scope.id && this.scope.path === scope.path;
     this.scope = scope;
-    this.fileTalk = false;
+    this.talkFile = null;
     this.inspectorOpen = true;
     const made = this.scopeArtifacts(scope);
     const wanted = made.find((a) => a.id === artifactId);
@@ -1728,11 +1817,20 @@ class AppState {
     if (focus) this.scopeFocus++;
   }
 
-  // Leaves no part of the file open in the panel beside the source view.
+  // Leaves nothing open in the panel beside the source view: no part of a
+  // file and no whole file.
   closeScope() {
     this.scope = null;
     this.scopeArtifactId = null;
-    this.fileTalk = false;
+    this.talkFile = null;
+  }
+
+  // Closes what is open in the panel beside the source view because the
+  // user goes to something else, such as a folder, a pipeline or a change.
+  // A pinned discussion that is on show stays open (see `pinnedThreads`),
+  // so the panel shows it again when the user is back in a source view.
+  private leaveScope() {
+    if (!this.openTalkPinned()) this.closeScope();
   }
 
   // The visuals that were made of the part `scope` of its file.
@@ -2084,7 +2182,7 @@ class AppState {
   // explains several files and belongs to none of them.
   async selectPipeline(id: string) {
     await this.move(async () => {
-      this.closeScope();
+      this.leaveScope();
       this.selected = PIPELINE_PREFIX + id;
       this.tab = 'visual';
       this.sourceLine = null;
@@ -2691,6 +2789,7 @@ class AppState {
       this.openFiles = [];
       this.bookmarks = {};
       this.pins = {};
+      this.pinnedThreads = [];
       this.logFiles = {};
       this.forgetTrail();
       this.gitEntries = [];
@@ -2742,6 +2841,7 @@ class AppState {
     this.openFiles = [];
     this.bookmarks = {};
     this.pins = {};
+    this.pinnedThreads = [];
     this.logFiles = {};
     this.forgetTrail();
     this.gitEntries = [];
@@ -3168,8 +3268,11 @@ class AppState {
         if (!this.children[dir]) await this.loadDir(dir);
         this.expanded[dir] = true;
       }
-      if (this.scope && this.scope.path !== relPath) this.closeScope();
-      if (this.selected !== relPath) this.fileTalk = false;
+      // What is open in the panel beside the source view belongs to the
+      // file the user leaves, so it is closed. A pinned discussion that is
+      // on show stays open (see `pinnedThreads`).
+      const open = this.scope?.path ?? this.talkFile;
+      if (open && open !== relPath) this.leaveScope();
       this.selected = relPath;
       this.sourceLine = line ?? null;
       this.sourceSpan = span ?? null;
@@ -3232,7 +3335,7 @@ class AppState {
         if (!this.children[parent]) await this.loadDir(parent);
         this.expanded[parent] = true;
       }
-      this.closeScope();
+      this.leaveScope();
       this.selected = dir + '/';
       this.tab = 'visual';
       this.sourceLine = null;

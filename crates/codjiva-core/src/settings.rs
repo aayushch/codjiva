@@ -393,6 +393,10 @@ pub struct Bookmark {
 ///   - `pins` are the pinned lines of each file, by the file's path inside
 ///     the workspace. A pinned line is kept like a bookmark. The interface
 ///     lists the pinned lines of every file together.
+///   - `pinned_threads` are the ids of the discussions the user pinned. A
+///     pinned discussion stays open in the panel beside the source view when
+///     the user goes to another file. Only the interface reads them. An id
+///     can name a discussion that no longer exists.
 ///   - `log_files` are the files the user told the app to treat as logs,
 ///     by their path inside the workspace (see `Workspace::set_log_files`).
 ///   - `trail` is the code trail: the record of how the user went from one
@@ -407,6 +411,7 @@ pub struct WorkspaceSession {
     pub selected: Option<String>,
     pub bookmarks: BTreeMap<String, Vec<Bookmark>>,
     pub pins: BTreeMap<String, Vec<Bookmark>>,
+    pub pinned_threads: Vec<String>,
     pub log_files: Vec<String>,
     pub trail: serde_json::Value,
 }
@@ -489,6 +494,7 @@ mod tests {
                     text: "func (s *Store) WriteBatch() error {".to_string(),
                 }],
             )]),
+            pinned_threads: vec!["t-20261208-1".to_string()],
             log_files: vec!["logs/service.log".to_string()],
             trail: serde_json::json!({
                 "stops": [{ "id": 1, "path": "internal/orders/handler.go" }],
@@ -504,6 +510,7 @@ mod tests {
             selected: Some("README.md".into()),
             bookmarks: BTreeMap::new(),
             pins: BTreeMap::new(),
+            pinned_threads: Vec::new(),
             log_files: Vec::new(),
             trail: serde_json::Value::Null,
         };

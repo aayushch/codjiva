@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { sameScope, scopeTitle } from '$lib/discuss';
+  import { fileNameOf, scopeTitle } from '$lib/discuss';
   import {
     app,
     SOURCE_SPLIT_MAX,
@@ -22,6 +22,13 @@
   //     whole file (ScopePanel.svelte).
   // The two are independent: a click on a name changes only the first, and
   // selecting code changes only the second.
+  //
+  // What is open in the discussion section is a part of the file on screen
+  // or that whole file, with one exception. A pinned discussion stays open
+  // when the user goes to another file (see `pinnedThreads` in
+  // state/app.svelte.ts), so the section can show a discussion about a file
+  // that is not on screen. Its heading then starts with the name of that
+  // file.
   //
   // The heading of the first section has a button at its right end that
   // changes what the section shows (`app.sourceTab`).
@@ -52,15 +59,64 @@
   // A click on a heading closes its section to the heading alone, and
   // opens it again. `app.sourceSwapped` puts the discussion above the
   // references. The button in the discussion's heading swaps the two.
+  //
+  // While a part of a file or a whole file is open in the discussion
+  // section, its heading also has two more buttons.
+  //   - The button with a speech bubble and a plus sign starts another
+  //     discussion about the same part, or about the same whole file, and
+  //     puts the keyboard focus in the question box. The discussions that
+  //     exist are kept, and the menu above the messages chooses between
+  //     them.
+  //   - The button with a pin pins the discussion on show, and takes the
+  //     pin away when it is pinned. It is drawn as pressed while the
+  //     discussion is pinned.
+  // Both are disabled while the section shows a discussion that has no
+  // question yet, because there is nothing to pin and nothing to start
+  // again.
   let panel: HTMLElement | undefined = $state();
 
   const path = $derived(app.selected ?? '');
   const scopes = $derived(discuss.scopesIn(path));
-  const openNow = $derived(
-    app.scope
-      ? scopes.find((one) => sameScope(one.scope, app.scope))?.now
-      : undefined,
+  const openNow = $derived(app.scope ? discuss.nowOf(app.scope) : undefined);
+  // What the open discussion is about: the open part of a file, or a whole
+  // file. Null while the section lists what the file has.
+  const talkTarget = $derived(discuss.openTarget);
+  // The discussion on show in the section, or null.
+  const talkThread = $derived(talkTarget ? discuss.shown(talkTarget) : null);
+  const talkPinned = $derived(!!talkThread && discuss.isPinned(talkThread.id));
+  // The name of the file the open discussion is about, when that file is
+  // not the file on screen. Empty otherwise.
+  const talkElsewhere = $derived(
+    talkTarget && talkTarget.path !== path ? fileNameOf(talkTarget.path) : '',
   );
+  // What the open discussion is about, as the heading of the section says
+  // it after the word "Discussion".
+  //   - A part of the file on screen: the name or the lines of the part.
+  //   - The whole file on screen: "whole file".
+  //   - A part of another file: the name of that file, then the part.
+  //   - Another whole file: the name of that file.
+  const talkTitle = $derived(
+    app.scope
+      ? (talkElsewhere ? `${talkElsewhere} › ` : '') +
+          scopeTitle(app.scope, openNow)
+      : talkElsewhere || 'whole file',
+  );
+  // The same, as the words that end the label of the button that starts
+  // another discussion.
+  const talkAbout = $derived(
+    app.scope
+      ? talkTitle
+      : talkElsewhere
+        ? `the whole file ${talkElsewhere}`
+        : 'the whole file',
+  );
+  // Starts another discussion about `talkTarget` and puts the keyboard
+  // focus in the question box.
+  function startNew() {
+    if (!talkTarget) return;
+    discuss.startNew(talkTarget);
+    app.scopeFocus++;
+  }
   const isLog = $derived(app.isLog(app.selected));
   const outline = $derived(!isLog && app.sourceTab === 'outline');
   // The info of a log and the outline of a file always have something to
@@ -68,7 +124,10 @@
   const hasRefs = $derived(isLog || outline || !!app.symbol);
   const fileThreads = $derived(discuss.threadsFor({ path, file: true }).length);
   const hasScope = $derived(
-    !!app.scope || app.fileTalk || scopes.length > 0 || fileThreads > 0,
+    !!talkTarget ||
+      scopes.length > 0 ||
+      fileThreads > 0 ||
+      discuss.pinned.length > 0,
   );
   // The sections the user closed by a click on their heading.
   let closed = $state({ refs: false, scope: false });
@@ -94,7 +153,7 @@
     closed.refs = false;
   }
   $effect(() => {
-    if (app.scope || app.fileTalk) closed.scope = false;
+    if (talkTarget) closed.scope = false;
   });
 
   let splitAtDragStart = 0;
@@ -148,9 +207,7 @@
                 >{app.symbol.lookup.name}</span
               >{/if}
           {:else}
-            Discussion{#if app.scope}<span class="sp-what"
-                >{scopeTitle(app.scope, openNow)}</span
-              >{:else if app.fileTalk}<span class="sp-what">whole file</span
+            Discussion{#if talkTarget}<span class="sp-what">{talkTitle}</span
               >{/if}
           {/if}
         </button>
@@ -175,6 +232,29 @@
               onclick={() => app.openSpotlight(id)}><Icon name="full" /></button
             >
           {/if}
+          {#if talkTarget}
+            {@const label = `New discussion about ${talkAbout}`}
+            <button
+              class="tb-btn tip-end"
+              data-tip={label}
+              aria-label={label}
+              disabled={!talkThread}
+              onclick={startNew}><Icon name="chat-new" /></button
+            >
+            {@const pinLabel = talkPinned
+              ? 'Unpin this discussion'
+              : 'Pin this discussion: keep it open in every file'}
+            <button
+              class="tb-btn tip-end"
+              class:on={talkPinned}
+              data-tip={pinLabel}
+              aria-label={pinLabel}
+              aria-pressed={talkPinned}
+              disabled={!talkThread}
+              onclick={() => talkThread && discuss.togglePin(talkThread.id)}
+              ><Icon name="pin" /></button
+            >
+          {/if}
           <button
             class="tb-btn tip-end"
             data-tip={`Move the discussion ${
@@ -184,7 +264,7 @@
             onclick={() => (app.sourceSwapped = !app.sourceSwapped)}
             ><Icon name="swap" /></button
           >
-          {#if app.scope || app.fileTalk}
+          {#if talkTarget}
             <button
               class="tb-btn tip-end"
               data-tip="Close this and list what the file has"

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { answerBlocks, type AnswerPiece } from '$lib/discuss';
-  import type { AnswerRef } from '$lib/ipc';
-  import { app } from '$lib/state/app.svelte';
+  import type { AnswerRef, Thread } from '$lib/ipc';
+  import { discuss } from '$lib/state/discuss.svelte';
 
   // The text of one answer of a discussion. An agent writes an answer as
   // plain text with a few marks: backticks around names from the code, lines
@@ -12,7 +12,16 @@
   // core found to exist. Each is shown as a link that opens the file at that
   // line. A place that is not in `refs` stays plain, because it may not
   // exist.
-  let { text, refs = [] }: { text: string; refs?: AnswerRef[] } = $props();
+  //
+  // `thread` is the discussion the answer belongs to, or null for an answer
+  // that is still being written. A click on a link that leads to another
+  // file than the one the discussion is about pins the discussion, so that
+  // it stays on screen beside that file (`discuss.followRef`).
+  let {
+    text,
+    refs = [],
+    thread = null,
+  }: { text: string; refs?: AnswerRef[]; thread?: Thread | null } = $props();
   const blocks = $derived(answerBlocks(text, refs));
 </script>
 
@@ -20,7 +29,7 @@
   {#each pieces as piece}{#if piece.kind === 'ref'}<button
         class="ref inline"
         title="Open {piece.ref.path} at line {piece.ref.line}"
-        onclick={() => app.selectFile(piece.ref.path, piece.ref.line)}
+        onclick={() => discuss.followRef(thread, piece.ref)}
         >{piece.text}</button
       >{:else if piece.kind === 'code'}<code>{piece.text}</code
       >{:else}{piece.text}{/if}{/each}

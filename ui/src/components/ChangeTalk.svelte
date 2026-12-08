@@ -2,7 +2,9 @@
   import { shortHash } from '$lib/changes';
   import { changeLinesLabel, type Target } from '$lib/discuss';
   import { app } from '$lib/state/app.svelte';
+  import { discuss } from '$lib/state/discuss.svelte';
   import AskPanel from './AskPanel.svelte';
+  import Icon from './Icon.svelte';
 
   // The panel on the right of the diff view. It takes the place that
   // SourcePanel.svelte has beside the text of a file. It holds the
@@ -23,6 +25,12 @@
   // with the next question about the file, and are named beside the Ask
   // button until the question is sent or the user removes them.
   //
+  // The heading has a button with a speech bubble and a plus sign. A click
+  // on it starts another discussion about the same file or the same whole
+  // change, and puts the keyboard focus in the question box. The
+  // discussions that exist are kept. The button is disabled while the panel
+  // already shows a discussion that has no question yet.
+  //
   // The agent reads a change with git. An agent that cannot run git is not
   // asked, and a line says so.
   const shown = $derived(app.shownChange);
@@ -35,20 +43,36 @@
   const fileName = $derived(shown?.file.path?.split('/').pop() ?? '');
   const commit = $derived(shown?.whole?.commit ?? null);
   const noGit = $derived(app.activeAgent?.readsGit === false);
+  // What the discussions are about, as the heading says it.
+  const what = $derived(
+    whole
+      ? commit
+        ? `commit ${shortHash(commit)}`
+        : 'uncommitted changes'
+      : fileName,
+  );
 </script>
 
 <aside class="inspector source-panel">
   <section class="sp-section open first" style:flex="1 1 0">
     <div class="sp-head">
       <span class="sp-toggle"
-        >Discussion<span class="sp-what"
-          >{whole
-            ? commit
-              ? `commit ${shortHash(commit)}`
-              : 'uncommitted changes'
-            : fileName}</span
-        ></span
+        >Discussion<span class="sp-what">{what}</span></span
       >
+      {#if target}
+        {@const about = target}
+        {@const label = `New discussion about ${what}`}
+        <button
+          class="tb-btn tip-end"
+          data-tip={label}
+          aria-label={label}
+          disabled={!discuss.shown(about)}
+          onclick={() => {
+            discuss.startNew(about);
+            app.changeFocus++;
+          }}><Icon name="chat-new" /></button
+        >
+      {/if}
     </div>
     <div class="sp-body scope">
       {#if shown?.whole}

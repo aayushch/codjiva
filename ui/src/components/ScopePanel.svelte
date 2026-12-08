@@ -1,32 +1,49 @@
 <script lang="ts">
   import { FILE_KINDS, isStepped, kindWord, showsFilm } from '$lib/artifacts';
   import {
-    asMade,
-    sameScope,
+    fileNameOf,
     scopeLines,
     scopeTitle,
     type ShownNote,
     type Target,
   } from '$lib/discuss';
-  import { api, type ArtifactDetail, type FileKind } from '$lib/ipc';
+  import {
+    api,
+    type ArtifactDetail,
+    type FileKind,
+    type Thread,
+  } from '$lib/ipc';
   import { formatTime } from '$lib/tree';
   import { app, type MenuItem } from '$lib/state/app.svelte';
   import { discuss } from '$lib/state/discuss.svelte';
   import AskPanel from './AskPanel.svelte';
   import FilmPlayer from './FilmPlayer.svelte';
+  import Icon from './Icon.svelte';
   import VisualFrame from './VisualFrame.svelte';
 
   // The section of the panel beside the source view that is about selected
   // code. SourcePanel.svelte holds it.
   //
-  // While nothing is open (`app.scope` is null and `app.fileTalk` is
-  // false), it lists what the file has: the whole file, when there is a
-  // discussion about it, and the parts of the file that have a discussion
-  // or a visual. A click on one opens it.
+  // While nothing is open (`app.scope` and `app.talkFile` are null), it
+  // shows two lists, one above the other. A click on a row opens it.
+  //   - The pinned discussions, each with a pin in front of it. They are the
+  //     same beside every file (see `pinnedThreads` in state/app.svelte.ts).
+  //     A row names the discussion, and under the name the file and the
+  //     part of it that the discussion is about.
+  //   - What the file on screen has: the whole file, when there is a
+  //     discussion about it, and the parts of the file that have a
+  //     discussion or a visual.
   //
-  // While the whole file is open (`app.fileTalk`), it shows the discussion
-  // about the whole file (AskPanel.svelte). The "Discuss this file" button
+  // While a whole file is open (`app.talkFile`), it shows the discussion
+  // about that whole file (AskPanel.svelte). The "Discuss this file" button
   // of the toolbar opens it.
+  //
+  // The file on screen and the file of what is open. What is open is a part
+  // of the file on screen (`app.selected`), or that whole file, with one
+  // exception. A pinned discussion stays open when the user goes to another
+  // file. The part or the whole file that is open then belongs to a file
+  // that is not on screen. A link above the discussion names that file, and
+  // a click on it goes there.
   //
   // While a part is open, it shows from top to bottom:
   //   - the lines the part is on, and a sentence when its code has changed
@@ -49,18 +66,30 @@
   // shape of the stage (`frameMax`), and the discussion gets what is left.
   // In a low section both shrink to a least height, and below that the
   // section scrolls.
+  // The file on screen.
   const path = $derived(app.selected ?? '');
   const scopes = $derived(discuss.scopesIn(path));
   const scope = $derived(app.scope);
-  const now = $derived(
-    scope
-      ? (scopes.find((one) => sameScope(one.scope, scope))?.now ??
-          asMade(scope))
-      : null,
+  const now = $derived(scope ? discuss.nowOf(scope) : null);
+  // The name of the file that the open part belongs to, when that file is
+  // not the file on screen. Empty otherwise.
+  const scopeElsewhere = $derived(
+    scope && scope.path !== path ? fileNameOf(scope.path) : '',
   );
-  // The discussions about the whole file.
-  const fileTarget = $derived<Target>({ path, file: true });
-  const fileThreads = $derived(discuss.threadsFor(fileTarget));
+  // The discussions about the whole file on screen, for the list.
+  const fileThreads = $derived(discuss.threadsFor({ path, file: true }));
+  // The whole file that is open, as a target, or null.
+  const fileTarget = $derived<Target | null>(
+    app.talkFile ? { path: app.talkFile, file: true } : null,
+  );
+
+  // What a pinned discussion is about, for its row in the list: the name
+  // of its file, and for a discussion about a part of the file the name or
+  // the lines of that part.
+  const pinnedWhere = (thread: Thread) =>
+    thread.scope
+      ? `${fileNameOf(thread.scope.path)} › ${scopeTitle(thread.scope, thread.scopeNow)}`
+      : `${fileNameOf(thread.path)} · whole file`;
   const made = $derived(scope ? app.scopeArtifacts(scope) : []);
   const shown = $derived(
     made.find((one) => one.id === app.scopeArtifactId) ?? null,
@@ -120,7 +149,12 @@
 
   const target = $derived<Target | null>(
     scope
-      ? { path, scope, artifact: shown, version: shown?.currentVersion }
+      ? {
+          path: scope.path,
+          scope,
+          artifact: shown,
+          version: shown?.currentVersion,
+        }
       : null,
   );
   const thread = $derived(target ? discuss.shown(target) : null);
@@ -181,9 +215,14 @@
     <p class="scope-where">
       <button
         class="ref inline"
-        title="Show these lines in the code"
-        onclick={() => app.selectFile(path, now.startLine)}
-        >{now.startLine === now.endLine ? 'Line' : 'Lines'}
+        title={scopeElsewhere
+          ? `Open ${scope.path} at these lines`
+          : 'Show these lines in the code'}
+        onclick={() => app.selectFile(scope.path, now.startLine)}
+        >{scopeElsewhere ? `${scopeElsewhere} · ` : ''}{now.startLine ===
+        now.endLine
+          ? 'Line'
+          : 'Lines'}
         {scopeLines(scope, now)}</button
       >
       {#if STATE[now.state]}<span class="scope-state">{STATE[now.state]}</span
@@ -262,12 +301,36 @@
       focus={app.scopeFocus}
     />
   </div>
-{:else if app.fileTalk}
+{:else if fileTarget}
+  {@const home = fileTarget.path}
   <div class="scope-open">
+    {#if home !== path}
+      <p class="scope-where">
+        <button
+          class="ref inline"
+          title="Open {home}"
+          onclick={() => app.selectFile(home)}>{fileNameOf(home)}</button
+        >
+      </p>
+    {/if}
     <AskPanel target={fileTarget} focus={app.scopeFocus} />
   </div>
 {:else}
   <div class="scope-list">
+    {#each discuss.pinned as thread (thread.id)}
+      <button
+        class="nav-row scope-row pinned"
+        title="Open this pinned discussion"
+        onclick={() => discuss.open(thread)}
+      >
+        <span class="nav-where"
+          ><Icon name="pin" size={12} /><span class="pinned-title"
+            >{thread.title}</span
+          ></span
+        >
+        <span class="muted">{pinnedWhere(thread)}</span>
+      </button>
+    {/each}
     {#if fileThreads.length}
       <button class="nav-row scope-row" onclick={() => app.openFileTalk()}>
         <span class="nav-where">Whole file</span>

@@ -109,7 +109,9 @@
   // type, the bar lets the user choose between the selected lines and the
   // whole definition. A right-click on the selection offers the same.
   //   - Code that has a discussion or a visual has a mark in front of its
-  //     first line. A click on the mark opens it in the panel.
+  //     first line: a speech bubble for a discussion, and a small diagram
+  //     for a visual without a discussion. A click on the mark opens it in
+  //     the panel.
   //   - The lines of the code that is open in the panel have a tinted
   //     background.
   //
@@ -1614,6 +1616,7 @@
               <span class="source-mark"
                 >{#if found}<button
                     class="scope-mark tip-start"
+                    class:talk={found.some((one) => one.threads.length > 0)}
                     class:visual={found.some((one) => one.artifacts.length > 0)}
                     class:lost={found.every((one) => one.now.state === 'lost')}
                     class:on={found.some((one) =>

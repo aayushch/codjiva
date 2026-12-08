@@ -12,6 +12,7 @@
   import { app } from '$lib/state/app.svelte';
   import { discuss } from '$lib/state/discuss.svelte';
   import AnswerText from './AnswerText.svelte';
+  import Icon from './Icon.svelte';
 
   // The discussion about a visual, a part of a file, a whole file or a
   // change: the questions the user asked, the answers, and the box in which
@@ -37,10 +38,19 @@
   //   - `focus` is a number. The question box takes the keyboard focus
   //     whenever it changes.
   //
-  // A target can have several discussions. The newest is shown, a menu
-  // chooses another, and "New discussion" starts one. A question continues
+  // A target can have several discussions. The newest is shown, and a menu
+  // chooses another. The row above the messages names the discussion on
+  // show and has the button that deletes it. The button that starts another
+  // discussion is not in this component. It is in the heading of the panel
+  // that renders this component (SourcePanel.svelte, ChangeTalk.svelte and
+  // Inspector.svelte), and it calls `discuss.startNew`. A question continues
   // the conversation the agent already has about the target, so it is
   // answered by an agent that has read the code.
+  //
+  // Deleting takes two clicks. The first click gives the delete button the
+  // class `armed` and changes its label to "Click again to delete". The
+  // second click deletes the discussion. The button is no longer armed when
+  // it loses the keyboard focus.
   //
   // Notes. An answer about a visual can put notes on parts of it. They are
   // listed under the answer, and a click on one shows it on the visual. A
@@ -107,7 +117,8 @@
 
   let box: HTMLTextAreaElement | undefined = $state();
   let log: HTMLDivElement | undefined = $state();
-  // A second click on the delete button confirms it.
+  // True after the first click on the delete button, until the second
+  // click or until the button loses the keyboard focus.
   let confirming = $state(false);
 
   function send() {
@@ -241,28 +252,21 @@
         <span class="ask-title" title={thread.title}>{thread.title}</span>
       {/if}
       {#if thread}
+        {@const label = confirming
+          ? 'Click again to delete this discussion and its notes'
+          : 'Delete this discussion'}
         <button
-          class="btn small"
-          title="Start another discussion about this {word}"
-          onclick={() => {
-            discuss.startNew(target);
-            box?.focus();
-          }}>New</button
-        >
-        <button
-          class="btn small"
+          class="tb-btn tip-end"
           class:armed={confirming}
-          title={confirming
-            ? 'Click again to delete this discussion and its notes'
-            : 'Delete this discussion'}
+          data-tip={label}
+          aria-label={label}
           disabled={!!pending}
           onclick={() => {
             if (!confirming) return void (confirming = true);
             confirming = false;
             discuss.deleteThread(thread.id);
           }}
-          onblur={() => (confirming = false)}
-          >{confirming ? 'Delete?' : 'Delete'}</button
+          onblur={() => (confirming = false)}><Icon name="trash" /></button
         >
       {/if}
     </div>
@@ -324,7 +328,7 @@
           <div class="ask-who">
             {message.author}{message.model ? ' · ' + message.model : ''}
           </div>
-          <AnswerText text={message.text} refs={message.refs ?? []} />
+          <AnswerText text={message.text} refs={message.refs ?? []} {thread} />
           {#each message.notes ?? [] as raw (raw.id)}
             {@const note = notes.find((one) => one.id === raw.id)}
             {#if note}

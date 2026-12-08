@@ -90,6 +90,25 @@ export const changeRefKey = (change: ChangeRef): string =>
 export const isFileThread = (thread: Thread): boolean =>
   !thread.scope && !thread.artifactId && !thread.change && !!thread.path;
 
+// True for a discussion about code: about a part of a file, or about a
+// whole file. A discussion about a visual or about a change is not. Only a
+// discussion about code can be pinned (see `pinnedThreads` in
+// state/app.svelte.ts).
+export const isCodeThread = (thread: Thread): boolean =>
+  !!thread.scope || isFileThread(thread);
+
+// What a discussion about code is about, as the panel beside the source
+// view opens it: the part of the file, or the whole file.
+export const targetOfThread = (thread: Thread): Target =>
+  thread.scope
+    ? { path: thread.scope.path, scope: thread.scope }
+    : { path: thread.path, file: true };
+
+// The last part of the path `path`: the name of the file without its
+// folders.
+export const fileNameOf = (path: string): string =>
+  path.split('/').pop() ?? path;
+
 // Which lines of a change are selected, as a few words for the user, such
 // as "old 4–6, new 9". The numbers are those of `lines`.
 export function changeLinesLabel(lines: ChangeLines): string {

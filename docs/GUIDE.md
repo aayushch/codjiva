@@ -92,8 +92,9 @@ The **Ask** tab of the inspector holds the discussions about the blueprint, film
   that moment and pauses.
 - **Change the blueprint from this…** under the last answer starts a job that makes a new version. The agent
   is given the discussion with your instruction.
-- **Several discussions.** **New** starts another discussion about the same picture, and **Delete** removes
-  one with its notes.
+- **Several discussions.** The button with a speech bubble and a plus sign, in the heading of the panel,
+  starts another discussion about the same picture. The bin button beside the name of a discussion removes
+  it with its notes, on the second click.
 - **One question at a time.** A second question cannot be sent until the first is answered. A question
   about a picture cannot be sent while a job is making a new version of it. **Stop** ends a question that is
   being answered.
@@ -216,9 +217,16 @@ A discussion or a picture can be about a part of a file: one function, one type,
 - **Visualise** makes any of the six views of only that code. The agent still reads the whole file, and
   draws the part. The picture is shown in the panel on the right, above the discussion, and an answer can
   put notes on it.
-- **Marks.** A line that starts code with a discussion or a picture has a mark in the margin. A click on
-  the mark opens that code in the panel, and its lines are tinted. With nothing open, the panel lists what
-  the file has.
+- **Marks.** A line that starts code with a discussion has a speech bubble in the margin. The bubble is
+  filled when the code also has a picture. Code that has only a picture has a small diagram there. A click
+  on the mark opens that code in the panel, and its lines are tinted. With nothing open, the panel lists
+  what the file has.
+- **Pinned discussions.** A discussion is closed when you go to another file. A pinned discussion stays
+  open, and the panel lists it beside every file. The pin button in the heading of the panel pins the
+  discussion on show and takes the pin away. A click on a link in an answer that leads to another file
+  pins the discussion for you, so the answer stays beside the code it sent you to. The link above a pinned
+  discussion goes back to the code it is about. Pins are kept on this computer and are not written into
+  the folder.
 - **Two sections.** The panel shows the definitions and references of a clicked name in one section and the
   open discussion or picture in the other. Drag the line between them to give one more room. A button swaps
   them. Drag the panel's edge to make it as wide as you need, up to a narrow strip that is left for the

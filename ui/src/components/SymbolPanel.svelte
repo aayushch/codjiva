@@ -201,7 +201,9 @@
     {/if}
 
     {#if lookup.typeName}
-      <div class="kicker">Type · {lookup.typeName}</div>
+      <div class="kicker">
+        Type · <span class="kicker-code">{lookup.typeName}</span>
+      </div>
       {#each lookup.types as target (`${target.path}:${target.line}:${target.column}`)}
         {@render place(target, lookup.typeName)}
       {/each}

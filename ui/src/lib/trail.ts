@@ -10,6 +10,11 @@
 //   - A stop with a parent is a place the user came to by following a name:
 //     to its definition, to its declaration, or to one of its references.
 //     Its parent is the stop the user followed the name from.
+//   - A stop with a parent can also be a place the user came to by a click
+//     on a link in an answer of a discussion about code. Its parent is the
+//     stop of the file the discussion is about, wherever the user was when
+//     they clicked. So all the places one discussion led to are listed
+//     together under that file.
 // One stop is the current one: the stop the user is at.
 //
 // Going back to an earlier stop and following another name from there adds
@@ -29,7 +34,10 @@
 //   - `declaration`: the user went to the declaration of a name, such as a
 //     prototype in a C header.
 //   - `reference`: the user went to a place where a name is used.
-export type TrailHow = 'opened' | 'definition' | 'declaration' | 'reference';
+//   - `discussion`: the user clicked a link to the place in an answer of a
+//     discussion about code.
+export type TrailHow =
+  'opened' | 'definition' | 'declaration' | 'reference' | 'discussion';
 
 export type TrailStop = {
   // A number that names the stop. No two stops of a trail share it.
@@ -42,14 +50,19 @@ export type TrailStop = {
   // The line the user arrived at, counted from 1, or null for a file the
   // user opened.
   line: number | null;
-  // The code of that line, or an empty text when `line` is null.
+  // The code of that line. It is an empty text when `line` is null. It is
+  // also empty for a stop with the `how` `discussion`, because a link in an
+  // answer names a line and does not carry its code.
   text: string;
   // The name the user followed to come here, or null for a file the user
-  // opened.
+  // opened. For a stop with the `how` `discussion` it is the title of the
+  // discussion.
   name: string | null;
   how: TrailHow;
   // The line of the parent's file on which the user followed the name, or
-  // null when the stop has no parent.
+  // null when the stop has no parent. For a stop with the `how`
+  // `discussion` it is the first line of the code the discussion is about,
+  // or null when the discussion is about the whole file.
   fromLine: number | null;
   // When the stop last became the current one, as a number that grows with
   // every change of the current stop. A stop that was current later has a
@@ -84,6 +97,7 @@ const HOWS: readonly unknown[] = [
   'definition',
   'declaration',
   'reference',
+  'discussion',
 ];
 const isCount = (value: unknown): value is number =>
   typeof value === 'number' && Number.isInteger(value) && value > 0;
@@ -215,21 +229,22 @@ export function opened(trail: Trail, path: string): Trail {
   });
 }
 
-// Where the user came to by following a name, for `followed`.
+// Where the user came to by following a name or a link of a discussion,
+// for `followed`. The fields are those of `TrailStop`.
 export type Followed = {
   path: string;
   line: number;
   text: string;
   name: string;
   how: Exclude<TrailHow, 'opened'>;
-  fromLine: number;
+  fromLine: number | null;
 };
 
-// The trail after the user followed a name from the stop `parent` to the
-// place `to`. The place becomes a stop under `parent` and the current
-// stop. If `parent` already has a stop for that line of that file, that
-// stop becomes the current one and no stop is added. Returns `trail`
-// itself when it has no stop `parent`.
+// The trail after the user followed a name, or a link of a discussion, from
+// the stop `parent` to the place `to`. The place becomes a stop under
+// `parent` and the current stop. If `parent` already has a stop for that line
+// of that file, that  stop becomes the current one and no stop is added.
+// Returns `trail` itself when it has no stop `parent`.
 export function followed(trail: Trail, parent: number, to: Followed): Trail {
   if (!stopById(trail, parent)) return trail;
   const same = trail.stops.find(
@@ -461,6 +476,7 @@ const HOW_TAGS: Record<TrailHow, string> = {
   definition: '',
   declaration: 'declared',
   reference: 'used',
+  discussion: 'cited',
 };
 export const howTag = (how: TrailHow): string => HOW_TAGS[how] ?? '';
 
@@ -474,20 +490,36 @@ const nameOfFile = (path: string) => path.slice(path.lastIndexOf('/') + 1);
 //     opened.
 //   - `hint` is one sentence on how the user came there, with the whole
 //     path, for the label that appears over the row.
+// A stop the user came to through a link of a discussion is shown by its
+// place, because every stop of one discussion has the same title.
+//   - `title` is the file and the line, such as `store.go:77`.
+//   - `where` is empty, so that the narrow list has room for all of
+//     `title` with the line.
+//   - `hint` names the discussion by its title, and the code the
+//     discussion is about.
 export function stopLabel(
   stop: TrailStop,
   parent: TrailStop | null,
 ): { title: string; where: string; hint: string } {
   const file = nameOfFile(stop.path);
+  const folder = stop.path.slice(
+    0,
+    Math.max(0, stop.path.length - file.length - 1),
+  );
   if (stop.name == null || stop.line == null)
+    return { title: file, where: folder, hint: `${stop.path}, opened` };
+  if (stop.how === 'discussion') {
+    const about = !parent
+      ? ''
+      : stop.fromLine != null
+        ? `, which is about ${nameOfFile(parent.path)}:${stop.fromLine}`
+        : `, which is about ${nameOfFile(parent.path)}`;
     return {
-      title: file,
-      where: stop.path.slice(
-        0,
-        Math.max(0, stop.path.length - file.length - 1),
-      ),
-      hint: `${stop.path}, opened`,
+      title: `${file}:${stop.line}`,
+      where: '',
+      hint: `${stop.path}:${stop.line}, cited in the discussion "${stop.name}"${about}`,
     };
+  }
   const what =
     stop.how === 'reference'
       ? 'a use'

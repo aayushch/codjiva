@@ -1840,6 +1840,15 @@ button.log-command:hover {
 .symbol-head .kicker {
   margin: 0;
 }
+/* A name from the code inside a `.kicker` heading, such as the type of the
+   selected name. A `.kicker` is in capitals, and a name from the code is
+   shown as the code writes it, because `Float` and `float` can be different
+   names. */
+.kicker-code {
+  letter-spacing: 0;
+  text-transform: none;
+  overflow-wrap: anywhere;
+}
 .symbol-panel h3 {
   margin-top: 6px;
   overflow-wrap: anywhere;
@@ -3853,6 +3862,11 @@ iframe {
   background: var(--shell-button);
   color: var(--second);
 }
+/* The button that starts another discussion, at the right end of the row. */
+.insp-tabs .insp-new {
+  margin-left: auto;
+  align-self: center;
+}
 .insp-tabs .count {
   margin-left: 6px;
   padding: 0 5px;
@@ -3913,8 +3927,10 @@ iframe {
   text-overflow: ellipsis;
   color: var(--second);
 }
-.ask-head .btn.armed {
-  border-color: var(--main);
+/* The delete button after its first click, while a second click deletes the
+   discussion. */
+.ask-head .tb-btn.armed {
+  background: var(--shell-button);
   color: var(--main);
 }
 .ask-notes {
@@ -4622,6 +4638,29 @@ button.outline-fold:hover {
 .scope-list .scope-row.lost {
   opacity: 0.6;
 }
+/* The row of a pinned discussion in the list (ScopePanel.svelte). Its first
+   line is a pin and the name of the discussion, which is cut off with an
+   ellipsis when it is wider than the panel. A line separates the pinned
+   discussions from the rows of the file on screen that follow them. */
+.scope-list .scope-row.pinned .nav-where {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.scope-list .scope-row.pinned .ico {
+  flex: none;
+}
+.scope-list .pinned-title {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.scope-list .scope-row.pinned + :not(.pinned) {
+  margin-top: 6px;
+  border-top: 1px solid var(--shell-border-soft);
+  padding-top: 8px;
+}
 
 /* ---------- a file shown rendered (PreviewView.svelte) ----------
    The area takes the place of the source view. A picture is in its middle
@@ -5068,10 +5107,23 @@ button.outline-fold:hover {
   user-select: none;
   -webkit-user-select: none;
 }
-/* The mark: a small rounded bar. It is filled when the code has a visual, and
-   an outline when it only has a discussion. The mark of code that is no
-   longer in the file as it was is faint. */
+/* The mark in front of the first line of code that has a discussion or a
+   visual. It is a button as large as the column, and `::before` draws a
+   glyph of 12 by 12 pixels in the middle of it. The glyph is an SVG picture
+   that is used as a mask, so it has the colour of `background`.
+     - Code that has a discussion and no visual (`.talk`): the outline of a
+       speech bubble.
+     - Code that has a discussion and a visual (`.talk.visual`): a filled
+       speech bubble.
+     - Code that has a visual and no discussion (`.visual`): a small diagram,
+       one box with lines to two boxes.
+   The glyph has the colour `--main` while the pointer is over the mark and
+   while its code is open in the panel (`.on`). The mark of code that is no
+   longer in the file as it was (`.lost`) is faint. */
 .scope-mark {
+  --bubble: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.6' stroke-linejoin='round'%3E%3Cpath d='M4 2.5h8A2.25 2.25 0 0 1 14.25 4.75v4A2.25 2.25 0 0 1 12 11H8.25L4.75 14v-3H4A2.25 2.25 0 0 1 1.75 8.75v-4A2.25 2.25 0 0 1 4 2.5z'/%3E%3C/svg%3E");
+  --bubble-filled: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='black' stroke='black' stroke-width='1.6' stroke-linejoin='round'%3E%3Cpath d='M4 2.5h8A2.25 2.25 0 0 1 14.25 4.75v4A2.25 2.25 0 0 1 12 11H8.25L4.75 14v-3H4A2.25 2.25 0 0 1 1.75 8.75v-4A2.25 2.25 0 0 1 4 2.5z'/%3E%3C/svg%3E");
+  --diagram: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.6' stroke-linejoin='round'%3E%3Cpath d='M1.5 6h4v4h-4z M10.5 2h4v4h-4z M10.5 10h4v4h-4z M5.5 8H8 M10.5 4H8v8h2.5'/%3E%3C/svg%3E");
   position: relative;
   display: block;
   width: 16px;
@@ -5084,23 +5136,24 @@ button.outline-fold:hover {
 .scope-mark::before {
   content: '';
   position: absolute;
-  left: 5px;
-  top: 5px;
-  width: 6px;
-  height: 10px;
-  box-sizing: border-box;
-  border: 1.5px solid var(--accent);
-  border-radius: 3px;
-}
-.scope-mark.visual::before {
+  left: 2px;
+  top: calc((var(--source-line-height, 20px) - 12px) / 2);
+  width: 12px;
+  height: 12px;
   background: var(--accent);
+  -webkit-mask: var(--bubble) center / contain no-repeat;
+  mask: var(--bubble) center / contain no-repeat;
+}
+.scope-mark.talk.visual::before {
+  -webkit-mask-image: var(--bubble-filled);
+  mask-image: var(--bubble-filled);
+}
+.scope-mark.visual:not(.talk)::before {
+  -webkit-mask-image: var(--diagram);
+  mask-image: var(--diagram);
 }
 .scope-mark:hover::before,
 .scope-mark.on::before {
-  border-color: var(--main);
-}
-.scope-mark.visual:hover::before,
-.scope-mark.visual.on::before {
   background: var(--main);
 }
 .scope-mark.lost::before {

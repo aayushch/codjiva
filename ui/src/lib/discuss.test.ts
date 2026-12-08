@@ -2,12 +2,15 @@ import { describe, expect, it } from 'vitest';
 import {
   answerBlocks,
   changeLinesLabel,
+  fileNameOf,
+  isCodeThread,
   notesOf,
   olderThan,
   scopeLines,
   scopeTitle,
   scopesOf,
   targetKey,
+  targetOfThread,
   threadsOf,
 } from './discuss';
 import type { ArtifactSummary, ChangeRef, Scope, Thread } from './ipc';
@@ -47,6 +50,40 @@ const artifact = (id: string, rest: Partial<ArtifactSummary>) =>
     ports: [],
     ...rest,
   }) satisfies ArtifactSummary;
+
+describe('isCodeThread and targetOfThread', () => {
+  const part = scope('l4_9', 4, 9);
+  it('counts a discussion about a part of a file or a whole file as about code', () => {
+    expect(isCodeThread(thread('t1', { scope: part }))).toBe(true);
+    expect(isCodeThread(thread('t2', {}))).toBe(true);
+    expect(isCodeThread(thread('t3', { artifactId: 'visual-1' }))).toBe(false);
+    expect(
+      isCodeThread(thread('t4', { path: '', change: { commit: 'abc' } })),
+    ).toBe(false);
+  });
+  it('gives the part of the file, or the whole file, as the target', () => {
+    expect(targetOfThread(thread('t1', { scope: part }))).toEqual({
+      path: 'queue.go',
+      scope: part,
+    });
+    expect(targetOfThread(thread('t2', { path: 'a/b/queue.go' }))).toEqual({
+      path: 'a/b/queue.go',
+      file: true,
+    });
+  });
+  it('finds a discussion again through its target', () => {
+    const all = [thread('t1', { scope: part }), thread('t2', {})];
+    for (const one of all)
+      expect(threadsOf(all, targetOfThread(one))).toEqual([one]);
+  });
+});
+
+describe('fileNameOf', () => {
+  it('gives the last part of a path', () => {
+    expect(fileNameOf('internal/orders/handler.go')).toBe('handler.go');
+    expect(fileNameOf('Makefile')).toBe('Makefile');
+  });
+});
 
 describe('olderThan', () => {
   it('compares version numbers part by part', () => {

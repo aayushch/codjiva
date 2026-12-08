@@ -1175,6 +1175,7 @@ export const mockApi: Api = {
         selected: null,
         bookmarks: {},
         pins: {},
+        pinnedThreads: [],
         logFiles: [],
         trail: null,
       }
@@ -2543,6 +2544,9 @@ export const mockApi: Api = {
   //   - A question about a film gets a note at the moment the film is at.
   //   - A question with the word "fail" in it is refused, as it is when the
   //     agent reports an error.
+  //   - A question with the word "elsewhere" in it gets an answer that also
+  //     names a line of another file, `internal/orders/store.go:6`, which is
+  //     among its `refs`.
   async threadAsk(request, askId, onEvent) {
     (window as any).__mockLastAsk = request;
     const number = ++mockAsksStarted;
@@ -2620,11 +2624,14 @@ export const mockApi: Api = {
           ? ` You selected ${selected.text.split('\n').length} lines.`
           : '')
       : '';
+    const other = 'internal/orders/store.go:6';
+    const elsewhere = !change && /\belsewhere\b/i.test(request.text);
     const text = change
       ? changeText
       : `${what} queues the order and flushes when the batch is full, see \`${place}\`.\n\n` +
         '- It refuses an order that is not valid.\n' +
-        `- It asks \`limiter\` first, which is not at \`${path}:9000\`.`;
+        `- It asks \`limiter\` first, which is not at \`${path}:9000\`.` +
+        (elsewhere ? `\n\nThe batch is written through \`${other}\`.` : '');
     onEvent({ type: 'text', text });
     const nodes = shown
       ? (mockDetail(shown, shown.currentVersion).definition?.nodes ?? [])
@@ -2695,7 +2702,12 @@ export const mockApi: Api = {
         model: 'mock-model',
         refs: change
           ? []
-          : [{ text: place, path: place.split(':')[0], line: 20 }],
+          : [
+              { text: place, path: place.split(':')[0], line: 20 },
+              ...(elsewhere
+                ? [{ text: other, path: other.split(':')[0], line: 6 }]
+                : []),
+            ],
         notes,
       },
     ];

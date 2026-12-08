@@ -23,6 +23,10 @@
   //   - A place the user came to by following a name is a row below the
   //     row it was followed from. It shows the name, and the file and the
   //     line the name led to.
+  //   - A place the user came to by a click on a link in an answer of a
+  //     discussion is a row below the file the discussion is about. It
+  //     shows the file and the line of the place and the tag "cited".
+  //     The label that appears over the row names the discussion.
   // The row of the stop the user is at is drawn as chosen. A click on a row
   // goes to that stop. A row with a line has a pin button, which pins that
   // line, or removes the pin when the line is pinned. The button in the

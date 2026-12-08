@@ -38,6 +38,9 @@ export type Bookmark = { line: number; text: string };
 // a bookmark. The Trail tab of the sidebar lists the pinned lines of every
 // file together.
 //
+// `pinnedThreads` are the ids of the discussions the user pinned (see
+// `pinnedThreads` in lib/state/app.svelte.ts).
+//
 // `trail` is the code trail of the workspace (the type `Trail` in
 // lib/trail.ts), or null for a workspace that has none. It has the type
 // `unknown` because the core returns whatever the settings file holds for
@@ -50,6 +53,7 @@ export type WorkspaceSession = {
   selected: string | null;
   bookmarks: Record<string, Bookmark[]>;
   pins: Record<string, Bookmark[]>;
+  pinnedThreads: string[];
   logFiles: string[];
   trail: unknown;
 };

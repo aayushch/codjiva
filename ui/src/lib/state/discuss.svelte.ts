@@ -6,6 +6,13 @@
 // of a file, a whole file, a change, or a visual. A target can have several
 // discussions. One of them is on show, and the user can start another.
 //
+// Pinned discussions. The user can pin a discussion about code. A pinned
+// discussion stays open in the panel beside the source view when the user
+// goes to another file, and the panel lists it beside every file. The ids
+// of the pinned discussions are `app.pinnedThreads`, where the comment says
+// what pinning does. This module has the functions that pin, open and list
+// them: `togglePin`, `followRef`, `open` and `pinned`.
+//
 // Notes. An answer can put notes on the visual that was on screen. The
 // frame that shows a visual asks `notesFor` for the notes of its artifact and
 // sends them to the visual, which draws them (see VisualFrame.svelte and
@@ -13,19 +20,26 @@
 
 import {
   api,
+  type AnswerRef,
   type AppError,
   type ArtifactSummary,
   type AskAbout,
   type AskRequest,
   type ChangeRef,
+  type Scope,
   type ScopeCandidates,
+  type ScopeNow,
   type Thread,
 } from '$lib/ipc';
 import { kindWord, PIPELINE_PREFIX } from '$lib/artifacts';
 import {
+  asMade,
+  isCodeThread,
   notesOf,
+  sameScope,
   scopesOf,
   targetKey,
+  targetOfThread,
   threadsOf,
   type FileScope,
   type ShownNote,
@@ -151,6 +165,102 @@ class DiscussState {
     return scopesOf(this.threads, app.artifacts, path);
   }
 
+  // Where the part `scope` is in its file now. A part that no discussion
+  // and no visual has located yet is taken to be on the lines it was made
+  // on.
+  nowOf(scope: Scope): ScopeNow {
+    return (
+      this.scopesIn(scope.path).find((one) => sameScope(one.scope, scope))
+        ?.now ?? asMade(scope)
+    );
+  }
+
+  // What is open in the panel beside the source view, as a target: the
+  // open part of a file (`app.scope`), or the whole file `app.talkFile`.
+  // Null while the panel lists what the file on screen has.
+  openTarget = $derived<Target | null>(
+    app.scope
+      ? { path: app.scope.path, scope: app.scope }
+      : app.talkFile
+        ? { path: app.talkFile, file: true }
+        : null,
+  );
+
+  // The pinned discussions that exist, in the order of `threads`.
+  pinned = $derived(
+    this.threads.filter((one) => app.pinnedThreads.includes(one.id)),
+  );
+
+  isPinned(id: string): boolean {
+    return app.pinnedThreads.includes(id);
+  }
+
+  // Pins the discussion with the id `id`, or takes its pin away when it is
+  // pinned.
+  togglePin(id: string) {
+    if (this.isPinned(id)) app.unpinThread(id);
+    else app.pinThread(id);
+  }
+
+  // True when the discussion on show in the panel beside the source view
+  // is pinned. `app.openTalkPinned` is this function (see the end of this
+  // file).
+  openIsPinned(): boolean {
+    const thread = this.openTarget ? this.shown(this.openTarget) : null;
+    return !!thread && this.isPinned(thread.id);
+  }
+
+  // Shows the discussion `thread` in the panel beside the source view,
+  // whatever file is on screen: the panel opens the part of the file, or
+  // the whole file, that the discussion is about, with this discussion on
+  // show. The file on screen stays the same. Nothing happens for a
+  // discussion about a visual or about a change, which that panel does not
+  // show.
+  open(thread: Thread) {
+    if (!isCodeThread(thread)) return;
+    if (thread.scope) app.openScope(thread.scope);
+    else app.openFileTalk(thread.path, false);
+    this.choose(targetOfThread(thread), thread.id);
+  }
+
+  // Goes to the place `ref` that an answer of the discussion `thread`
+  // names: selects its file and shows its line.
+  //
+  // Pinning. The discussion is pinned first when it is about code and the
+  // place is in another file than the one the discussion is about. It is
+  // then also opened in the panel beside the source view. Both together
+  // keep the discussion on screen beside the file the user goes to. A place
+  // in the discussion's own file pins nothing.
+  //
+  // The code trail. For a discussion about code, the place becomes a stop
+  // of the trail under the file the discussion is about (see `TrailVia` in
+  // app.svelte.ts). The stop has the title of the discussion as its name.
+  //
+  // A discussion about a visual or about a change is not pinned, and its
+  // links add no such stop. The file is then selected as if the user had
+  // opened it. The same holds for an answer that is still being written
+  // (`thread` is null).
+  followRef(thread: Thread | null, ref: AnswerRef) {
+    if (!thread || !isCodeThread(thread))
+      return app.selectFile(ref.path, ref.line);
+    if (ref.path !== thread.path) {
+      app.pinThread(thread.id);
+      this.open(thread);
+    }
+    return app.selectFile(ref.path, ref.line, undefined, {
+      kind: 'discussion',
+      from: thread.path,
+      to: {
+        path: ref.path,
+        line: ref.line,
+        text: '',
+        name: thread.title,
+        how: 'discussion',
+        fromLine: thread.scope ? this.nowOf(thread.scope).startLine : null,
+      },
+    });
+  }
+
   // Asks `text` about `target`, in the discussion the target shows or in a
   // new one. `about` says what the user was looking at: the part that was
   // selected, or the moment of a film.
@@ -247,11 +357,13 @@ class DiscussState {
     if (this.pending) api.jobCancel(this.pending.askId).catch(() => {});
   }
 
-  // Deletes a discussion, and with it the notes its answers put on visuals.
+  // Deletes a discussion, and with it the notes its answers put on visuals
+  // and its pin.
   async deleteThread(id: string) {
     try {
       await api.threadDelete(id);
       this.threads = this.threads.filter((one) => one.id !== id);
+      app.unpinThread(id);
     } catch (error) {
       app.fail(error);
     }
@@ -340,3 +452,7 @@ class DiscussState {
 }
 
 export const discuss = new DiscussState();
+
+// `app` asks this when the user goes to another file, to know whether the
+// open discussion stays (see `openTalkPinned` in app.svelte.ts).
+app.openTalkPinned = () => discuss.openIsPinned();

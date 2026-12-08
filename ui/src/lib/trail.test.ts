@@ -5,6 +5,7 @@ import {
   fileAfter,
   fileBefore,
   followed,
+  howTag,
   opened,
   removed,
   stopBack,
@@ -260,6 +261,58 @@ describe('stopLabel', () => {
       where: 'store.go:6',
       hint: `${STORE}:6, the definition of WriteBatch, followed from handler.go:37`,
     });
+  });
+});
+
+describe('a stop from a link of a discussion', () => {
+  // The place a link in an answer names, for a discussion about lines of
+  // the handler that start at line 21.
+  const link = (path: string, line: number): Followed => ({
+    path,
+    line,
+    text: '',
+    name: 'Why is the order checked first?',
+    how: 'discussion',
+    fromLine: 21,
+  });
+
+  it('is listed by its place and names the discussion in its hint', () => {
+    const file = opened(emptyTrail(), HANDLER);
+    const trail = followed(file, file.current!, link(STORE, 6));
+    const stop = currentStop(trail)!;
+    expect(howTag(stop.how)).toBe('cited');
+    expect(stopLabel(stop, stopBack(trail))).toEqual({
+      title: 'store.go:6',
+      where: '',
+      hint: `${STORE}:6, cited in the discussion "Why is the order checked first?", which is about handler.go:21`,
+    });
+  });
+
+  it('names only the file when the discussion is about a whole file', () => {
+    const file = opened(emptyTrail(), HANDLER);
+    const trail = followed(file, file.current!, {
+      ...link(STORE, 6),
+      fromLine: null,
+    });
+    expect(stopLabel(currentStop(trail)!, stopBack(trail)).hint).toBe(
+      `${STORE}:6, cited in the discussion "Why is the order checked first?", which is about handler.go`,
+    );
+  });
+
+  it('is one stop for one place, however often the link is clicked', () => {
+    const file = opened(emptyTrail(), HANDLER);
+    const once = followed(file, file.current!, link(STORE, 6));
+    const other = followed(once, file.current!, link(LIMITER, 5));
+    const again = followed(other, file.current!, link(STORE, 6));
+    expect(again.stops).toHaveLength(3);
+    expect(currentStop(again)!.path).toBe(STORE);
+  });
+
+  it('is found by the title of its discussion and is read again when saved', () => {
+    const file = opened(emptyTrail(), HANDLER);
+    const trail = followed(file, file.current!, link(STORE, 6));
+    expect(trailFound(trail, 'checked first').matches.size).toBe(1);
+    expect(trailFromSaved(JSON.parse(JSON.stringify(trail)))).toEqual(trail);
   });
 });
 

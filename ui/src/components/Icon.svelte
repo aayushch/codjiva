@@ -31,6 +31,8 @@
     | 'swap'
     | 'pair'
     | 'chat'
+    | 'chat-new'
+    | 'trash'
     | 'collapse'
     | 'expand'
     | 'bookmark'
@@ -107,6 +109,13 @@
     pair: 'M3 5h10 M10.5 2.5 13 5l-2.5 2.5 M13 11H3 M5.5 8.5 3 11l2.5 2.5',
     // A speech bubble: a discussion.
     chat: 'M2.5 3h11v7.5H7L4 13v-2.5H2.5z',
+    // The speech bubble of `chat` with a plus sign in it: start a new
+    // discussion.
+    'chat-new': 'M2.5 3h11v7.5H7L4 13v-2.5H2.5z M8 4.9v3.7 M6.15 6.75h3.7',
+    // A bin with a lid, a handle on the lid and two lines down its front:
+    // delete.
+    trash:
+      'M2.5 4.5h11 M6 4.5v-2h4v2 M4 4.5l.7 9h6.6l.7-9 M6.7 7.2v3.8 M9.3 7.2v3.8',
     // Two arrowheads that point at each other: close every group of a list.
     collapse: 'M4.5 2.5 8 6l3.5-3.5 M4.5 13.5 8 10l3.5 3.5',
     // Two arrowheads that point away from each other: open every group of a

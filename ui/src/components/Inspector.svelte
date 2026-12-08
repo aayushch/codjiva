@@ -12,6 +12,7 @@
   import AskPanel from './AskPanel.svelte';
   import CodeExcerpt from './CodeExcerpt.svelte';
   import FeedbackBox from './FeedbackBox.svelte';
+  import Icon from './Icon.svelte';
   import RationaleNote from './RationaleNote.svelte';
 
   // The right-hand panel beside a visual or a film.
@@ -49,6 +50,13 @@
   // the visual. A question is sent with the part that is selected, or with
   // the moment a film is at. The two tab buttons stay at the top of the panel
   // and only what is below them scrolls.
+  //
+  // While the Ask tab is open, the row of the tab buttons has a button with
+  // a speech bubble and a plus sign at its right end. A click on it starts
+  // another discussion about the same visual and puts the keyboard focus in
+  // the question box. The discussions that exist are kept. The button is
+  // disabled while the tab already shows a discussion that has no question
+  // yet.
   const detail = $derived(app.detail);
   const artifact = $derived(app.currentArtifact);
   // True for an artifact that is played one step at a time. The part on
@@ -195,6 +203,9 @@
       : null,
   );
   const threadCount = $derived(target ? discuss.threadsFor(target).length : 0);
+  // How many times the question box of the Ask tab was asked to take the
+  // keyboard focus. The box takes the focus whenever this number changes.
+  let askFocus = $state(0);
   const notes = $derived(artifact ? discuss.notesFor(artifact.id) : []);
   // What is sent with a question: the selected part of a visual, or the
   // moment of a film. `askLabel` is the same in words for the user.
@@ -268,6 +279,19 @@
         >Ask{#if threadCount}<span class="count">{threadCount}</span
           >{/if}</button
       >
+      {#if app.inspectorTab === 'ask'}
+        {@const label = `New discussion about this ${kindWord(artifact)}`}
+        <button
+          class="tb-btn tip-end insp-new"
+          data-tip={label}
+          aria-label={label}
+          disabled={!discuss.shown(target)}
+          onclick={() => {
+            discuss.startNew(target);
+            askFocus++;
+          }}><Icon name="chat-new" /></button
+        >
+      {/if}
     </div>
     {#if app.inspectorTab === 'ask'}
       <AskPanel
@@ -277,6 +301,7 @@
         {nodes}
         runtimeVersion={detail.manifest.runtimeVersion}
         onnote={showNote}
+        focus={askFocus}
       />
     {:else}
       <div class="insp-body">
