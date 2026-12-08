@@ -6,6 +6,7 @@
   import { api } from '$lib/ipc';
   import { app, type MenuItem } from '$lib/state/app.svelte';
   import { changes } from '$lib/state/changes.svelte';
+  import { edits } from '$lib/state/edits.svelte';
   import { labelsOf } from '$lib/tabs';
   import { watches } from '$lib/state/watches.svelte';
   import Icon from './Icon.svelte';
@@ -52,7 +53,10 @@
   // in `MOVE_MS` milliseconds. A tab that is opened takes its place at once,
   // and so do the tabs to its right.
   //
-  // A tab has a small amber dot while a job is running for its file.
+  // A tab has a small amber dot while a job is running for its file, and a
+  // small dot in the colour of its name while the user has changed its
+  // file in the source view and not saved it (see edits.svelte.ts).
+  // Closing such a tab asks about the changes first.
   const titles = $derived(
     Object.fromEntries(
       app.artifacts
@@ -294,6 +298,10 @@
         >{label.name}</span
       >
       {#if label.where}<span class="where">{label.where}</span>{/if}
+      {#if edits.unsaved.has(file.path)}<span
+          class="unsaved"
+          title="This file has changes that are not saved"
+        ></span>{/if}
       {#if busy.has(file.path)}<span
           class="busy"
           title="A job is running for this file"

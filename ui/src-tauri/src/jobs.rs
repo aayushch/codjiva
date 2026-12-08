@@ -325,14 +325,16 @@ pub struct ComposeProposal {
 
 /// Reads the ports of the given artifacts and proposes joins between them.
 #[tauri::command]
-pub fn compose_propose(
+pub async fn compose_propose(
     artifact_ids: Vec<String>,
-    state: State<'_, AppState>,
+    app: AppHandle,
 ) -> Result<ComposeProposal> {
-    let workspace = state.workspace()?;
-    let parts = compose::artifact_ports(&workspace, &artifact_ids)?;
-    let joins = compose::propose_joins(&workspace, &parts);
-    Ok(ComposeProposal { parts, joins })
+    crate::off_thread(app, move |workspace| {
+        let parts = compose::artifact_ports(&workspace, &artifact_ids)?;
+        let joins = compose::propose_joins(&workspace, &parts);
+        Ok(ComposeProposal { parts, joins })
+    })
+    .await
 }
 
 /// Describes a folder for a Visualise job on the whole folder: its code files,
@@ -627,11 +629,14 @@ pub async fn job_start(
 /// The kept answer to which kind of artifact suits the file at `rel_path`, or
 /// `None` when the agent was never asked about the file as it is now.
 #[tauri::command]
-pub fn suggest_cached(
+pub async fn suggest_cached(
     rel_path: String,
-    state: State<'_, AppState>,
+    app: AppHandle,
 ) -> Result<Option<suggest::Suggestion>> {
-    Ok(suggest::cached(&*state.workspace()?, &rel_path))
+    crate::off_thread(app, move |workspace| {
+        Ok(suggest::cached(&workspace, &rel_path))
+    })
+    .await
 }
 
 /// Asks the agent that would run the next job which kind of artifact suits

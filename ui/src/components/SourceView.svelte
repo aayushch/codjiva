@@ -1,5 +1,11 @@
 <script lang="ts">
-  import { api, type Blame, type NavSpan, type Scope } from '$lib/ipc';
+  import {
+    api,
+    type Blame,
+    type Bookmark,
+    type NavSpan,
+    type Scope,
+  } from '$lib/ipc';
   import { agoOf, blameLabel, dateOf, whoOf } from '$lib/blame';
   import { nextBookmark, reanchored } from '$lib/bookmarks';
   import {
@@ -14,9 +20,17 @@
   import { inspect, inspectLabel } from '$lib/inspect';
   import { largeFiles } from '$lib/large-files.svelte';
   import { sourceCache, type KeptSource } from '$lib/source-cache';
-  import { endingsOf, markLine, type LineEnding } from '$lib/whitespace';
+  import {
+    endingsOf,
+    markLine,
+    tabSizeOf,
+    type LineEnding,
+  } from '$lib/whitespace';
   import { hasPrototypes, wordAt } from '$lib/nav';
   import { NO_KEYS, vimKey, type VimCommand } from '$lib/vim';
+  import type { Editor } from '$lib/edit-keys';
+  import { shiftedLine } from '$lib/edit-origin';
+  import { indentBySetting, widthAt } from '$lib/edit-text';
   import {
     app,
     CODE_FONT_DEFAULT,
@@ -24,13 +38,15 @@
     type MenuItem,
   } from '$lib/state/app.svelte';
   import { discuss } from '$lib/state/discuss.svelte';
+  import { edits, type EditFile } from '$lib/state/edits.svelte';
   import { tick, untrack } from 'svelte';
   import Icon from './Icon.svelte';
 
-  // The source viewer is read-only. Lines are `lineHeight` pixels tall and only
-  // the lines in view are in the page, so a file of many thousand lines scrolls
-  // smoothly. OVERSCAN more lines are kept in the page above and below the
-  // view, so that a fast scroll does not show an empty area.
+  // The source viewer shows the text of a file and lets the user change it
+  // (see "Changing the file" below). Lines are `lineHeight` pixels tall and
+  // only the lines in view are in the page, so a file of many thousand lines
+  // scrolls smoothly. OVERSCAN more lines are kept in the page above and
+  // below the view, so that a fast scroll does not show an empty area.
   //
   // `scrollTop` and `height` are copies of the view's scroll position and
   // height. `measure` reads them from the view. It runs when the view scrolls,
@@ -45,8 +61,10 @@
   //     definition of the name. While that key is held, the name under the
   //     pointer is underlined.
   //   - A right-click on a name opens a menu with the same commands.
-  //   - F12 goes to the definition of the selected name, Shift with F12 lists
-  //     its references, and Escape selects nothing.
+  //   - F12 goes to the definition of a name, and Shift with F12 lists its
+  //     references. While the view shows a caret, the name is the one the
+  //     caret is on (`nameAtCaret`). Otherwise it is the selected name.
+  //   - Escape selects nothing.
   // Dragging over the code selects text as in any page and follows no name.
   // The app's state (`app` in app.svelte.ts) asks the core what a name is;
   // this component only finds which name is under the pointer and draws the
@@ -116,9 +134,12 @@
   //     background.
   //
   // Vim keys. While the setting `vimKeys` is on, the keys of the Vim editor
-  // that move through a file work in this view (lib/vim.ts lists them).
-  // One line of the file then has the line cursor (`cursor`), which is
-  // drawn as a thin frame around the line.
+  // that move through a file work in this view (lib/vim.ts lists them), and
+  // so do its keys that move inside a line and change the text
+  // (lib/edit-keys.ts lists them). One line of the file then has the line
+  // cursor (`cursor`), and one character of that line has the caret, which
+  // is drawn as a block (`col`). The line cursor has no drawing of its own:
+  // the caret shows which line it is on.
   //   - `j`, `k` and the other keys that move, move the line cursor, and
   //     the view scrolls to keep its line in view.
   //   - A click on a line puts the line cursor on that line. A jump to a
@@ -126,7 +147,55 @@
   //     line the jump led to.
   //   - When the user scrolls the line of the cursor out of view, the line
   //     cursor moves to the nearest line that is in view.
-  // `onVimKey` says when the keys work and which other keys they replace.
+  // `onCodeKey` says when the keys work and which other keys they replace.
+  //
+  // Changing the file. The user changes the text of the file in this view,
+  // and saves it with Command and S (Control and S outside macOS), with
+  // the Save button of the toolbar, or with the Vim command `:w`.
+  //   - Without the Vim keys, a click in the code puts the caret there, and
+  //     what the user types goes into the text.
+  //   - With the Vim keys, the view is in the normal mode of Vim until a
+  //     key such as `i` or `o` starts typing, and Escape ends it.
+  // A file that was read with bytes that are not valid UTF-8 cannot be
+  // changed, because it could not be written back as it is.
+  //
+  // Where the changed text is kept. `edits` (lib/state/edits.svelte.ts)
+  // holds the text of every file the user is changing, as an `EditFile`,
+  // with the history of the changes for undo. `edit` is the one of the
+  // file on screen. It is made by the first key that needs it
+  // (`startEdit`). Until the user changes a line, this view draws the
+  // lines it read (`lines`). From the first change on (`editing`), it
+  // draws the lines of `edit`, and it does so again when the user comes
+  // back to a file with changes that are not saved.
+  //
+  // How typing works. A text field (`field`) lies over the line of the
+  // caret, and the browser types into it. After every change of the
+  // field, the line becomes the text of the field. The text of the field
+  // itself is not drawn, so the user sees the coloured line under it. The
+  // colours of a changed line are worked out off the main thread
+  // (lib/edit-colours.ts). Until they arrive, the line keeps the colours
+  // it had (lib/edit-html.ts).
+  //
+  // What the rest of this view does with a changed text. The search, the
+  // bookmarks, the pins, the marks of discussions, the text about the last
+  // change of a line and the uses of a name all stay on their lines while
+  // lines are added and removed (`onEdited`). The core knows the file as
+  // it is on disk, so a line number is translated between the text on
+  // screen and the saved text wherever the core is asked or its answer is
+  // drawn (`savedPlace`, `shownPlace` and the functions of `edits`). A name
+  // on a line that was changed since the last save can be followed once
+  // the file is saved.
+  //
+  // The file on disk can change while the user changes it here. Without
+  // changes that are not saved, the view shows the file as it is on disk
+  // now. With such changes, the view keeps showing them and a bar says
+  // that the file changed on disk. The file is not saved from then on
+  // (`app.saveFile`), so that the change on disk is not written over. The
+  // button "Load from disk" of the bar loads the file from disk after
+  // asking, which drops the changes. Closing the tab without saving and
+  // opening the file again shows the file from disk too. The bar lies over
+  // the first lines of the code, so it can be hidden. It is shown again
+  // when a save is not made.
   //
   // The props:
   //   - `relPath` is the file to show.
@@ -195,22 +264,78 @@
   let shownPath: string | null = null;
   let shown: KeptSource | null = null;
   let coloured = false;
+  // A number this component changes to have the file read again: after
+  // the changes of the user were dropped.
+  let reread = $state(0);
+  // True from the moment the changed text of the user is no longer what
+  // the view draws until lines of the file on disk are on screen.
+  let dropped = false;
+
+  // The file as the user is changing it, or null (see edits.svelte.ts).
+  // `editing` is true once the user has changed its lines. From then on
+  // the lines on screen are the lines of `edit`, and not `lines` and
+  // `text`, which hold the file as it was read.
+  const edit = $derived(edits.of(relPath));
+  const editing = $derived(!!edit?.changed);
+  // How many lines the text on screen has.
+  const lineCount = $derived.by(() => {
+    if (!edit?.changed) return lines.length;
+    void edit.rev;
+    return edit.buffer.lines.length;
+  });
+  // The lines of the text on screen, without the "\n" at their ends.
+  const code = (): readonly string[] =>
+    edit?.changed ? edit.buffer.lines : text;
+  // How many characters line `number` has in `code()` and in the page in
+  // front of its first character in `lineText(number)`: 1 for the first
+  // line of a file that starts with a byte order mark and has no change
+  // yet, and 0 for every other line.
+  const marksBefore = (number: number) =>
+    !edit?.changed && number === 1 && text[0]?.startsWith('\uFEFF') ? 1 : 0;
+  // The text of line `number` as the user changes it, which is the text
+  // the lines of `edit` have (see `splitText` in lib/edit-text.ts). The
+  // caret and the text field count their columns in it.
+  //   - A line of `edit` is returned as it is.
+  //   - A line of a file that has no change yet is the text as it was
+  //     read. It is returned without the "\r" at its end, which a file
+  //     with the line endings of Windows has, and the first line without
+  //     the byte order mark at the start of the file.
+  function lineText(number: number): string {
+    const line = code()[number - 1] ?? '';
+    if (edit?.changed) return line;
+    const end = line.endsWith('\r') ? line.length - 1 : line.length;
+    return line.slice(marksBefore(number), end);
+  }
 
   // The first line in the page is never past the end of the file, whatever
   // `scrollTop` says.
   const first = $derived(
     Math.min(
       Math.max(0, Math.floor(scrollTop / lineHeight) - OVERSCAN),
-      Math.max(0, lines.length - 1),
+      Math.max(0, lineCount - 1),
     ),
   );
   const last = $derived(
     Math.min(
-      lines.length,
+      lineCount,
       Math.ceil((scrollTop + height) / lineHeight) + OVERSCAN,
     ),
   );
-  const gutter = $derived(String(lines.length).length);
+  const gutter = $derived(String(lineCount).length);
+  // The lines in the page as HTML.
+  const pageRows = $derived.by(() => {
+    if (!edit?.changed) return lines.slice(first, last);
+    void edit.rev;
+    return edit.html.slice(first, last);
+  });
+  // How line `number` of the text on screen ends, for the mark of its
+  // line ending. A file that is being changed is written with one kind of
+  // line break (see `TextForm` in lib/edit-text.ts).
+  function endingOf(number: number): LineEnding | null {
+    if (!edit?.changed) return endings[number - 1] ?? null;
+    if (number === lineCount && !edit.buffer.form.finalNewline) return 'none';
+    return edit.lineBreak === '\r\n' ? 'crlf' : 'lf';
+  }
 
   // The width of the longest line that has been in the page since the file
   // was put on screen, in pixels, and the font size it was measured at.
@@ -229,7 +354,7 @@
   // Nothing is measured while the text about the last change of a line
   // (`blame`) is in the page, because that text makes its line longer.
   $effect(() => {
-    void lines;
+    void pageRows;
     const [view, holder, size] = [viewport, rows, fontSize];
     if (!view || !holder) return;
     if (blame?.found && blame.line > first && blame.line <= last) return;
@@ -281,7 +406,7 @@
   // is either `file.html` or the same lines without colours.
   function show(path: string, file: KeptSource, html: string[]) {
     lines = html;
-    if (file !== shown) {
+    if (file !== shown || dropped) {
       text = linesOf(file.text);
       endings = endingsOf(file.text);
       truncated = file.truncated;
@@ -298,7 +423,72 @@
     if (path !== shownPath) widest = { fontSize: 0, width: 0 };
     shownPath = path;
     loading = false;
+    dropped = false;
   }
+
+  // Called when the file on screen is about to be replaced by another
+  // one, and when this component is removed.
+  //   - Typing ends.
+  //   - A file with changes that are not saved stays in `edits`, so the
+  //     changes are on screen again when the user comes back.
+  //   - A file without such changes is forgotten there. If it was changed
+  //     and saved, `sourceCache` is given the saved text, so that the file
+  //     is not shown with its older text when the user comes back.
+  function leave() {
+    const path = shownPath;
+    typing = false;
+    col = 0;
+    vimPending = NO_KEYS;
+    const made = path ? edits.of(path) : null;
+    if (!path || !made) return;
+    made.editor.escape();
+    made.buffer.finish(made.editor.pos);
+    made.sync();
+    if (made.dirty) return;
+    if (made.changed && shown)
+      sourceCache.keep(cacheKey(path), {
+        text: made.buffer.text(),
+        highlighter: shown.highlighter,
+        truncated: false,
+        stamp: made.stamp,
+      });
+    edits.close(path);
+  }
+  $effect(() => () => leave());
+
+  // Drops the changes of the file `made`, which is the file on screen, so
+  // that the view shows the file as it is on disk. The user is asked
+  // first, because the changes cannot be brought back.
+  async function loadFromDisk(made: EditFile) {
+    const path = made.path;
+    const answer = await app.choose({
+      title: 'Load the file from disk?',
+      text:
+        `Your changes to ${path.split('/').pop()} that are not saved ` +
+        'are lost.',
+      answers: [
+        { id: 'cancel', label: 'Cancel' },
+        { id: 'load', label: 'Load from disk', primary: true },
+      ],
+    });
+    if (answer === 'load' && edits.of(path) === made) edits.close(path);
+  }
+
+  // When the changes of the user are dropped while their file is on
+  // screen, the file is read again and shown as it is on disk. The
+  // changes are dropped by `loadFromDisk`.
+  let wasEditing = false;
+  $effect(() => {
+    const [now, path] = [editing, relPath];
+    untrack(() => {
+      if (wasEditing && !now && path === shownPath) {
+        dropped = true;
+        typing = false;
+        reread++;
+      }
+      wasEditing = now;
+    });
+  });
 
   // Reads the file whenever a different file is shown, and again when
   // `refresh` says the file changed on disk. Colouring a file takes up to a
@@ -318,25 +508,54 @@
   // are coloured, and stays scrolled where it was.
   $effect(() => {
     const path = relPath;
-    void refresh;
+    void [refresh, reread];
     const key = cacheKey(path);
     let cancelled = false;
     if (path !== shownPath) {
-      loading = true;
-      problem = null;
+      untrack(leave);
       scrollTop = 0;
-      // The lines of the cache are put on screen after this effect, and
-      // not inside it. The effect that scrolls the view then runs when the
-      // lines are in the page, as it does for a file that was read.
-      const kept = sourceCache.get(key);
-      if (kept)
-        queueMicrotask(() => {
-          if (cancelled || kept === shown) return;
-          show(path, kept, kept.html ?? plainLines(kept.text));
-        });
+      if (untrack(() => edits.of(path)?.changed)) {
+        // The text the user changed is in `edits`, so it is on screen at
+        // once. The file is still read, to see whether it changed on
+        // disk.
+        lines = [];
+        text = [];
+        endings = [];
+        truncated = false;
+        problem = null;
+        shown = null;
+        coloured = false;
+        widest = { fontSize: 0, width: 0 };
+        shownPath = path;
+        loading = false;
+      } else {
+        loading = true;
+        problem = null;
+        // The lines of the cache are put on screen after this effect, and
+        // not inside it. The effect that scrolls the view then runs when
+        // the lines are in the page, as it does for a file that was read.
+        const kept = sourceCache.get(key);
+        if (kept)
+          queueMicrotask(() => {
+            if (cancelled || kept === shown) return;
+            show(path, kept, kept.html ?? plainLines(kept.text));
+          });
+      }
     }
-    api
-      .fileRead(path)
+    // Reads the file. While the file is being changed, a save of it that
+    // is running is waited for, because `EditFile.stamp` is the stamp of
+    // what it wrote only afterwards. A save can write the file after the
+    // core read it and before the answer is here. The answer then has the
+    // text from before the save, so the file is read again.
+    const read = async () => {
+      for (;;) {
+        const saves = edits.of(path)?.saves ?? 0;
+        const content = await api.fileRead(path);
+        await edits.of(path)?.idle();
+        if (cancelled || (edits.of(path)?.saves ?? 0) === saves) return content;
+      }
+    };
+    read()
       .then(async (content) => {
         if (cancelled) return;
         // `truncated` means that the file is larger than the core gives as
@@ -344,12 +563,36 @@
         // App.svelte renders that component in place of this one for every
         // file in `largeFiles`.
         if (content.truncated) return void largeFiles.add(key);
+        const made = edits.of(path);
+        if (made?.changed) {
+          // The file is being changed, and its changed text is on screen.
+          //   - The file on disk is the saved text: nothing to do.
+          //   - It is another text, and the user has changes that are
+          //     not saved: the changes stay on screen and the view says
+          //     that the file changed on disk.
+          //   - It is another text, and everything was saved: the file
+          //     on disk is shown.
+          const differs = content.stamp !== made.stamp && made.dirty;
+          if (differs && !made.diskChanged) made.noticeHidden = false;
+          made.diskChanged = differs;
+          if (content.stamp === made.stamp || made.dirty) return;
+          wasEditing = false;
+          dropped = true;
+          typing = false;
+          edits.close(path);
+        } else if (made && content.stamp !== made.stamp) {
+          // Only the caret of the file was kept, for a text that is no
+          // longer the text of the file.
+          edits.close(path);
+        }
         const file = sourceCache.keep(key, content);
-        if (file === shown && coloured) return;
+        if (file === shown && coloured && !dropped) return;
         if (!file.html) {
-          // Nothing of this file is on screen yet, so its lines are shown
-          // without colours until the colouring is done.
-          if (path !== shownPath) show(path, file, plainLines(file.text));
+          // Nothing of this file as it is on disk is on screen yet, so
+          // its lines are shown without colours until the colouring is
+          // done.
+          if (path !== shownPath || dropped)
+            show(path, file, plainLines(file.text));
           await file.colouring;
           if (cancelled) return;
         }
@@ -357,6 +600,11 @@
       })
       .catch((error) => {
         if (cancelled) return;
+        // A file that cannot be read while the user has changes of it in
+        // memory keeps those changes on screen. With changes that are not
+        // saved, the view says that the file changed on disk.
+        const made = edits.of(path);
+        if (made?.changed) return void (made.diskChanged = made.dirty);
         sourceCache.delete(key);
         text = [];
         endings = [];
@@ -392,15 +640,17 @@
   //     the view.
   //   - With neither, the view shows the top of the file.
   // The line cursor of the Vim keys (`cursor`) is put on `line`, or without
-  // it on the first line in view.
+  // it on the first line in view. The caret is put on the first character
+  // of `span`, or without it at the start of the line.
   // `top` and `line` are read without being watched, so that a change to
   // one of them alone, which happens while the app is on its way to another
   // file, does not move the file that is still on screen.
   $effect(() => {
     void reveal;
     if (loading || !viewport) return;
-    const [toTop, toLine] = untrack(() => [top, line]);
+    const [toTop, toLine, toSpan] = untrack(() => [top, line, span]);
     cursor = toLine ?? toTop ?? 1;
+    col = toSpan && toSpan.line === toLine ? toSpan.column : 0;
     viewport.scrollTop =
       toTop != null
         ? (toTop - 1) * lineHeight
@@ -495,7 +745,7 @@
     const before = new Range();
     before.setStart(holder, 0);
     before.setEnd(node, offset);
-    const word = wordAt(text[lineNumber - 1] ?? '', before.toString().length);
+    const word = wordAt(code()[lineNumber - 1] ?? '', before.toString().length);
     if (!word) return null;
     const found = {
       line: lineNumber,
@@ -535,20 +785,26 @@
   const fileScopes = $derived(discuss.scopesIn(relPath));
   const marks = $derived.by(() => {
     const byLine = new Map<number, FileScope[]>();
-    for (const one of fileScopes)
-      byLine.set(one.now.startLine, [
-        ...(byLine.get(one.now.startLine) ?? []),
-        one,
-      ]);
+    for (const one of fileScopes) {
+      // The discussions are kept for the saved file. A part whose first
+      // line was removed since the save has its mark on the next line
+      // that is left.
+      const line = edits.shownLineNear(relPath, one.now.startLine);
+      byLine.set(line, [...(byLine.get(line) ?? []), one]);
+    }
     return byLine;
   });
   // Where the part that is open in the panel is in this file now, or null.
-  const openNow = $derived(
-    app.scope?.path === relPath
-      ? (fileScopes.find((one) => sameScope(one.scope, app.scope))?.now ??
-          asMade(app.scope))
-      : null,
-  );
+  const openNow = $derived.by(() => {
+    if (app.scope?.path !== relPath) return null;
+    const saved =
+      fileScopes.find((one) => sameScope(one.scope, app.scope))?.now ??
+      asMade(app.scope);
+    return {
+      startLine: edits.shownLineNear(relPath, saved.startLine),
+      endLine: edits.shownLineNear(relPath, saved.endLine),
+    };
+  });
 
   // What the mark of the parts that start on one line says while the
   // pointer is on it.
@@ -629,7 +885,7 @@
     if (
       start === end &&
       selection.toString().trim().length <
-        (text[start - 1] ?? '').trim().length / 2
+        (code()[start - 1] ?? '').trim().length / 2
     )
       return discuss.clearSelection();
     // The bar is placed at the pointer, but inside the code, for a drag
@@ -641,7 +897,14 @@
     const y = box
       ? Math.min(Math.max(event.clientY, box.top), box.bottom - 20)
       : event.clientY;
-    discuss.select(relPath, start, end, x, y);
+    // The core finds the definition around the lines in the saved file.
+    discuss.select(
+      relPath,
+      edits.savedLineNear(relPath, start),
+      edits.savedLineNear(relPath, end),
+      x,
+      y,
+    );
   }
 
   // The selection as the bar shows it: the scope its buttons act on, and
@@ -711,8 +974,25 @@
   // window.
   let blameClick = { x: 0, y: 0 };
 
+  // What `blame.found` is for a line that no commit has: every field of a
+  // commit is empty.
+  const NOT_COMMITTED: Blame = {
+    committed: false,
+    commit: '',
+    author: '',
+    byUser: false,
+    time: 0,
+    summary: '',
+    body: '',
+  };
+
   // Asks git about `number`, a line of the file on screen. A second click on
   // the same line asks nothing. `event` is the click.
+  //
+  // Git knows the saved file. While the file has changes that are not
+  // saved, git is asked only about a line that still has its saved text,
+  // and about the number that line has in the saved file. A line the user
+  // added or changed is shown as not committed, without asking git.
   function askBlame(number: number, event: MouseEvent) {
     if (blame?.line === number) return;
     const mine = ++blameAsks;
@@ -720,15 +1000,19 @@
     clearTimeout(blameCardTimer);
     blameCard = null;
     blameClick = { x: event.clientX, y: event.clientY };
-    blame = { line: number, found: null, asked: Date.now() / 1000 };
+    const asked = Date.now() / 1000;
+    const saved = edits.savedLine(path, number);
+    if (saved == null || !edits.untouched(path, number))
+      return void (blame = { line: number, found: NOT_COMMITTED, asked });
+    blame = { line: number, found: null, asked };
     api
-      .gitBlame(path, number)
+      .gitBlame(path, saved)
       .catch(() => null)
       .then((found) => {
         if (mine !== blameAsks || path !== relPath) return;
-        blame = found
-          ? { line: number, found, asked: Date.now() / 1000 }
-          : null;
+        // The line may have moved while git was asked (`onEdited`).
+        const line = blame?.line ?? number;
+        blame = found ? { line, found, asked: Date.now() / 1000 } : null;
       });
   }
 
@@ -799,9 +1083,9 @@
       ?.closest<HTMLElement>('.source-line');
     if (!row) return;
     const number = Number(row.dataset.line);
-    const code = text[number - 1] ?? '';
-    if (event.altKey) app.togglePin(relPath, number, code);
-    else app.toggleBookmark(relPath, number, code);
+    const marked = code()[number - 1] ?? '';
+    if (event.altKey) app.togglePin(relPath, number, marked);
+    else app.toggleBookmark(relPath, number, marked);
   }
 
   // Goes to the next bookmark of the file, or with `forward` false to the
@@ -830,13 +1114,16 @@
   // How far down the view the tick for line `number` is, in pixels: the
   // same share of the view's height as the line's place in the file.
   const tickTop = (number: number) =>
-    Math.round(((number - 0.5) / Math.max(1, lines.length)) * height) - 1;
+    Math.round(((number - 0.5) / Math.max(1, lineCount)) * height) - 1;
 
   // The ticks for the places the search found, at the right edge of the
   // view, so that the user sees where in the file they are. Each has the
   // position in `matches` of the place it goes to, the line of that place,
   // and how far down the view it is. Places whose ticks would be at the
-  // same height share one tick, which goes to the first of them.
+  // same height share one tick, which goes to the first of them. So no two
+  // ticks have the same height, and the page keeps one element per height
+  // (see the `{#each}` over `findTicks`): a change of the text that adds a
+  // place above the others moves no tick and makes no new element.
   const findTicks = $derived.by(() => {
     const ticks: { index: number; line: number; top: number }[] = [];
     let lastTop = -1;
@@ -913,13 +1200,81 @@
     );
     if (clicked) {
       cursor = Number(clicked.dataset.line);
+      col = columnAt(clicked, event);
+      // Without the Vim keys, a click in a file that can be changed is
+      // where the user types from then on. With them, a click moves the
+      // caret and leaves the mode as it is.
+      if (!vim && canChange()) typing = true;
+      if (edit) {
+        tellEditor(edit.editor);
+        edit.editor.moveTyping(edit.editor.pos);
+      }
+      // The press of the pointer took the keyboard focus from the text
+      // field (see `onmousedown` of the view).
+      void tick().then(focusField);
       askBlame(cursor, event);
     }
     const name = nameAt(event.clientX, event.clientY);
-    if (!name) return app.clearSymbol();
+    const place = name && savedPlace(name);
+    if (!place) return app.clearSymbol();
     if (followKey(event))
-      app.goToDefinition(relPath, name.line, name.column, event.altKey);
-    else app.selectSymbol(relPath, name.line, name.column);
+      app.goToDefinition(relPath, place.line, place.column, event.altKey);
+    else app.selectSymbol(relPath, place.line, place.column);
+  }
+
+  // The name `name` of the text on screen as a place of the saved file,
+  // which is what the core is asked about. Null for a name on a line that
+  // was changed since the file was saved: the core does not know that
+  // line, so its names can be followed once the file is saved.
+  // The name the caret is on, as its line and columns, or null.
+  //   - Without a caret there is no such name. The view shows a caret
+  //     while the user types into the text (`typing`) and while the Vim
+  //     keys are on (`vim`).
+  //   - A caret directly after the last character of a name is on that
+  //     name.
+  //   - A word in a comment, text in quotes and a number are not names.
+  //   - Null is returned while the line of the caret is not in the page,
+  //     because the colours of the line say what is a comment.
+  function nameAtCaret(): NavSpan | null {
+    if (!typing && !vim) return null;
+    const holder = textOf(cursor);
+    if (!holder) return null;
+    const word = wordAt(code()[cursor - 1] ?? '', col + marksBefore(cursor));
+    if (!word) return null;
+    if (charAt(holder, word.start)?.[0].parentElement?.closest(NOT_A_NAME))
+      return null;
+    return { line: cursor, column: word.start, endColumn: word.end };
+  }
+
+  // What F12 and Shift with F12 look up: a place of the saved file, or
+  // null when there is nothing to look up.
+  //   - While the caret is on a name, it is that name. A name on a line
+  //     that was changed since the file was saved gives null (see
+  //     `savedPlace`).
+  //   - Otherwise it is the selected name (`app.symbol`), if there is one.
+  function keyLookup(): { path: string; line: number; column: number } | null {
+    const name = nameAtCaret();
+    if (name) {
+      const place = savedPlace(name);
+      return place && { path: relPath, line: place.line, column: place.column };
+    }
+    const symbol = app.symbol;
+    return symbol && { path: symbol.path, ...symbol.lookup };
+  }
+
+  function savedPlace(name: NavSpan): NavSpan | null {
+    const line = edits.savedLine(relPath, name.line);
+    if (line == null || !edits.untouched(relPath, name.line)) return null;
+    return { ...name, line };
+  }
+
+  // A place the core gave for the saved file as a place of the text on
+  // screen. Null when its line was changed or removed since the file was
+  // saved, because its columns are then not the columns on screen.
+  function shownPlace<Place extends NavSpan>(place: Place): Place | null {
+    const line = edits.shownLine(relPath, place.line);
+    if (line == null || !edits.untouched(relPath, line)) return null;
+    return { ...place, line };
   }
 
   function onMenu(event: MouseEvent) {
@@ -935,25 +1290,35 @@
     hover = null;
     const items: MenuItem[] = [];
     if (name) {
-      const { line, column } = name;
+      // `line` is the line on screen, and `place` is the name in the
+      // saved file, or null on a line that was changed since the save.
+      const { line } = name;
+      const place = savedPlace(name);
       items.push({
         label: 'Go to definition',
-        action: () => app.goToDefinition(relPath, line, column),
+        disabled: !place,
+        action: () =>
+          place && app.goToDefinition(relPath, place.line, place.column),
       });
       if (hasPrototypes(relPath))
         items.push({
           label: 'Go to declaration',
-          action: () => app.goToDefinition(relPath, line, column, true),
+          disabled: !place,
+          action: () =>
+            place &&
+            app.goToDefinition(relPath, place.line, place.column, true),
         });
       items.push({
         label: 'Find references',
-        action: () => app.findReferences(relPath, line, column),
+        disabled: !place,
+        action: () =>
+          place && app.findReferences(relPath, place.line, place.column),
       });
       items.push({
         label: pinned.has(line)
           ? 'Remove the pin from this line'
           : 'Pin this line',
-        action: () => app.togglePin(relPath, line, text[line - 1] ?? ''),
+        action: () => app.togglePin(relPath, line, code()[line - 1] ?? ''),
       });
     }
     if (scope) {
@@ -997,10 +1362,14 @@
   // Every place the text stands in the file. `lines` is read so that the
   // places are found again when another file, or the same file after a
   // change, has been loaded: `text` itself is not watched.
+  // `textRev` is read too, so that they are found again after the user
+  // changed the text.
   const matches = $derived.by(() => {
-    void lines;
-    return finding ? findMatches(text, findQuery, findCase) : [];
+    void [lines, textRev];
+    return finding ? findMatches(code(), findQuery, findCase) : [];
   });
+  // The value `textRev` had when the search last showed a place.
+  let findShownAt = 0;
   // Which of `matches` the view shows, or -1 when there are none.
   let findIndex = $state(-1);
   // The line the search counts from when the text in the box changes: the
@@ -1061,9 +1430,17 @@
   // When the places change, because the text in the box, the "Aa" button or
   // the file changed, the search shows the first place on or below
   // `findFrom`.
+  //
+  // When they change because the user changed the text, the search stays
+  // at the place it was at, or goes to the next one, and the view does
+  // not scroll: the user is typing somewhere else.
   $effect(() => {
     const found = matches;
     untrack(() => {
+      const typed = textRev !== findShownAt;
+      findShownAt = textRev;
+      const at = found[findIndex] ? findIndex : -1;
+      if (typed) return void (findIndex = at >= 0 ? at : found.length - 1);
       findIndex = firstMatchFrom(found, findFrom);
       showMatch();
     });
@@ -1099,6 +1476,594 @@
   // The Vim keys typed so far that are not a whole command yet.
   let vimPending = NO_KEYS;
 
+  // ---- Changing the file (see "Changing the file" at the top)
+
+  // The column of the caret in the line of the line cursor, counted from 0
+  // in the units of a JavaScript string. It can be greater than the length
+  // of that line: the Vim keys `j` and `k` keep the column while they pass
+  // shorter lines. `edit.editor` holds the same place once `tellEditor`
+  // was called, and `followEditor` copies it back from there.
+  let col = $state(0);
+  // True while what the user types goes into the text.
+  //   - With the Vim keys on, that is the insert mode.
+  //   - With them off, it is from a click in the code until a press of the
+  //     pointer outside the view.
+  let typing = $state(false);
+  // The text field that takes what the user types. It is laid over the
+  // line of the caret, and its own text is not drawn (see `.source-field`
+  // in the style sheet).
+  let field: HTMLTextAreaElement | undefined = $state();
+  // Where the code of a line starts, in pixels from the left edge of
+  // `.source-sizer`. Every line has its code at the same place.
+  let codeLeft = $state(0);
+  // Where the block that marks the caret in the normal mode of the Vim
+  // keys is, in pixels from the left edge of `.source-sizer`, and how wide
+  // it is. A width of 0 is drawn one character wide. Null while it is not
+  // drawn.
+  let block = $state<{ left: number; width: number } | null>(null);
+  // Counts the changes of the text, for the search.
+  let textRev = $state(0);
+
+  // True when the text of the file on screen can be changed: it was read
+  // with a stamp (see `FileContent` in ipc/types.ts).
+  const canChange = () => (edit ? edit.stamp != null : !!shown?.stamp);
+
+  // Tells the user why a key that changes the text did nothing.
+  function sayLocked() {
+    app.notify('This file is not UTF-8 text, so it cannot be changed here.');
+  }
+
+  // What the Tab key puts in for the file `made`: one level of the
+  // indentation the file itself uses, while the setting `detectIndent` is
+  // on and the file has an indented line. Otherwise what the settings
+  // `indentWith` and `tabSize` say.
+  function tabStep(made: EditFile): string {
+    const settings = app.settings;
+    const own = settings?.detectIndent === false ? null : made.ownIndent;
+    return (
+      own ??
+      indentBySetting(
+        settings?.indentWith ?? 'spaces',
+        tabSizeOf(settings?.tabSize),
+      )
+    );
+  }
+
+  // The file as it is being changed. It is made here when a key first
+  // needs it, from the text that is on screen. Null while no text is on
+  // screen.
+  function startEdit(): EditFile | null {
+    if (edit) return edit;
+    if (loading || problem || !shown || shownPath !== relPath) return null;
+    const made = edits.open(
+      relPath,
+      {
+        text: shown.text,
+        stamp: shown.stamp,
+        highlighter: shown.highlighter,
+        html: shown.html,
+      },
+      vim,
+      { line: cursor - 1, col },
+      app.settings?.lineEnding ?? 'git',
+    );
+    made.onChange = onEdited;
+    return made;
+  }
+
+  // A SourceView that comes to a file which is being changed takes its
+  // changes from then on.
+  $effect(() => {
+    const made = edit;
+    if (!made) return;
+    made.onChange = onEdited;
+    return () => {
+      if (made.onChange === onEdited) made.onChange = null;
+    };
+  });
+
+  // The setting of the Vim keys can change while a file is being changed.
+  $effect(() => {
+    const on = vim;
+    const made = untrack(() => edit);
+    made?.editor.setVim(on);
+    typing = false;
+  });
+
+  // Puts the caret of `editor` where the line cursor and `col` are. Other
+  // parts of this component move the line cursor without the editor, so
+  // this is called before the editor is given a key.
+  function tellEditor(editor: Editor) {
+    const at = editor.pos;
+    if (at.line !== cursor - 1 || at.col !== col)
+      editor.place({ line: cursor - 1, col });
+  }
+
+  // Called after the editor of `made` handled a key or a change: the line
+  // cursor and `col` go where its caret is, and the view scrolls so that
+  // the caret is in view.
+  function followEditor(made: EditFile) {
+    const { editor } = made;
+    col = editor.pos.col;
+    if (vim) typing = editor.mode === 'insert';
+    made.sync();
+    moveCursor(editor.pos.line + 1);
+    void showCaret();
+  }
+
+  // Scrolls sideways so that the caret is in view, once the lines in the
+  // page have been drawn again.
+  async function showCaret() {
+    await tick();
+    const view = viewport;
+    const holder = textOf(cursor);
+    if (!view || !holder) return;
+    const text = lineText(cursor);
+    const at = Math.min(col, text.length);
+    if (at === 0) return void (view.scrollLeft = 0);
+    // The caret is in front of the character at `at`, or after the last
+    // character of the line. `inPage` is where that character is in the
+    // code of the line in the page.
+    const inPage = at + marksBefore(cursor);
+    const box =
+      at < text.length
+        ? rangeOf({ line: cursor, column: inPage, endColumn: inPage + 1 })
+        : rangeOf({ line: cursor, column: inPage - 1, endColumn: inPage });
+    const rect = box?.getBoundingClientRect();
+    if (!rect) return;
+    const x = at < text.length ? rect.left : rect.right;
+    const frame = view.getBoundingClientRect();
+    if (x < frame.left + 20) view.scrollLeft -= frame.left + 80 - x;
+    else if (x > frame.right - barWidth - 40)
+      view.scrollLeft += x - (frame.right - barWidth - 100);
+  }
+
+  // Called after every change of the lines of `edit`: at position `at` of
+  // the lines, counted from 0, `removed` lines were replaced with `added`
+  // lines. What this component keeps by line number moves with the lines.
+  //   - The text about the last change of a line is removed when its line
+  //     changed.
+  //   - A bookmark and a pin move with their line. The ones on a removed
+  //     line are removed.
+  //   - The highlighted line of the last jump moves with its line.
+  //   - The bar for selected lines and the underline of a name are
+  //     removed, because the code they belong to may have changed.
+  function onEdited(at: number, removed: number, added: number) {
+    const path = relPath;
+    const moved = (line: number) => shiftedLine(line, at, removed, added);
+    textRev++;
+    if (blame) {
+      const inside = blame.line > at && blame.line <= at + removed;
+      const to = inside ? null : moved(blame.line);
+      if (to == null) {
+        blameAsks++;
+        blame = null;
+        blameCard = null;
+      } else if (to !== blame.line) blame = { ...blame, line: to };
+    }
+    if (removed !== added) {
+      for (const [list, set] of [
+        [
+          app.bookmarksOf(path),
+          (next: Bookmark[]) => app.setBookmarks(path, next),
+        ],
+        [app.pinsOf(path), (next: Bookmark[]) => app.setPins(path, next)],
+      ] as const) {
+        if (!list.some((mark) => mark.line > at)) continue;
+        const next: Bookmark[] = [];
+        for (const mark of list) {
+          const line = moved(mark.line);
+          if (line != null && !next.some((kept) => kept.line === line))
+            next.push({ ...mark, line });
+        }
+        set(next);
+      }
+      if (app.sourceLine != null && app.selected === path) {
+        const to = moved(app.sourceLine);
+        app.sourceLine = to;
+        if (app.sourceSpan)
+          app.sourceSpan = to == null ? null : { ...app.sourceSpan, line: to };
+      }
+      findFrom = moved(findFrom) ?? findFrom;
+    }
+    discuss.clearSelection();
+    hover = null;
+  }
+
+  // Runs `work` once Svelte has made every pending change to the page.
+  // The effects below use it for work that makes the browser lay the page
+  // out: reading where an element is, giving an element the keyboard
+  // focus, and setting the selection of a text field.
+  //
+  // Such work must not run in the middle of an update. After a scroll,
+  // Svelte puts the new lines into `.source-rows` first and moves
+  // `.source-rows` to its new place afterwards. A browser that lays the
+  // page out between the two steps scrolls the view by the height of the
+  // new lines, because it keeps the line it has chosen at the same place
+  // (scroll anchoring). The view would then be at the wrong line.
+  function afterUpdate(work: () => void) {
+    void tick().then(work);
+  }
+
+  // True while at least one line is in the page.
+  const hasRows = $derived(pageRows.length > 0);
+  // Where the code of a line starts (`codeLeft`), measured on a line in
+  // the page. It is measured when the first lines are in the page, and
+  // again when the font size or the width of the line numbers changes.
+  // It is not measured when the view scrolls.
+  $effect(() => {
+    void [hasRows, fontSize, gutter];
+    afterUpdate(() => {
+      const holder = rows?.querySelector('.source-text');
+      const sizer = rows?.parentElement;
+      if (!holder || !sizer) return;
+      codeLeft =
+        holder.getBoundingClientRect().left -
+        sizer.getBoundingClientRect().left;
+    });
+  });
+
+  // Works out `block`, the place of the caret in the normal mode of the
+  // Vim keys: the character at `col` of the line of the line cursor, or
+  // the last character of a shorter line. An empty line has the block at
+  // the start of the line.
+  $effect(() => {
+    void [pageRows, fontSize, app.showWhitespace, app.showLineEndings];
+    void [cursor, col];
+    if (!vim || typing || loading || problem) return void (block = null);
+    afterUpdate(placeBlock);
+  });
+  function placeBlock() {
+    if (!vim || typing || loading || problem) return;
+    const holder = textOf(cursor);
+    const sizer = rows?.parentElement;
+    if (!holder || !sizer) return void (block = null);
+    const text = lineText(cursor);
+    const at = Math.min(col, Math.max(0, text.length - 1));
+    const origin = sizer.getBoundingClientRect().left;
+    const inPage = at + marksBefore(cursor);
+    const box = text.length
+      ? rangeOf({
+          line: cursor,
+          column: inPage,
+          endColumn: inPage + widthAt(text, at),
+        })?.getBoundingClientRect()
+      : null;
+    block = box?.width
+      ? { left: box.left - origin, width: box.width }
+      : { left: holder.getBoundingClientRect().left - origin, width: 0 };
+  }
+
+  // Gives the text field the keyboard focus when nothing else should
+  // have it: no dialog and no menu is open, no other text field has the
+  // focus, and no code is selected. Giving it the focus would remove such
+  // a selection.
+  function focusField() {
+    const input = field;
+    const active = document.activeElement;
+    if (!input || !typing || active === input) return;
+    if (app.dialog || app.menu) return;
+    if (active && active !== document.body && !frame?.contains(active)) return;
+    if (active?.closest?.('input, textarea, select')) return;
+    if (!window.getSelection()?.isCollapsed) return;
+    input.focus({ preventScroll: true });
+  }
+
+  // Keeps the text field in line with the text and the caret, and gives
+  // it the keyboard (`focusField`).
+  //   - Its text is the line of the line cursor.
+  //   - Its caret is at `col`, unless the user has selected text in it.
+  $effect(() => {
+    void [edit?.rev, lines, app.dialog, app.menu, finding, cursor, col];
+    if (field && typing) afterUpdate(syncField);
+  });
+  function syncField() {
+    const input = field;
+    if (!input || !typing) return;
+    const text = lineText(cursor);
+    if (input.value !== text) input.value = text;
+    const at = Math.min(col, text.length);
+    const collapsed = input.selectionStart === input.selectionEnd;
+    if (collapsed && input.selectionStart !== at)
+      input.setSelectionRange(at, at);
+    input.scrollLeft = 0;
+    focusField();
+  }
+
+  // The line and the column of the code at the point of the click `event`
+  // on the line `row`. A click in front of the code is column 0, and a
+  // click after it is the end of the line.
+  function columnAt(row: HTMLElement, event: MouseEvent): number {
+    const holder = row.querySelector('.source-text');
+    if (!holder) return 0;
+    const { clientX: x, clientY: y } = event;
+    let node: Node | null = null;
+    let offset = 0;
+    if (document.caretPositionFromPoint) {
+      const caret = document.caretPositionFromPoint(x, y);
+      node = caret?.offsetNode ?? null;
+      offset = caret?.offset ?? 0;
+    } else if (document.caretRangeFromPoint) {
+      const caret = document.caretRangeFromPoint(x, y);
+      node = caret?.startContainer ?? null;
+      offset = caret?.startOffset ?? 0;
+    }
+    const number = Number(row.dataset.line);
+    const length = lineText(number).length;
+    if (!node || !holder.contains(node))
+      return x < holder.getBoundingClientRect().left ? 0 : length;
+    const before = new Range();
+    before.setStart(holder, 0);
+    before.setEnd(node, offset);
+    const column = before.toString().length - marksBefore(number);
+    return Math.min(Math.max(0, column), length);
+  }
+
+  // The selected text when all of it is code of one line in the page: the
+  // line and the columns of its first character and of the character
+  // after its last. Null when nothing is selected, and when the selection
+  // covers more than the code of one line.
+  function selectionInLine(): {
+    line: number;
+    start: number;
+    end: number;
+  } | null {
+    const selection = window.getSelection();
+    if (!selection || selection.isCollapsed || !selection.rangeCount)
+      return null;
+    const range = selection.getRangeAt(0);
+    const holderOf = (node: Node) =>
+      (node instanceof Element ? node : node.parentElement)?.closest(
+        '.source-text',
+      ) ?? null;
+    const holder = holderOf(range.startContainer);
+    if (!holder || holder !== holderOf(range.endContainer)) return null;
+    const row = holder.parentElement;
+    if (!row || !rows?.contains(row)) return null;
+    const before = new Range();
+    before.setStart(holder, 0);
+    before.setEnd(range.startContainer, range.startOffset);
+    const line = Number(row.dataset.line);
+    const length = lineText(line).length;
+    const inLine = (inPage: number) =>
+      Math.min(Math.max(0, inPage - marksBefore(line)), length);
+    const start = before.toString().length;
+    return {
+      line,
+      start: inLine(start),
+      end: inLine(start + range.toString().length),
+    };
+  }
+
+  // Ends typing: with the Vim keys the editor goes back to the normal
+  // mode, and without them the text field is removed.
+  function stopTyping() {
+    const made = edit;
+    if (vim && made?.editor.mode === 'insert') {
+      tellEditor(made.editor);
+      made.editor.escape();
+      followEditor(made);
+    }
+    typing = false;
+  }
+
+  // Runs `change` on the editor of the file, for a key or an event that
+  // changes the text, and then follows the caret. Nothing is run for a
+  // file that cannot be changed.
+  function change(run: (editor: Editor, made: EditFile) => void) {
+    const made = startEdit();
+    if (!made) return;
+    if (made.stamp == null) return sayLocked();
+    tellEditor(made.editor);
+    run(made.editor, made);
+    followEditor(made);
+  }
+
+  // A key that changes the text and that the text field does not handle
+  // by itself. Returns false for a key it has nothing to do with.
+  //   - Enter divides the line, and Tab puts in the indentation of the
+  //     file.
+  //   - Backspace at the start of a line joins the line to the one above,
+  //     and Delete at the end joins the line below to it.
+  //   - The arrow keys up and down, and Page Up and Page Down, move the
+  //     caret by lines. Home and End go to the start and to the end of
+  //     the line, which the text field does not do by itself on macOS.
+  //     The arrow key left at the start of a line goes to
+  //     the end of the line above, and the arrow key right at the end to
+  //     the start of the line below.
+  //   - Command or Control with Z takes the last change back, and with
+  //     Shift as well makes it again. Outside macOS, Control with Y makes
+  //     it again too.
+  //   - Command with the arrow keys up and down on macOS, and Control with
+  //     Home and End elsewhere, go to the start and to the end of the
+  //     file.
+  // `at` and `end` are the start and the end of the selection in the text
+  // field, which are both the caret when nothing is selected there.
+  function editKey(event: KeyboardEvent, at: number, end: number): boolean {
+    const line = lineText(cursor);
+    // Command and Control both count for undo, as for the app's other
+    // keys in App.svelte.
+    const command = event.metaKey || event.ctrlKey;
+    const key = event.key;
+    const page = Math.max(1, Math.floor(height / lineHeight) - 1);
+    const to = (number: number, column: number) =>
+      change((editor) =>
+        editor.moveTyping({
+          line: Math.min(Math.max(1, number), lineCount) - 1,
+          col: column,
+        }),
+      );
+    if (command && key.toLowerCase() === 'z')
+      change((editor) => (event.shiftKey ? editor.redo() : editor.undo()));
+    else if (command && !onMac && key.toLowerCase() === 'y')
+      change((editor) => editor.redo());
+    else if (onMac && event.metaKey && key === 'ArrowUp') to(1, 0);
+    else if (onMac && event.metaKey && key === 'ArrowDown')
+      to(lineCount, Infinity);
+    else if (!onMac && event.ctrlKey && key === 'Home') to(1, 0);
+    else if (!onMac && event.ctrlKey && key === 'End') to(lineCount, Infinity);
+    else if (event.metaKey || event.ctrlKey || event.altKey) return false;
+    else if (key === 'Enter') change((editor) => editor.newline());
+    else if (key === 'Tab' && !event.shiftKey)
+      change((editor, made) => editor.tab(tabStep(made)));
+    else if (key === 'Tab') return true;
+    else if (key === 'Backspace' && at === 0 && end === 0)
+      change((editor) => editor.joinPrevious());
+    else if (key === 'Delete' && at === line.length && end === at)
+      change((editor) => editor.joinNext());
+    else if (key === 'ArrowUp') to(cursor - 1, col);
+    else if (key === 'ArrowDown') to(cursor + 1, col);
+    else if (key === 'PageUp') to(cursor - page, col);
+    else if (key === 'PageDown') to(cursor + page, col);
+    else if (key === 'Home' && !event.shiftKey) to(cursor, 0);
+    else if (key === 'End' && !event.shiftKey) to(cursor, Infinity);
+    else if (key === 'ArrowLeft' && at === 0 && end === 0 && !event.shiftKey) {
+      if (cursor > 1) to(cursor - 1, Infinity);
+    } else if (
+      key === 'ArrowRight' &&
+      at === line.length &&
+      end === at &&
+      !event.shiftKey
+    ) {
+      if (cursor < lineCount) to(cursor + 1, 0);
+    } else return false;
+    return true;
+  }
+
+  // The keys of the text field. Escape leaves the insert mode of the Vim
+  // keys. `editKey` handles the keys that do more than change the text of
+  // the line, and every other key is left to the text field.
+  function onFieldKey(event: KeyboardEvent) {
+    if (event.isComposing || !field) return;
+    if (event.key === 'Escape' && vim) {
+      event.preventDefault();
+      event.stopPropagation();
+      return stopTyping();
+    }
+    // The caret may have been moved in the field with a key the field
+    // handles by itself, such as the arrow key to the left.
+    col = field.selectionStart;
+    if (editKey(event, field.selectionStart, field.selectionEnd)) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+  }
+
+  // The text field changed its text: the line of the caret becomes that
+  // text. A text with a line break in it, which the field can get from a
+  // text that is dropped on it, becomes several lines.
+  function onFieldInput() {
+    const input = field;
+    if (!input) return;
+    const value = input.value;
+    const at = input.selectionStart;
+    change((editor) => {
+      if (!/[\r\n]/.test(value)) return editor.setLine(value, at);
+      editor.setLine(value.slice(at).replace(/[\r\n]/g, ''), 0);
+      editor.insertText(value.slice(0, at));
+    });
+  }
+
+  // Before the text field changes its text.
+  //   - A file that cannot be changed stays as it is.
+  //   - Undo and redo from the menu of the app take back and make again
+  //     the changes of the file, and not the ones of the text field.
+  function onFieldBefore(event: InputEvent) {
+    if (!canChange()) {
+      event.preventDefault();
+      return sayLocked();
+    }
+    if (
+      event.inputType === 'historyUndo' ||
+      event.inputType === 'historyRedo'
+    ) {
+      event.preventDefault();
+      const redo = event.inputType === 'historyRedo';
+      change((editor) => (redo ? editor.redo() : editor.undo()));
+    }
+  }
+
+  // Pasted text is put in at the caret, in place of the text that is
+  // selected in the text field. It can have several lines.
+  function onFieldPaste(event: ClipboardEvent) {
+    event.preventDefault();
+    const input = field;
+    const pasted = event.clipboardData?.getData('text/plain');
+    if (!input || !pasted) return;
+    const [at, end] = [input.selectionStart, input.selectionEnd];
+    change((editor) => {
+      const line = lineText(cursor);
+      if (end > at) editor.setLine(line.slice(0, at) + line.slice(end), at);
+      else editor.place({ line: cursor - 1, col: at });
+      editor.insertText(pasted.replace(/\r\n?/g, '\n'));
+    });
+  }
+
+  // A key that is typed while `typing` is true and the text field does
+  // not have the keyboard focus. That is so after the user selected code
+  // with the pointer, and after a dialog was closed.
+  //   - With code of one line selected, a character replaces the selected
+  //     text, and Backspace and Delete remove it.
+  //   - With code of several lines selected, a character, Backspace and
+  //     Delete do nothing. The key is stopped, so that the browser does
+  //     nothing with it either.
+  //   - With nothing selected, the key does what it does in the text
+  //     field, which gets the keyboard focus for the keys after it.
+  function typeOutside(event: KeyboardEvent) {
+    if (!typing || !canChange()) return;
+    const key = event.key;
+    const used = () => {
+      event.preventDefault();
+      event.stopPropagation();
+    };
+    if (key === 'Escape' && vim) {
+      used();
+      return stopTyping();
+    }
+    const plain = !event.metaKey && !event.ctrlKey && !event.altKey;
+    const selection = window.getSelection();
+    if (selection && !selection.isCollapsed) {
+      const picked = selectionInLine();
+      const removes = key === 'Backspace' || key === 'Delete';
+      if (!plain || (key.length !== 1 && !removes)) return;
+      used();
+      if (!picked) return;
+      const typed = removes ? '' : key;
+      cursor = picked.line;
+      col = picked.start;
+      selection.removeAllRanges();
+      return change((editor) => {
+        const line = lineText(cursor);
+        editor.setLine(
+          line.slice(0, picked.start) + typed + line.slice(picked.end),
+          picked.start + typed.length,
+        );
+      });
+    }
+    const line = lineText(cursor);
+    const at = Math.min(col, line.length);
+    if (editKey(event, at, at)) return used();
+    // A key that is typed with Alt or Control can be a character: Option
+    // on macOS and AltGr elsewhere type brackets and braces on many
+    // keyboards. The text field gets the keyboard focus here, and the
+    // browser then types the character into it.
+    if (!plain) return void field?.focus({ preventScroll: true });
+    const cut = (from: number, to: number) => {
+      used();
+      change((editor) =>
+        editor.setLine(line.slice(0, from) + line.slice(to), from),
+      );
+    };
+    if (key === 'Backspace' && at > 0) cut(at - 1, at);
+    else if (key === 'Delete' && at < line.length) cut(at, at + 1);
+    else if (key.length === 1) {
+      used();
+      change((editor) =>
+        editor.setLine(line.slice(0, at) + key + line.slice(at), at + 1),
+      );
+    }
+  }
+
   // Tells the app which line the user is at (`app.sourceFocus`), for the
   // outline of the file, which marks the definition that line is in.
   //   - While the line of the line cursor is in view, it is that line. A
@@ -1117,7 +2082,7 @@
   // Both are a line of the file, also when the view is less than one line
   // tall.
   function wholeLinesInView(view: HTMLDivElement): [number, number] {
-    const end = Math.max(1, lines.length);
+    const end = Math.max(1, lineCount);
     const firstWhole = Math.ceil(view.scrollTop / lineHeight) + 1;
     const lastWhole = Math.floor(
       (view.scrollTop + view.clientHeight) / lineHeight,
@@ -1150,7 +2115,7 @@
   function moveCursor(to: number) {
     const view = viewport;
     if (!view) return;
-    const target = Math.min(Math.max(1, to), Math.max(1, lines.length));
+    const target = Math.min(Math.max(1, to), Math.max(1, lineCount));
     cursor = target;
     const top = (target - 1) * lineHeight;
     const above = view.scrollTop - top;
@@ -1196,7 +2161,7 @@
   async function findFromCursor(forward: boolean) {
     if (!findQuery) return;
     const open = finding;
-    const found = open ? matches : findMatches(text, findQuery, findCase);
+    const found = open ? matches : findMatches(code(), findQuery, findCase);
     const index = matchFromLine(found, open ? findIndex : -1, cursor, forward);
     if (!open) {
       // Opening the bar runs the effect that shows the first place on or
@@ -1213,7 +2178,7 @@
   // the first or the last line, is a jump like "Go to line": the line is
   // highlighted, and Back returns to where the view was.
   function runVim(command: VimCommand) {
-    const lastLine = Math.max(1, lines.length);
+    const lastLine = Math.max(1, lineCount);
     switch (command.kind) {
       case 'down':
         return moveCursor(cursor + command.lines);
@@ -1236,7 +2201,7 @@
       case 'findNext':
         return void findFromCursor(command.forward);
       case 'toggleBookmark':
-        return app.toggleBookmark(relPath, cursor, text[cursor - 1] ?? '');
+        return app.toggleBookmark(relPath, cursor, code()[cursor - 1] ?? '');
       case 'bookmark':
         return goToBookmark(command.forward);
       case 'scroll':
@@ -1244,13 +2209,25 @@
     }
   }
 
-  // Handles the Vim keys (see lib/vim.ts).
+  // Handles the keys of the code before any other handler of the app:
+  // the Vim keys (see lib/vim.ts and lib/edit-keys.ts), and the keys that
+  // are typed into the text while its text field does not have the
+  // keyboard focus (`typeOutside`).
   //
-  // When they work. The setting `vimKeys` is on, the text of a file is on
-  // screen, no dialog and no menu is open, the keyboard is not in a text
-  // field, and neither Alt nor Command is held. So every key of the app
-  // that is typed with Command, and Control with a letter other than `d`
-  // and `u`, works as it does without the Vim keys.
+  // When it does something. The text of a file is on screen, no dialog
+  // and no menu is open, and the keyboard is not in another text field.
+  // The text field of the code handles its keys itself (`onFieldKey`).
+  //
+  // The Vim keys work while the setting `vimKeys` is on and neither Alt
+  // nor Command is held. So every key of the app that is typed with
+  // Command, and Control with a letter other than `d`, `u` and `r`, works
+  // as it does without the Vim keys.
+  //   - In the insert mode the keys are typed into the text.
+  //   - In the normal mode a key is first read as a key that moves
+  //     through the file (`vimKey`), and otherwise as a key of the editor
+  //     (`Editor.key`), which moves inside the line and changes the text.
+  //     The second key of a command of the editor, such as the `w` of
+  //     `dw`, goes to the editor at once.
   //
   // Escape in a text field. Escape takes the keyboard out of a text field
   // that is not in a dialog, so that the next keys are Vim keys. The field
@@ -1259,30 +2236,65 @@
   // Other handlers. The window calls this function before the element
   // that has the keyboard focus gets the key, and before `onKey` and the
   // key handlers of App.svelte and FilmPlayer.svelte get it (the capture
-  // phase). A key that is a Vim key is stopped here, so none of them gets
-  // it. That matters for `m`: a film that plays in the panel beside the
-  // code turns its sound on and off with `m`, and with the Vim keys on,
-  // `m` starts a bookmark command instead.
+  // phase). A key that is used here is stopped, so none of them gets it.
+  // That matters for `m`: a film that plays in the panel beside the code
+  // turns its sound on and off with `m`, and with the Vim keys on, `m`
+  // starts a bookmark command instead.
   //
   // The line cursor is put on a line in view before a command runs. It can
   // be on a line out of view when the user scrolled while the setting was
   // off and has just turned it on.
-  function onVimKey(event: KeyboardEvent) {
-    if (!vim || app.dialog || app.menu || loading || problem) return;
-    if (event.metaKey || event.altKey || event.isComposing) return;
+  function onCodeKey(event: KeyboardEvent) {
+    if (app.dialog || app.menu || loading || problem) return;
+    if (event.isComposing) return;
     const target = event.target as HTMLElement;
-    if (target.closest('input, textarea, select, [contenteditable]')) {
+    if (target === field) return;
+    const elsewhere = !!target.closest(
+      'input, textarea, select, [contenteditable]',
+    );
+    if (!vim) {
+      if (!elsewhere && codeActive) typeOutside(event);
+      return;
+    }
+    if (elsewhere) {
       if (event.key === 'Escape') target.blur();
       return;
     }
-    const step = vimKey(vimPending, event.key, event.ctrlKey);
-    vimPending = step.pending;
-    if (!step.used) return;
-    event.preventDefault();
-    event.stopPropagation();
-    if (!step.command) return;
+    if (edit?.editor.mode === 'insert') return typeOutside(event);
+    if (event.metaKey || event.altKey) return;
+    const use = () => {
+      event.preventDefault();
+      event.stopPropagation();
+    };
+    if (!edit?.editor.pending) {
+      const step = vimKey(vimPending, event.key, event.ctrlKey);
+      vimPending = step.pending;
+      if (step.used) {
+        use();
+        if (!step.command) return;
+        keepCursorInView();
+        return runVim(step.command);
+      }
+      // A key with a longer name, such as Shift, in the middle of a
+      // command of `vimKey`.
+      if (vimPending.count || vimPending.prefix) return;
+    }
+    // Only a key the editor can use makes the file one that is being
+    // changed: a character, an arrow key, or Escape in the middle of a
+    // command.
+    const known =
+      event.key.length === 1 ||
+      event.key.startsWith('Arrow') ||
+      (event.key === 'Escape' && !!edit?.editor.pending);
+    const made = known ? startEdit() : null;
+    if (!made) return;
     keepCursorInView();
-    runVim(step.command);
+    tellEditor(made.editor);
+    const result = made.editor.key(event.key, event.ctrlKey);
+    if (!result.used) return;
+    use();
+    if (result.ask === 'locked') return sayLocked();
+    followEditor(made);
   }
 
   // WebKit, the engine of the app's window on macOS and Linux, draws a
@@ -1298,6 +2310,8 @@
   // Works out `blameInSelection`: true when the selection covers the end of
   // the code of the line that has the text, and goes on below that line.
   function onSelectionChange() {
+    // The user moved the caret inside the text field of the code.
+    if (field && document.activeElement === field) col = field.selectionStart;
     const note = fillsLineEnds ? rows?.querySelector('.source-blame') : null;
     const line = note?.parentElement;
     const selection = window.getSelection();
@@ -1330,6 +2344,9 @@
     const range = new Range();
     range.setStart(holders[0], 0);
     range.setEnd(last, last.childNodes.length);
+    // The text field of the code gives the keyboard up, so that a key
+    // that is typed next does not go into the line of the caret.
+    field?.blur();
     selection.removeAllRanges();
     selection.addRange(range);
     allSelected = true;
@@ -1340,7 +2357,7 @@
   function onCopy(event: ClipboardEvent) {
     if (!allSelected || window.getSelection()?.isCollapsed) return;
     event.preventDefault();
-    event.clipboardData?.setData('text/plain', text.join('\n'));
+    event.clipboardData?.setData('text/plain', code().join('\n'));
   }
 
   function onKey(event: KeyboardEvent) {
@@ -1367,8 +2384,21 @@
       findNext(!event.shiftKey);
       return;
     }
-    if ((event.target as HTMLElement).closest('input, textarea, select'))
+    // The keys below work in the text field of the code as they do
+    // outside every text field.
+    const target = event.target as HTMLElement;
+    if (target !== field && target.closest('input, textarea, select')) return;
+    // Command with S (Control outside macOS) saves the changes.
+    if (
+      command &&
+      !event.altKey &&
+      !event.shiftKey &&
+      event.key.toLowerCase() === 's'
+    ) {
+      event.preventDefault();
+      void app.saveFile(relPath);
       return;
+    }
     if (command && !event.altKey && event.key.toLowerCase() === 'a') {
       event.preventDefault();
       if (codeActive) selectAllCode();
@@ -1384,16 +2414,13 @@
       goToBookmark(!event.shiftKey);
       return;
     }
-    const symbol = app.symbol;
-    if (!symbol) return;
-    if (event.key === 'Escape') {
-      app.clearSymbol();
-    } else if (event.key === 'F12') {
-      event.preventDefault();
-      const { line, column } = symbol.lookup;
-      if (event.shiftKey) app.findReferences(symbol.path, line, column);
-      else app.goToDefinition(symbol.path, line, column);
-    }
+    if (event.key === 'Escape' && app.symbol) app.clearSymbol();
+    if (event.key !== 'F12') return;
+    const from = keyLookup();
+    if (!from) return;
+    event.preventDefault();
+    if (event.shiftKey) app.findReferences(from.path, from.line, from.column);
+    else app.goToDefinition(from.path, from.line, from.column);
   }
 
   // The marks drawn over the code. Each is a named highlight of the page
@@ -1435,15 +2462,17 @@
     const symbol = app.symbol;
     if (!symbol) return [];
     const places = new Map<string, NavSpan>();
-    const add = (span: NavSpan) =>
-      places.set(`${span.line}:${span.column}`, span);
+    const add = (saved: NavSpan) => {
+      const span = shownPlace(saved);
+      if (span) places.set(`${span.line}:${span.column}`, span);
+    };
     if (symbol.path === relPath) symbol.lookup.occurrences.forEach(add);
     for (const reference of symbol.references)
       if (reference.path === relPath) add(reference);
     return Array.from(places.values());
   });
   const selected = $derived(
-    app.symbol?.path === relPath ? app.symbol.lookup : null,
+    app.symbol?.path === relPath ? shownPlace(app.symbol.lookup) : null,
   );
 
   function mark(name: string, spans: NavSpan[]) {
@@ -1461,7 +2490,7 @@
   // range belongs to the elements of the lines it was made for.
   $effect(() => {
     if (!canMark || !rows || loading) return;
-    void [lines, first, last];
+    void [pageRows, first, last];
     mark('nav-use', uses);
     mark('nav-selected', selected ? [selected] : []);
     mark('nav-target', span && span.line === line ? [span] : []);
@@ -1480,12 +2509,13 @@
 <svelte:document onselectionchange={onSelectionChange} />
 <svelte:window
   onkeydown={onKey}
-  onkeydowncapture={onVimKey}
+  onkeydowncapture={onCodeKey}
   onkeyup={underline}
   oncopy={onCopy}
   onmousedowncapture={(event) => {
     codeActive = !!frame?.contains(event.target as Node);
     allSelected = false;
+    if (!codeActive) stopTyping();
   }}
   onmouseup={(event) => {
     if (!selecting) return;
@@ -1508,6 +2538,11 @@
     onmousedown={(event) => {
       pressedAt = { x: event.clientX, y: event.clientY };
       selecting = event.button === 0;
+      // The text field gives the keyboard up while the pointer is down,
+      // so that a key typed over code that was selected with the pointer
+      // does not go into the line of the caret. A click gives it back
+      // (`onClick`).
+      if (event.button === 0) field?.blur();
       // A right-click on the selection keeps it, for the menu.
       if (event.button === 0) discuss.clearSelection();
     }}
@@ -1524,6 +2559,35 @@
       hover = null;
     }}
   >
+    {#if edit?.diskChanged && !edit.noticeHidden}
+      {@const made = edit}
+      <!-- The bar stays at the top of the view while the code scrolls
+         under it. A press in the bar is not a press in the code. -->
+      <div class="source-find-holder">
+        <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+        <div
+          class="source-changed"
+          role="status"
+          onmousedown={(event) => event.stopPropagation()}
+          onclick={(event) => event.stopPropagation()}
+          ondblclick={(event) => event.stopPropagation()}
+        >
+          <span
+            >This file changed on disk. Your changes are kept here and cannot be
+            saved.</span
+          >
+          <button class="btn small" onclick={() => loadFromDisk(made)}
+            >Load from disk</button
+          >
+          <button
+            class="tb-btn"
+            aria-label="Hide this notice"
+            onclick={() => (made.noticeHidden = true)}
+            ><Icon name="close" /></button
+          >
+        </div>
+      </div>
+    {/if}
     {#if finding}
       <!-- The bar stays in the top right corner of the view while the code
          scrolls under it. A press in the bar is not a press in the code. -->
@@ -1590,7 +2654,7 @@
     {:else}
       <div
         class="source-sizer"
-        style:height="{lines.length * lineHeight + (truncated ? 40 : 0)}px"
+        style:height="{lineCount * lineHeight + (truncated ? 40 : 0)}px"
         style:min-width="{leastWidth}px"
       >
         <div
@@ -1598,7 +2662,7 @@
           style:top="{first * lineHeight}px"
           bind:this={rows}
         >
-          {#each lines.slice(first, last) as html, i (first + i)}
+          {#each pageRows as html, i (first + i)}
             {@const number = first + i + 1}
             {@const found = marks.get(number)}
             <div
@@ -1641,7 +2705,7 @@
                 >{@html markLine(
                   html,
                   app.showWhitespace,
-                  app.showLineEndings ? (endings[number - 1] ?? null) : null,
+                  app.showLineEndings ? endingOf(number) : null,
                 )}</span
               >{#if blame?.line === number && blame.found}
                 {@const found = blame.found}
@@ -1664,8 +2728,39 @@
             </div>
           {/each}
         </div>
+        {#if vim && !typing && block}
+          <!-- The caret in the normal mode of the Vim keys. -->
+          <div
+            class="vim-block"
+            style:top="{(cursor - 1) * lineHeight}px"
+            style:left="{block.left}px"
+            style:width={block.width ? `${block.width}px` : null}
+          ></div>
+        {/if}
+        {#if typing}
+          <!-- The text field over the line of the caret. It takes the keys
+             and draws the caret. The pointer goes through it to the line
+             under it. -->
+          <textarea
+            class="source-field"
+            bind:this={field}
+            rows="1"
+            wrap="off"
+            spellcheck="false"
+            autocomplete="off"
+            autocapitalize="off"
+            {...{ autocorrect: 'off' }}
+            aria-label="Line {cursor} of the file"
+            style:top="{(cursor - 1) * lineHeight}px"
+            style:left="{codeLeft}px"
+            onkeydown={onFieldKey}
+            oninput={onFieldInput}
+            onbeforeinput={onFieldBefore}
+            onpaste={onFieldPaste}
+            ondrop={(event) => event.preventDefault()}></textarea>
+        {/if}
         {#if truncated}
-          <div class="source-cut" style:top="{lines.length * lineHeight}px">
+          <div class="source-cut" style:top="{lineCount * lineHeight}px">
             This file is longer than the viewer shows. Open it in your editor to
             see the rest.
           </div>
@@ -1700,7 +2795,7 @@
           }}
         ></button>
       {/each}
-      {#each findTicks as tick (tick.index)}
+      {#each findTicks as tick (tick.top)}
         <button
           class="source-tick found"
           style:top="{tick.top}px"

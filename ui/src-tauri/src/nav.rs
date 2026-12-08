@@ -148,15 +148,15 @@ pub async fn nav_outline(
 
 /// Lists definitions whose name contains `query`, best first.
 #[tauri::command]
-pub fn nav_symbols(
+pub async fn nav_symbols(
     query: String,
     limit: Option<usize>,
-    state: State<'_, AppState>,
+    app: AppHandle,
 ) -> Result<Vec<SymbolHit>> {
-    Ok(state
-        .workspace()?
-        .nav()
-        .search(&query, limit.unwrap_or(50).min(200)))
+    crate::off_thread(app, move |workspace| {
+        Ok(workspace.nav().search(&query, limit.unwrap_or(50).min(200)))
+    })
+    .await
 }
 
 /// Lists the files of the workspace again and brings the navigation index

@@ -509,3 +509,250 @@ export class BlockColours {
     }
   }
 }
+
+// True when `colourLines` colours a file in `language` that has `chars`
+// characters and `lines` lines, and false when it returns such a file
+// without colours.
+export function coloursFile(
+  language: string,
+  chars: number,
+  lines: number,
+): boolean {
+  return (
+    !!GRAMMARS[language] &&
+    chars <= HIGHLIGHT_LIMIT_BYTES &&
+    lines <= HIGHLIGHT_LIMIT_LINES
+  );
+}
+
+// What `LineColours` is told.
+//   - 'open' starts a session for a file in `language`, the app's id for
+//     its language, whose lines are `lines`.
+//   - 'edit' says that at position `at` of the lines, counted from 0,
+//     `removed` lines were replaced with the lines `added`.
+//   - 'close' ends the session.
+export type LineMessage =
+  | { kind: 'open'; session: number; language: string; lines: string[] }
+  | {
+      kind: 'edit';
+      session: number;
+      at: number;
+      removed: number;
+      added: string[];
+    }
+  | { kind: 'close'; session: number };
+
+// What `LineColours` answers: the lines from position `at` on as HTML, one
+// entry of `html` for each. `version` is how many 'edit' messages of the
+// session had been taken when the lines were coloured, so `at` counts in
+// the lines as they were after that many edits.
+export type LineAnswer = {
+  session: number;
+  version: number;
+  at: number;
+  html: string[];
+};
+
+// What the code of a line leaves for the line after it: the grammar state
+// at its end, and the brackets that are open there.
+type LineEnd = { state: GrammarState | undefined; open: OpenBrackets };
+
+// One file of `LineColours`.
+//   - `lines` are the lines of the file as they are now.
+//   - `ends[i]` is what line `i` left for line `i + 1` when it was coloured
+//     last, or null when that is not known.
+//   - `todo` holds the positions of the lines to colour, in rising order.
+//     Every line from a line in `todo` to the next line that leaves what
+//     `ends` says is coloured before a line below it is.
+//   - `version` counts the 'edit' messages taken.
+type LineFile = {
+  language: string;
+  lines: string[];
+  ends: (LineEnd | null)[];
+  todo: number[];
+  version: number;
+};
+
+// How long `LineColours` colours lines before it lets other work run, in
+// milliseconds. In the worker, other work is the next message, so a typed
+// character waits at most this long before its line is coloured again. A
+// line takes between 0.15 and 0.4 milliseconds, so one run colours a few
+// dozen lines.
+const LINE_SLICE_MS = 10;
+
+// Colours a file that the user is changing, a line at a time, for the
+// source view (through edit-colours.ts).
+//
+// Why a line can be coloured alone. A grammar reads a file from its first
+// line on, and what a line means depends on the lines before it. The
+// highlighter keeps what it knows at the end of a line as a "grammar
+// state", and it can read any line when it is given the state from the end
+// of the line before. The colours of brackets depend on the brackets that
+// are open at the start of the line in the same way. This class keeps both
+// for the end of every line (`LineEnd`).
+//
+// What a change costs. A changed line is coloured again from what the line
+// before it left. If the changed line leaves the same for the next line as
+// it did before the change, no other line is touched. Otherwise the next
+// line is coloured again too, and so on, until a line leaves what it left
+// before. So a typed letter usually colours one line, and a typed `/*` or
+// `{` colours the lines after it as far as their colours change.
+//
+// A session starts with no line coloured, so all lines are coloured once,
+// from the first line on.
+//
+// The work is done in runs of LINE_SLICE_MS. `later` is asked to call the
+// next run, so that messages that arrived meanwhile are taken first. Every
+// run sends the lines it coloured to `send`.
+export class LineColours {
+  private files = new Map<number, LineFile>();
+  private running = false;
+
+  constructor(
+    private send: (answer: LineAnswer) => void,
+    private later: (run: () => void) => void = (run) => setTimeout(run, 0),
+  ) {}
+
+  take(message: LineMessage) {
+    if (message.kind === 'close') {
+      this.files.delete(message.session);
+      return;
+    }
+    if (message.kind === 'open') {
+      this.files.set(message.session, {
+        language: message.language,
+        lines: message.lines,
+        ends: message.lines.map(() => null),
+        todo: message.lines.length ? [0] : [],
+        version: 0,
+      });
+    } else {
+      const file = this.files.get(message.session);
+      if (!file) return;
+      const { at, removed, added } = message;
+      // What the line in front of the first line below the change left
+      // for it. The last added line takes it as what it left before, so
+      // that no line below is coloured again when it leaves the same.
+      const left = at + removed > 0 ? file.ends[at + removed - 1] : null;
+      file.lines.splice(at, removed, ...added);
+      file.ends.splice(
+        at,
+        removed,
+        ...added.map((_, i) => (i === added.length - 1 ? left : null)),
+      );
+      // A line below the change has a new position. A line that was
+      // removed is no longer to do.
+      const moved = added.length - removed;
+      const todo = new Set<number>();
+      for (const line of file.todo)
+        if (line < at) todo.add(line);
+        else if (line >= at + removed) todo.add(line + moved);
+      // The first line the change left, or the line after the removed
+      // ones, is coloured again.
+      if (at < file.lines.length) todo.add(at);
+      file.todo = [...todo].sort((a, b) => a - b);
+      file.version++;
+    }
+    this.start();
+  }
+
+  private start() {
+    if (this.running) return;
+    this.running = true;
+    void this.run();
+  }
+
+  // One run: colours lines of the first file that has lines to do, for
+  // LINE_SLICE_MS, and asks for the next run when lines are left.
+  private async run() {
+    const found = [...this.files].find(([, file]) => file.todo.length);
+    if (!found) {
+      this.running = false;
+      return;
+    }
+    const [session, file] = found;
+    let ready: HighlighterCore;
+    let name: string;
+    try {
+      [ready, name] = await highlighterFor(file.language);
+    } catch {
+      // Without a grammar the lines keep the colours they have.
+      file.todo = [];
+      return void this.later(() => this.run());
+    }
+    // Messages may have been taken while the grammar was loaded.
+    if (this.files.get(session) !== file)
+      return void this.later(() => this.run());
+    const until = performance.now() + LINE_SLICE_MS;
+    // The lines coloured in this run that follow each other, from `from`.
+    let from = -1;
+    let html: string[] = [];
+    const flush = () => {
+      if (html.length)
+        this.send({ session, version: file.version, at: from, html });
+      html = [];
+    };
+    while (file.todo.length && performance.now() < until) {
+      const at = file.todo.shift()!;
+      const before = at > 0 ? file.ends[at - 1] : null;
+      let end: LineEnd;
+      let line: string;
+      try {
+        const tokens = ready.codeToTokensBase(file.lines[at], {
+          lang: name,
+          theme: CODE_THEME.name,
+          grammarState: before?.state,
+          tokenizeMaxLineLength: COLOUR_LINE_LIMIT,
+        });
+        const open = before ? before.open.slice() : [];
+        line = lineToHtml(tokens[0] ?? [], open);
+        end = {
+          state: ready.getLastGrammarState(tokens),
+          // Most lines leave the brackets open that were open before
+          // them. Such a line shares the list of the line before.
+          open: before && sameOpen(before.open, open) ? before.open : open,
+        };
+      } catch {
+        file.todo = [];
+        break;
+      }
+      const old = file.ends[at];
+      file.ends[at] = end;
+      if (at !== from + html.length) {
+        flush();
+        from = at;
+      }
+      html.push(line);
+      const same =
+        !!old &&
+        sameOpen(old.open, end.open) &&
+        sameState(old.state, end.state);
+      if (!same && at + 1 < file.lines.length && file.todo[0] !== at + 1)
+        file.todo.unshift(at + 1);
+    }
+    flush();
+    this.later(() => this.run());
+  }
+}
+
+// True when two lists of open brackets hold the same brackets.
+function sameOpen(a: OpenBrackets, b: OpenBrackets): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+// True when a line that starts in grammar state `a` is read as a line that
+// starts in grammar state `b`.
+function sameState(
+  a: GrammarState | undefined,
+  b: GrammarState | undefined,
+): boolean {
+  const [one, two] = [
+    a?.getInternalStack(CODE_THEME.name),
+    b?.getInternalStack(CODE_THEME.name),
+  ];
+  if (!one || !two) return one === two;
+  return (one as { equals(other: unknown): boolean }).equals(two);
+}

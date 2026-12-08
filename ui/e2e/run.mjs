@@ -6314,6 +6314,27 @@ check(
   constantKind,
 );
 
+// F12 and Shift with F12 act on the name the caret is on. The caret is put
+// on another name with a click and then moved with keys to the end of
+// MAX_BATCH, which is the last name of line 3.
+{
+  const other = await pointOf(3, 'count');
+  await page.mouse.click(other.x, other.y);
+  await page.locator('.source-field').waitFor();
+  await page.keyboard.press('End');
+  await page.keyboard.press('ArrowLeft');
+  await page.keyboard.press('Shift+F12');
+  await page.locator('.symbol-panel h3', { hasText: 'MAX_BATCH' }).waitFor();
+  const listed = await page.locator('.symbol-panel h3').textContent();
+  await page.keyboard.press('F12');
+  await page.locator('.source-line.ref[data-line="1"]').waitFor();
+  check(
+    /MAX_BATCH/.test(listed),
+    'F12 goes to the definition of the name the caret is on, and Shift with F12 lists its uses',
+    listed,
+  );
+}
+
 // The text size is chosen in Settings by name. It sets the size of the
 // code, where a line stays 20 pixels tall for every 13 pixels of the size,
 // and the text and the rows of the sidebar and of the panel on the right
@@ -6966,6 +6987,23 @@ check(
     'j and k move the line cursor, and a number in front moves it that many lines',
   );
   await shot('12h-vim-cursor');
+  // This view draws the caret as a block on the line of the line cursor,
+  // and no frame around that line.
+  const drawn = await page.evaluate(() => {
+    const row = document.querySelector('.source-line.vim-cursor');
+    const block = document.querySelector('.vim-block');
+    const rowBox = row.getBoundingClientRect();
+    const blockBox = block?.getBoundingClientRect();
+    return {
+      frame: getComputedStyle(row).outlineStyle,
+      blockOnLine: !!blockBox && Math.abs(blockBox.top - rowBox.top) < 1,
+    };
+  });
+  check(
+    drawn.frame === 'none' && drawn.blockOnLine,
+    'the line of the line cursor has the block caret and no frame',
+    JSON.stringify(drawn),
+  );
 
   // Going to a line by its number is a jump: the line is highlighted.
   await type(['4', '2', 'Shift+G']);
@@ -7106,15 +7144,314 @@ check(
     two,
   );
 
-  // A key that changes text in Vim does nothing.
-  const before = await cursor();
-  await type(['i', 'x', 'a', 'o']);
-  await page.waitForTimeout(100);
+  // ---- changing a file with the Vim keys
+  // A made-up file is changed, so that no other check sees the changes.
+  const EDITED = 'edit/tally.go';
+  const TALLY = [
+    'package edit',
+    '',
+    '// Tally counts the orders of one day.',
+    'type Tally struct {',
+    '\tcount int',
+    '}',
+    '',
+    'func tallyOf(orders []int) Tally {',
+    '\ttally := Tally{}',
+    '\tfor _, order := range orders {',
+    '\t\ttally.count += order',
+    '\t}',
+    '\treturn tally',
+    '}',
+  ];
+  const setTally = (lines) =>
+    page.evaluate(
+      ([path, text]) => window.__mockSetFile(path, text),
+      [EDITED, lines.join('\n') + '\n'],
+    );
+  const openTally = async () => {
+    await page.keyboard.press(`${mod}+KeyP`);
+    await page.locator('.dialog.quick .input').fill('edit/tally');
+    await page.locator('.quick-row', { hasText: 'tally.go' }).first().waitFor();
+    await page.keyboard.press('Enter');
+    await page.locator('.file-tab.on', { hasText: 'tally.go' }).waitFor();
+    await page.locator('.source-line[data-line="3"]').waitFor();
+  };
+  // The code of the lines in the page. The page draws an empty line as
+  // one space.
+  const code = () =>
+    page
+      .locator('.source-line .source-text')
+      .evaluateAll((rows) =>
+        rows.map((row) => (row.textContent === ' ' ? '' : row.textContent)),
+      );
+  const codeIs = (lines) =>
+    page.waitForFunction(
+      (wanted) =>
+        [...document.querySelectorAll('.source-line .source-text')]
+          .map((row) => (row.textContent === ' ' ? '' : row.textContent))
+          .join('\n') === wanted,
+      lines.join('\n'),
+    );
+  // Line `line` of TALLY with `text` in its place, as the page shows the
+  // file. An empty line is shown as it is.
+  const tallyWith = (changes) => {
+    const lines = TALLY.slice();
+    for (const [line, removed, ...added] of changes)
+      lines.splice(line - 1, removed, ...added);
+    return lines;
+  };
+  // Where the block of the caret is: its line, the column of the
+  // character it is on, and whether it lies on the row of the line cursor.
+  const block = () =>
+    page.evaluate(() => {
+      const box = document.querySelector('.vim-block')?.getBoundingClientRect();
+      const row = document.querySelector('.source-line.vim-cursor');
+      const holder = row?.querySelector('.source-text');
+      if (!box || !row || !holder) return null;
+      // The column is found by measuring the code up to each character.
+      const walker = document.createTreeWalker(holder, NodeFilter.SHOW_TEXT);
+      let column = 0;
+      let found = -1;
+      for (
+        let node = walker.nextNode();
+        node && found < 0;
+        node = walker.nextNode()
+      )
+        for (let at = 0; at < node.data.length; at++, column++) {
+          const range = new Range();
+          range.setStart(node, at);
+          range.setEnd(node, at + 1);
+          if (Math.abs(range.getBoundingClientRect().left - box.left) < 0.6) {
+            found = column;
+            break;
+          }
+        }
+      return {
+        line: Number(row.dataset.line),
+        column: found,
+        onRow: Math.abs(box.top - row.getBoundingClientRect().top) < 1,
+        width: box.width,
+      };
+    });
+  const blockAt = (line, column) =>
+    page.waitForFunction(
+      ([line, column]) => {
+        const box = document
+          .querySelector('.vim-block')
+          ?.getBoundingClientRect();
+        const row = document.querySelector('.source-line.vim-cursor');
+        const holder = row?.querySelector('.source-text');
+        if (!box || !holder || Number(row.dataset.line) !== line) return false;
+        const range = new Range();
+        const walker = document.createTreeWalker(holder, NodeFilter.SHOW_TEXT);
+        let before = 0;
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          if (column < before + node.data.length) {
+            range.setStart(node, column - before);
+            range.setEnd(node, column - before + 1);
+            return (
+              Math.abs(range.getBoundingClientRect().left - box.left) < 0.6
+            );
+          }
+          before += node.data.length;
+        }
+        return false;
+      },
+      [line, column],
+    );
+  const unsavedTabs = () => page.locator('.file-tab .unsaved').count();
+  const saves = () =>
+    page.evaluate(() => (window.__mockSaves ?? []).map((save) => save.text));
+  // Runs a command after ":", as `:w`.
+  const command = async (text) => {
+    await page.keyboard.press(':');
+    await page.locator('.dialog.quick .input').waitFor();
+    await page.keyboard.type(text);
+    await page.keyboard.press('Enter');
+    await page.locator('.dialog.quick').waitFor({ state: 'detached' });
+  };
+
+  await setTally(TALLY);
+  await openTally();
+  await type(['g', 'g']);
+  await blockAt(1, 0);
+  const atStart = await block();
+  // "func tallyOf(orders []int) Tally {" is line 8.
+  await type(['7', 'j', 'w']);
+  await blockAt(8, 5);
+  await type(['l', 'l']);
+  await blockAt(8, 7);
+  await type(['$']);
+  await blockAt(8, 33);
+  await type(['0', 'w', 'w', 'b']);
+  await blockAt(8, 5);
+  await type(['e']);
+  await blockAt(8, 11);
+  // The column is kept across the shorter line 9 on the way to line 10.
+  await type(['0', 'w', 'w', 'w', 'w']);
+  await blockAt(8, 20);
+  await type(['j']);
+  await blockAt(9, 16);
+  await type(['j']);
+  await blockAt(10, 20);
   check(
-    (await cursor()).line === before.line &&
-      (await page.locator('.dialog').count()) === 0,
-    'the keys that change text in Vim do nothing',
+    atStart.onRow &&
+      atStart.width > 6 &&
+      (await unsavedTabs()) === 0 &&
+      (await page.locator('.source-field').count()) === 0,
+    'with the Vim keys the caret is a block on a character, and h, l, w, b, e, 0 and $ move it without changing the file',
+    JSON.stringify(atStart),
   );
+  await shot('12i-vim-block');
+
+  // Typing: `cw` changes a word, and Escape leaves the insert mode. No
+  // question is asked.
+  await type(['g', 'g', '8', 'j', 'w']);
+  await blockAt(9, 1);
+  await type(['c', 'w']);
+  await page.locator('.source-field').waitFor();
+  await page.keyboard.type('sum');
+  await codeIs(tallyWith([[9, 1, '\tsum := Tally{}']]));
+  const whileTyping = {
+    focused: await page.evaluate(
+      () => document.activeElement === document.querySelector('.source-field'),
+    ),
+    block: await page.locator('.vim-block').count(),
+    // The text field lies exactly over the code of its line.
+    over: await page.evaluate(() => {
+      const field = document
+        .querySelector('.source-field')
+        .getBoundingClientRect();
+      const row = document.querySelector('.source-line.vim-cursor');
+      const text = row.querySelector('.source-text').getBoundingClientRect();
+      return (
+        Math.abs(field.left - text.left) < 0.5 &&
+        Math.abs(field.top - row.getBoundingClientRect().top) < 0.5
+      );
+    }),
+  };
+  await page.keyboard.press('Escape');
+  await page.locator('.source-field').waitFor({ state: 'detached' });
+  await blockAt(9, 3);
+  check(
+    whileTyping.focused &&
+      whileTyping.block === 0 &&
+      whileTyping.over &&
+      (await page.locator('.dialog').count()) === 0 &&
+      (await unsavedTabs()) === 1,
+    'cw changes a word in a text field that lies over the line, and Escape goes back to the normal mode without a question',
+    JSON.stringify(whileTyping),
+  );
+
+  // The changed line gets its colours again.
+  await type(['Shift+A']);
+  await page.keyboard.type(' // made');
+  await page.keyboard.press('Escape');
+  await page
+    .locator('.source-line[data-line="9"] .tk-comment', { hasText: '// made' })
+    .waitFor();
+  check(true, 'a changed line is coloured again');
+  await type(['u']);
+  await codeIs(tallyWith([[9, 1, '\tsum := Tally{}']]));
+
+  // Deleting, copying and putting.
+  await type(['j', 'd', 'd']);
+  await codeIs(tallyWith([[9, 2, '\tsum := Tally{}']]));
+  await type(['u']);
+  await codeIs(tallyWith([[9, 1, '\tsum := Tally{}']]));
+  await page.keyboard.press('Control+r');
+  await codeIs(tallyWith([[9, 2, '\tsum := Tally{}']]));
+  await type(['u', 'u']);
+  await codeIs(TALLY);
+  const cleanAgain = await unsavedTabs();
+  // Line 9 is "\ttally := Tally{}".
+  await type(['g', 'g', '8', 'j', 'w', 'd', 'w']);
+  await codeIs(tallyWith([[9, 1, '\t:= Tally{}']]));
+  await type(['Shift+P']);
+  await codeIs(TALLY);
+  await type(['y', 'y', 'p']);
+  await codeIs(tallyWith([[9, 0, TALLY[8]]]));
+  await type(['x', 'x']);
+  await codeIs(
+    tallyWith([
+      [9, 0, TALLY[8]],
+      [10, 1, '\tlly := Tally{}'],
+    ]),
+  );
+  await type(['u', 'u', 'u']);
+  await codeIs(TALLY);
+  await type(['0', 'w', 'd', 'i', 'w', 'i']);
+  await page.keyboard.type('total');
+  await page.keyboard.press('Escape');
+  await codeIs(tallyWith([[9, 1, '\ttotal := Tally{}']]));
+  await type(['o']);
+  await page.keyboard.type('total.count = 1');
+  await page.keyboard.press('Escape');
+  const opened = tallyWith([[9, 1, '\ttotal := Tally{}', '\ttotal.count = 1']]);
+  await codeIs(opened);
+  check(
+    cleanAgain === 0,
+    'x, dd, dw, diw, yy, p and o change the text, u takes a change back and Control with r makes it again, and a file that is back at its saved text is not marked',
+    `${cleanAgain} marked`,
+  );
+
+  // The first line and the last line can be reached, and a bookmark that
+  // was set stays on its line when a line is added above it.
+  await type(['g', 'g', '3', 'j', 'm', 'm']);
+  await page.locator('.source-line.bookmarked[data-line="4"]').waitFor();
+  await type(['g', 'g', 'Shift+O']);
+  await page.keyboard.type('// made up');
+  await page.keyboard.press('Escape');
+  await page.locator('.source-line.bookmarked[data-line="5"]').waitFor();
+  const markedText = await page
+    .locator('.source-line.bookmarked .source-text')
+    .textContent();
+  await type(['u']);
+  await page.locator('.source-line.bookmarked[data-line="4"]').waitFor();
+  await type(['3', 'j', 'm', 'm']);
+  await page.locator('.source-line.bookmarked').waitFor({ state: 'detached' });
+  check(
+    markedText === 'type Tally struct {',
+    'a bookmark stays on its line when a line is added above it',
+    markedText,
+  );
+
+  // ":w" saves, and the file stays on screen as it was changed.
+  const before = (await saves()).length;
+  await command('w');
+  await page.locator('.file-tab .unsaved').waitFor({ state: 'detached' });
+  const written = await saves();
+  await page.waitForTimeout(200);
+  check(
+    written.length === before + 1 &&
+      written[written.length - 1] === opened.join('\n') + '\n' &&
+      (await code()).join('\n') === opened.join('\n'),
+    '":w" saves the changed text, and the view keeps showing it',
+    JSON.stringify(written[written.length - 1]),
+  );
+
+  // ":q" asks about changes that are not saved, and ":q!" drops them.
+  await type(['x']);
+  await page.locator('.file-tab .unsaved').waitFor();
+  await command('q');
+  await page.locator('.dialog.prompt').waitFor();
+  const asked = await page.locator('.dialog.prompt h2').textContent();
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await page.locator('.dialog.prompt').waitFor({ state: 'detached' });
+  const kept = await page.locator('.file-tab', { hasText: 'tally.go' }).count();
+  await command('q!');
+  await page
+    .locator('.file-tab', { hasText: 'tally.go' })
+    .waitFor({ state: 'detached' });
+  check(
+    asked === 'Save the changes to tally.go?' &&
+      kept === 1 &&
+      (await saves()).length === before + 1 &&
+      (await unsavedTabs()) === 0,
+    '":q" asks before it closes a file with changes that are not saved, and ":q!" closes it and drops them',
+    `${asked}, ${kept} tab`,
+  );
+  await openLong();
 
   await setVimKeys(false);
   await type(['j']);
@@ -7123,6 +7460,953 @@ check(
     (await cursor()) === null,
     'turning the setting off takes the line cursor and the Vim keys away',
   );
+
+  // ---- changing a file without the Vim keys
+  // Clicks in the code of line `line`, in front of the character at
+  // `column`. A column past the end of the line clicks after the line.
+  const clickAt = async (line, column) => {
+    const point = await page.evaluate(
+      ([line, column]) => {
+        const holder = document.querySelector(
+          `.source-line[data-line="${line}"] .source-text`,
+        );
+        const walker = document.createTreeWalker(holder, NodeFilter.SHOW_TEXT);
+        const range = new Range();
+        let before = 0;
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          if (column < before + node.data.length) {
+            range.setStart(node, column - before);
+            range.setEnd(node, column - before + 1);
+            const box = range.getBoundingClientRect();
+            return { x: box.left + 1, y: box.top + box.height / 2 };
+          }
+          before += node.data.length;
+        }
+        range.selectNodeContents(holder);
+        const box = range.getBoundingClientRect();
+        const row = holder.getBoundingClientRect();
+        return { x: box.right + 4, y: row.top + row.height / 2 };
+      },
+      [line, column],
+    );
+    await page.mouse.click(point.x, point.y);
+  };
+  const saveButton = page.locator('.toolbar .save-tab');
+  // Takes changes back until the file is as it was saved.
+  const undoAll = async () => {
+    for (let n = 0; n < 60 && (await unsavedTabs()) > 0; n++) {
+      await page.keyboard.press(`${mod}+z`);
+      await page.waitForTimeout(30);
+    }
+  };
+  const announce = (lines) =>
+    page.evaluate(
+      ([path, text]) => {
+        if (text != null) window.__mockSetFile(path, text);
+        window.__mockEditFile(path);
+      },
+      [EDITED, lines ? lines.join('\n') + '\n' : null],
+    );
+
+  await setTally(TALLY);
+  await openTally();
+  await codeIs(TALLY);
+  const untouched = {
+    field: await page.locator('.source-field').count(),
+    save: await saveButton.isDisabled(),
+  };
+  // Line 5 is "\tcount int".
+  await clickAt(5, 99);
+  await page.locator('.source-field').waitFor();
+  await page.keyboard.type(' // each');
+  await codeIs(tallyWith([[5, 1, '\tcount int // each']]));
+  await page
+    .locator('.source-line[data-line="5"] .tk-comment', { hasText: '// each' })
+    .waitFor();
+  const typedNow = {
+    focused: await page.evaluate(
+      () => document.activeElement === document.querySelector('.source-field'),
+    ),
+    over: await page.evaluate(() => {
+      const field = document
+        .querySelector('.source-field')
+        .getBoundingClientRect();
+      const row = document.querySelector('.source-line[data-line="5"]');
+      const text = row.querySelector('.source-text').getBoundingClientRect();
+      return (
+        Math.abs(field.left - text.left) < 0.5 &&
+        Math.abs(field.top - row.getBoundingClientRect().top) < 0.5
+      );
+    }),
+    marked: await unsavedTabs(),
+    save: await saveButton.isDisabled(),
+  };
+  check(
+    untouched.field === 0 &&
+      untouched.save &&
+      typedNow.focused &&
+      typedNow.over &&
+      typedNow.marked === 1 &&
+      !typedNow.save,
+    'without the Vim keys a click in the code puts the caret there, what is typedNow goes into the line with its colours, and the tab and the Save button show that the file is not saved',
+    JSON.stringify({ untouched, typedNow }),
+  );
+  await shot('12j-typing');
+
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('sum int');
+  await page.keyboard.press('Tab');
+  await page.keyboard.type('// all');
+  const twoLines = tallyWith([
+    [5, 1, '\tcount int // each', '\tsum int\t// all'],
+  ]);
+  await codeIs(twoLines);
+  await page.keyboard.press('Backspace');
+  await page.keyboard.press('Home');
+  await page.keyboard.press('Backspace');
+  await codeIs(tallyWith([[5, 1, '\tcount int // each\tsum int\t// al']]));
+  check(
+    true,
+    'Enter starts the new line with the indentation of the line above, Tab puts in the indentation the file uses, and Backspace at the start of a line joins it to the line above',
+  );
+
+  await undoAll();
+  await codeIs(TALLY);
+  const undone = await saveButton.isDisabled();
+  await page.keyboard.press(`${mod}+Shift+z`);
+  await page.locator('.file-tab .unsaved').waitFor();
+  const redone = (await code()).join('\n') !== TALLY.join('\n');
+  await undoAll();
+  await codeIs(TALLY);
+  check(
+    undone && redone,
+    'Command or Control with Z takes changes back until the file is as it was saved, and with Shift makes one again',
+    `${undone} ${redone}`,
+  );
+
+  // Typing over selected text.
+  const wordBox = await page.evaluate(() => {
+    const holder = document.querySelector(
+      '.source-line[data-line="5"] .source-text',
+    );
+    const walker = document.createTreeWalker(holder, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const at = node.data.indexOf('count');
+      if (at < 0) continue;
+      const range = new Range();
+      range.setStart(node, at);
+      range.setEnd(node, at + 5);
+      const box = range.getBoundingClientRect();
+      return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+    }
+    return null;
+  });
+  await page.mouse.dblclick(wordBox.x, wordBox.y);
+  await page.waitForFunction(() => String(window.getSelection()) === 'count');
+  await page.keyboard.type('total');
+  await codeIs(tallyWith([[5, 1, '\ttotal int']]));
+  // A drag from line 8 to line 10 selects code of three lines.
+  const from = await page
+    .locator('.source-line[data-line="8"] .source-text')
+    .boundingBox();
+  await page.mouse.move(from.x + 30, from.y + 10);
+  await page.mouse.down();
+  await page.mouse.move(from.x + 60, from.y + 30, { steps: 4 });
+  await page.mouse.move(from.x + 80, from.y + 50, { steps: 4 });
+  await page.mouse.up();
+  const picked = await page.evaluate(
+    () => String(window.getSelection()).length,
+  );
+  await page.keyboard.press('x');
+  await page.keyboard.press('Backspace');
+  await page.waitForTimeout(150);
+  const afterKeys = (await code()).join('\n');
+  check(
+    picked > 20 && afterKeys === tallyWith([[5, 1, '\ttotal int']]).join('\n'),
+    'a character typed over text that is selected in one line takes its place, and a key changes nothing while code of several lines is selected',
+    `${picked} characters selected`,
+  );
+  await page.keyboard.press('Escape');
+  await clickAt(5, 99);
+  await undoAll();
+  await codeIs(TALLY);
+
+  // What the view shows about a line follows the line. A line is added at
+  // the top, so every line of the saved file is one line further down.
+  await clickAt(1, 0);
+  await page.keyboard.type('// made up');
+  await page.keyboard.press('Enter');
+  const shifted = tallyWith([[1, 0, '// made up']]);
+  await codeIs(shifted);
+  // "func tallyOf(orders []int) Tally {" is line 9 now.
+  await clickAt(9, 6);
+  await page.locator('.source-line[data-line="9"] .source-blame').waitFor();
+  await page.locator('.sp-what', { hasText: 'tallyOf' }).waitFor();
+  const useTicks = await page
+    .locator('.source-tick.use')
+    .evaluateAll((ticks) =>
+      ticks.map((tick) => tick.getAttribute('aria-label')),
+    );
+  await page.locator('.sp-switch').click();
+  await page.locator('.outline-row.on', { hasText: 'tallyOf' }).waitFor();
+  const outlineOn = await page
+    .locator('.outline-row.on .outline-name')
+    .textContent();
+  await page.locator('.sp-switch').click();
+  // A line of the saved file is shown as not committed while its text is
+  // changed, and has its commit again when it has its saved text again.
+  const blameText = async () =>
+    (await page.locator('.source-blame').textContent()).trim();
+  await clickAt(9, 99);
+  await page.keyboard.type('x');
+  await clickAt(9, 99);
+  await page
+    .locator('.source-line[data-line="9"] .source-blame:not(.committed)')
+    .waitFor();
+  const changedBlame = await blameText();
+  await page.keyboard.press('Backspace');
+  await clickAt(9, 99);
+  await page
+    .locator('.source-line[data-line="9"] .source-blame.committed')
+    .waitFor();
+  const restoredBlame = await blameText();
+  // The added line is not a line of the saved file. The core knows
+  // nothing about it, and it is shown as not committed.
+  await clickAt(1, 4);
+  await page
+    .locator('.source-line[data-line="1"] .source-blame:not(.committed)')
+    .waitFor();
+  const addedBlame = await blameText();
+  await page.locator('.sp-what').waitFor({ state: 'detached' });
+  check(
+    changedBlame === 'Not committed yet' &&
+      addedBlame === 'Not committed yet' &&
+      /^(You|Ada Writer), /.test(restoredBlame),
+    'a line that was added or changed and not saved is shown as not committed, and a line that has its saved text again has its commit',
+    JSON.stringify({ changedBlame, addedBlame, restoredBlame }),
+  );
+  // The search counts what is on screen.
+  await page.keyboard.press(`${mod}+f`);
+  await page.locator('.source-find .input').fill('tally');
+  await page.locator('.find-count', { hasText: 'of 8' }).waitFor();
+  await clickAt(1, 99);
+  const scrolledBeforeTyping = await scrolled();
+  await page.keyboard.type(' tally');
+  await page.locator('.find-count', { hasText: 'of 9' }).waitFor();
+  const scrolledAfterTyping = await scrolled();
+  await page.locator('.source-find [aria-label="Close the search"]').click();
+  check(
+    useTicks.join() === 'Go to the use on line 9' &&
+      outlineOn === 'tallyOf' &&
+      scrolledAfterTyping === scrolledBeforeTyping,
+    'while a file has changes that are not saved, the last change of a line, the uses of a name, the outline and the search are shown for the lines as they are on screen',
+    `${useTicks.join()} · ${outlineOn}`,
+  );
+
+  // Saving.
+  const savedBefore = (await saves()).length;
+  const mine = tallyWith([[1, 0, '// made up tally']]);
+  await clickAt(1, 99);
+  await page.keyboard.press(`${mod}+s`);
+  await page.locator('.file-tab .unsaved').waitFor({ state: 'detached' });
+  await page.waitForTimeout(250);
+  const afterSave = {
+    saves: await saves(),
+    code: (await code()).join('\n'),
+    button: await saveButton.isDisabled(),
+    told: await page.evaluate(() => window.__mockUnsaved),
+  };
+  await page.keyboard.type('!');
+  await page.locator('.file-tab .unsaved').waitFor();
+  await saveButton.click();
+  await page.locator('.file-tab .unsaved').waitFor({ state: 'detached' });
+  const mineToo = tallyWith([[1, 0, '// made up tally!']]);
+  const afterButton = await saves();
+  check(
+    afterSave.saves.length === savedBefore + 1 &&
+      afterSave.saves[savedBefore] === mine.join('\n') + '\n' &&
+      afterSave.code === mine.join('\n') &&
+      afterSave.button &&
+      afterSave.told === false &&
+      afterButton[afterButton.length - 1] === mineToo.join('\n') + '\n',
+    'Command or Control with S and the Save button write the changed text, and the view keeps showing it',
+    JSON.stringify(afterSave.saves.slice(savedBefore)),
+  );
+
+  // The file changes on disk.
+  const theirs = tallyWith([[2, 1, 'package other']]);
+  await announce(theirs);
+  await codeIs(theirs);
+  const tookDisk = await unsavedTabs();
+  await clickAt(1, 99);
+  await page.keyboard.type(' mine');
+  const mineNow = tallyWith([
+    [1, 1, 'package edit mine'],
+    [2, 1, 'package other'],
+  ]);
+  await codeIs(mineNow);
+  await announce(TALLY);
+  const changedBar = page.locator('.source-changed');
+  await changedBar.waitFor();
+  const closeTally = () =>
+    page
+      .locator('.file-tab', { hasText: 'tally.go' })
+      .locator('.file-tab-close')
+      .click();
+  const prompt = page.locator('.dialog.prompt');
+  const answer = async (label) => {
+    await prompt.getByRole('button', { name: label, exact: true }).click();
+    await prompt.waitFor({ state: 'detached' });
+  };
+  const keptMine = (await code()).join('\n') === mineNow.join('\n');
+  // The changes are not saved, neither with the keys nor with "Save" in
+  // the question that closing the tab asks.
+  const savesBeforeRefusal = (await saves()).length;
+  await clickAt(1, 99);
+  await page.keyboard.press(`${mod}+s`);
+  const refusal = page.locator('.toast.error', { hasText: 'changed on disk' });
+  await refusal.first().waitFor();
+  const refusalText = await refusal.first().textContent();
+  await closeTally();
+  await prompt.waitFor();
+  await answer('Save');
+  await page.waitForTimeout(150);
+  const refused = {
+    saves: (await saves()).length - savesBeforeRefusal,
+    tabs: await page.locator('.file-tab', { hasText: 'tally.go' }).count(),
+    unsaved: await unsavedTabs(),
+    kept: (await code()).join('\n') === mineNow.join('\n'),
+    bar: await changedBar.count(),
+  };
+  check(
+    tookDisk === 0 &&
+      keptMine &&
+      /tally\.go changed on disk, so your changes were not saved/.test(
+        refusalText,
+      ) &&
+      refused.saves === 0 &&
+      refused.tabs === 1 &&
+      refused.unsaved === 1 &&
+      refused.kept &&
+      refused.bar === 1,
+    'a file that changed on disk is shown as it is on disk when nothing was unsaved, and otherwise the changes stay on screen and are not saved',
+    JSON.stringify({ tookDisk, keptMine, refusalText, refused }),
+  );
+  // The bar can be hidden, and a save that is not made shows it again.
+  await changedBar.getByRole('button', { name: 'Hide this notice' }).click();
+  await changedBar.waitFor({ state: 'detached' });
+  const stillUnsaved = await unsavedTabs();
+  await clickAt(1, 99);
+  await page.keyboard.press(`${mod}+s`);
+  await changedBar.waitFor();
+  check(
+    stillUnsaved === 1 && (await saves()).length === savesBeforeRefusal,
+    'the bar about the change on disk can be hidden, and a save that is not made shows it again',
+  );
+  // The button of the bar asks before it drops the changes.
+  const loadButton = changedBar.getByRole('button', { name: 'Load from disk' });
+  await loadButton.click();
+  await prompt.waitFor();
+  const loadAsked = await prompt.textContent();
+  await answer('Cancel');
+  const keptAfterCancel = (await code()).join('\n') === mineNow.join('\n');
+  await loadButton.click();
+  await prompt.waitFor();
+  await answer('Load from disk');
+  await codeIs(TALLY);
+  await page.waitForTimeout(150);
+  check(
+    /Load the file from disk\?/.test(loadAsked) &&
+      /Your changes to tally\.go that are not saved are lost/.test(loadAsked) &&
+      keptAfterCancel &&
+      (await unsavedTabs()) === 0 &&
+      (await changedBar.count()) === 0,
+    '"Load from disk" asks first, then drops the changes and shows the file as it is on disk',
+    loadAsked,
+  );
+  // Closing the tab without saving and opening the file again shows the
+  // file as it is on disk too.
+  await clickAt(1, 99);
+  await page.keyboard.type('!');
+  await announce(theirs);
+  await changedBar.waitFor();
+  await closeTally();
+  await prompt.waitFor();
+  await answer('Do not save');
+  await page
+    .locator('.file-tab', { hasText: 'tally.go' })
+    .waitFor({ state: 'detached' });
+  await openTally();
+  await codeIs(theirs);
+  const reopened = {
+    unsaved: await unsavedTabs(),
+    bar: await changedBar.count(),
+  };
+  await announce(TALLY);
+  await codeIs(TALLY);
+  check(
+    reopened.unsaved === 0 && reopened.bar === 0,
+    'closing the tab without saving and opening the file again shows the file as it is on disk',
+    JSON.stringify(reopened),
+  );
+
+  // The core can read the file just before a save writes it, and answer
+  // after the save. The view then reads the file again, and does not take
+  // the text from before the save for a change another program made. Here
+  // the answer of the read is late, and the file is saved when the read
+  // was made.
+  await clickAt(5, 99);
+  await page.keyboard.type(' // a');
+  await page.keyboard.press(`${mod}+s`);
+  await page.locator('.file-tab .unsaved').waitFor({ state: 'detached' });
+  await page.waitForTimeout(200);
+  await page.keyboard.type('b');
+  await page.locator('.file-tab .unsaved').waitFor();
+  await page.evaluate(() => {
+    window.__mockReadDelay = 15;
+    const arm = () =>
+      (window.__mockOnRead = (path) =>
+        path.endsWith('tally.go')
+          ? document.querySelector('.toolbar .save-tab').click()
+          : arm());
+    arm();
+  });
+  await announce();
+  await page.locator('.file-tab .unsaved').waitFor({ state: 'detached' });
+  await page.waitForTimeout(250);
+  await page.evaluate(() => {
+    window.__mockReadDelay = 0;
+    window.__mockOnRead = null;
+  });
+  const savedLate = tallyWith([[5, 1, '\tcount int // ab']]);
+  const afterLateRead = (await code()).join('\n') === savedLate.join('\n');
+  // The changes can still be taken back, so the view kept them.
+  await page.keyboard.press(`${mod}+z`);
+  await page.locator('.file-tab .unsaved').waitFor();
+  const undoneLine = (await code())[4];
+  await undoAll();
+  await page.keyboard.press(`${mod}+s`);
+  await page.waitForTimeout(150);
+  await announce(TALLY);
+  await codeIs(TALLY);
+  check(
+    afterLateRead && undoneLine === '\tcount int // a',
+    'a read of the file that a save ran during does not replace the text and the changes of the view',
+    `${afterLateRead} ${JSON.stringify(undoneLine)}`,
+  );
+
+  // Changes that are not saved stay while another file is on screen.
+  await clickAt(5, 99);
+  await page.keyboard.type(' // kept');
+  const keptText = tallyWith([[5, 1, '\tcount int // kept']]);
+  await codeIs(keptText);
+  await page.locator('.file-tab', { hasText: 'long.go' }).click();
+  await page.locator('.file-tab.on', { hasText: 'long.go' }).waitFor();
+  await page.locator('.source-line[data-line="20"]').waitFor();
+  const markedElsewhere = await unsavedTabs();
+  await page.locator('.file-tab', { hasText: 'tally.go' }).click();
+  await page.locator('.file-tab.on', { hasText: 'tally.go' }).waitFor();
+  await codeIs(keptText);
+  check(
+    markedElsewhere === 1,
+    'changes that are not saved are kept while another file is on screen',
+  );
+
+  // Closing the tab asks.
+  const savesBeforeClose = (await saves()).length;
+  await closeTally();
+  await page.locator('.dialog.prompt').waitFor();
+  const closeAsked = await page.locator('.dialog.prompt h2').textContent();
+  await page.keyboard.press('Escape');
+  await page.locator('.dialog.prompt').waitFor({ state: 'detached' });
+  const stillOpen = await page
+    .locator('.file-tab', { hasText: 'tally.go' })
+    .count();
+  await closeTally();
+  await page.getByRole('button', { name: 'Do not save', exact: true }).click();
+  await page
+    .locator('.file-tab', { hasText: 'tally.go' })
+    .waitFor({ state: 'detached' });
+  const droppedSaves = (await saves()).length;
+  await openTally();
+  await codeIs(TALLY);
+  await clickAt(5, 99);
+  await page.keyboard.type(' // kept');
+  await codeIs(keptText);
+  await closeTally();
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await page
+    .locator('.file-tab', { hasText: 'tally.go' })
+    .waitFor({ state: 'detached' });
+  const closedSaves = await saves();
+  check(
+    closeAsked === 'Save the changes to tally.go?' &&
+      stillOpen === 1 &&
+      droppedSaves === savesBeforeClose &&
+      closedSaves.length === savesBeforeClose + 1 &&
+      closedSaves[closedSaves.length - 1] === keptText.join('\n') + '\n',
+    'closing the tab of a file with changes that are not saved asks whether to save them, to drop them or to keep the tab',
+    `${closeAsked} ${stillOpen} ${droppedSaves - savesBeforeClose} ${closedSaves.length - savesBeforeClose}`,
+  );
+
+  // Ending the app asks too.
+  await openTally();
+  await codeIs(keptText);
+  await clickAt(1, 99);
+  await page.keyboard.type('!');
+  await page.locator('.file-tab .unsaved').waitFor();
+  const toldUnsaved = await page.evaluate(() => window.__mockUnsaved);
+  await page.evaluate(() => window.__mockQuit());
+  await page.locator('.dialog.prompt').waitFor();
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await page.locator('.dialog.prompt').waitFor({ state: 'detached' });
+  const quitAfterCancel = await page.evaluate(() => window.__mockQuitted ?? 0);
+  await page.evaluate(() => window.__mockQuit());
+  await page.getByRole('button', { name: 'Do not save', exact: true }).click();
+  await page.waitForFunction(() => window.__mockQuitted === 1);
+  check(
+    toldUnsaved === true &&
+      quitAfterCancel === 0 &&
+      (await page.evaluate(() => window.__mockUnsaved)) === false,
+    'closing the window with changes that are not saved asks about them before the app ends',
+    `${toldUnsaved} ${quitAfterCancel}`,
+  );
+
+  // A file whose text is not exactly what is on disk cannot be changed.
+  await codeIs(keptText);
+  await page.evaluate((path) => {
+    window.__mockNotEditable = { [path]: true };
+    window.__mockEditFile(path);
+  }, EDITED);
+  await page.waitForTimeout(250);
+  await clickAt(5, 99);
+  await page.keyboard.type('zz');
+  await page.waitForTimeout(150);
+  check(
+    (await code()).join('\n') === keptText.join('\n') &&
+      (await page.locator('.source-field').count()) === 0 &&
+      (await unsavedTabs()) === 0,
+    'a file that was read with bytes that are not text cannot be changed',
+  );
+  await closeTally();
+  await page
+    .locator('.file-tab', { hasText: 'tally.go' })
+    .waitFor({ state: 'detached' });
+  await page.evaluate((path) => {
+    delete window.__mockNotEditable;
+    window.__mockDeleteFile(path);
+  }, EDITED);
+  await openLong();
+
+  // A jump to a line goes to that line while the caret is in the code,
+  // with and without the Vim keys. The jumps are further than the view is
+  // high, and the lines of the jump before stay in the page.
+  const inView = (line) =>
+    page.evaluate((line) => {
+      const view = document.querySelector('.source').getBoundingClientRect();
+      const row = document.querySelector(`.source-line[data-line="${line}"]`);
+      if (!row) return false;
+      const box = row.getBoundingClientRect();
+      return box.top >= view.top && box.bottom <= view.bottom;
+    }, line);
+  const goTo = async (line) => {
+    await page.keyboard.press(`${mod}+l`);
+    await page.locator('.dialog.quick .input').waitFor();
+    await page.keyboard.type(String(line));
+    await page.keyboard.press('Enter');
+    await page.locator('.dialog.quick').waitFor({ state: 'detached' });
+    await page.locator(`.source-line.ref[data-line="${line}"]`).waitFor();
+    await page.waitForTimeout(150);
+    return inView(line);
+  };
+  await clickAt(3, 0);
+  await page.locator('.source-field').waitFor();
+  const typingJumps = [await goTo(300), await goTo(250), await goTo(305)];
+  await setVimKeys(true);
+  const vimJumps = [await goTo(300), await goTo(250)];
+  await type(['3', '0', '5', 'Shift+G']);
+  await page.waitForTimeout(150);
+  vimJumps.push(await inView(305));
+  await type(['i']);
+  await page.locator('.source-field').waitFor();
+  const insertJumps = [await goTo(250), await goTo(300)];
+  await page.keyboard.press('Escape');
+  await setVimKeys(false);
+  check(
+    [...typingJumps, ...vimJumps, ...insertJumps].every(Boolean) &&
+      (await unsavedTabs()) === 0,
+    'a jump to a line shows that line while the caret is in the code, with and without the Vim keys',
+    JSON.stringify({ typingJumps, vimJumps, insertJumps }),
+  );
+
+  // A file that starts with a byte order mark, has the line endings of
+  // Windows and has no line break at its end is saved in that form. Two
+  // files with the same text are changed, one without the Vim keys and
+  // one with them.
+  const windowsText = [
+    '﻿package edit',
+    '',
+    'func one() int {',
+    '\treturn 1',
+    '}',
+  ].join('\r\n');
+  const openWindows = async (name) => {
+    await page.evaluate(
+      ([path, text]) => window.__mockSetFile(path, text),
+      [`edit/${name}.go`, windowsText],
+    );
+    await page.keyboard.press(`${mod}+KeyP`);
+    await page.locator('.dialog.quick .input').fill(`edit/${name}`);
+    await page
+      .locator('.quick-row', { hasText: `${name}.go` })
+      .first()
+      .waitFor();
+    await page.keyboard.press('Enter');
+    await page.locator('.file-tab.on', { hasText: `${name}.go` }).waitFor();
+    await page.locator('.source-line[data-line="5"]').waitFor();
+  };
+  const lastSave = async () => {
+    const all = await saves();
+    return all[all.length - 1];
+  };
+  await openWindows('windows');
+  await clickAt(1, 99);
+  await page.keyboard.type(' // top');
+  await clickAt(4, 99);
+  await page.keyboard.type(' + 1');
+  await codeIs([
+    'package edit // top',
+    '',
+    'func one() int {',
+    '\treturn 1 + 1',
+    '}',
+  ]);
+  await page.keyboard.press(`${mod}+s`);
+  await page.locator('.file-tab .unsaved').waitFor({ state: 'detached' });
+  const typedForm = await lastSave();
+
+  await setVimKeys(true);
+  await openWindows('windows-vim');
+  // `x` on the first and on the last character of the first line, and
+  // text added at the end of line 4.
+  await type(['g', 'g', 'x', '$', 'x', '3', 'j', 'Shift+A']);
+  await page.locator('.source-field').waitFor();
+  await page.keyboard.type(' + 1');
+  await page.keyboard.press('Escape');
+  await codeIs(['ackage edi', '', 'func one() int {', '\treturn 1 + 1', '}']);
+  await command('w');
+  await page.locator('.file-tab .unsaved').waitFor({ state: 'detached' });
+  const vimForm = await lastSave();
+  await setVimKeys(false);
+  check(
+    typedForm ===
+      '﻿package edit // top\r\n\r\nfunc one() int {\r\n\treturn 1 + 1\r\n}' &&
+      vimForm === '﻿ackage edi\r\n\r\nfunc one() int {\r\n\treturn 1 + 1\r\n}',
+    'a file with a byte order mark, the line endings of Windows and no line break at its end is saved in the same form',
+    JSON.stringify({ typedForm, vimForm }),
+  );
+  for (const name of ['windows-vim', 'windows']) {
+    await page
+      .locator('.file-tab', { hasText: `${name}.go` })
+      .locator('.file-tab-close')
+      .click();
+    await page.evaluate(
+      (path) => window.__mockDeleteFile(path),
+      `edit/${name}.go`,
+    );
+  }
+
+  // Opens the section "Source code" of the Settings dialog, runs `act`
+  // with the dialog, and closes the dialog.
+  const inSourceSettings = async (act) => {
+    await page.keyboard.press(`${mod}+,`);
+    const dialog = page.locator('.dialog.settings');
+    await dialog.getByRole('tab', { name: 'Source code', exact: true }).click();
+    await act(dialog);
+    await page.getByRole('button', { name: 'Done' }).click();
+    await dialog.waitFor({ state: 'detached' });
+  };
+  // Picks the choice `label` of the setting with the title `title`.
+  const pick = (title, label) =>
+    inSourceSettings(async (dialog) => {
+      const button = dialog
+        .locator('.field', { hasText: title })
+        .getByRole('button', { name: label, exact: true });
+      await button.click();
+      await dialog
+        .locator('.field', { hasText: title })
+        .locator('.btn.on', { hasText: label })
+        .waitFor();
+    });
+  const detectIndent = (on) =>
+    inSourceSettings(async (dialog) => {
+      const box = dialog
+        .locator('label.check', { hasText: 'Use the indentation of the file' })
+        .getByRole('checkbox');
+      if (on) await box.check();
+      else await box.uncheck();
+      await page.waitForFunction(
+        (wanted) => window.__mockSettings().detectIndent === wanted,
+        on,
+      );
+    });
+  // Makes the file `edit/<name>.go` with the text `text` and shows it.
+  const openMade = async (name, text) => {
+    await page.evaluate(
+      ([path, text]) => window.__mockSetFile(path, text),
+      [`edit/${name}.go`, text],
+    );
+    await page.keyboard.press(`${mod}+KeyP`);
+    await page.locator('.dialog.quick .input').fill(`edit/${name}`);
+    await page
+      .locator('.quick-row', { hasText: `${name}.go` })
+      .first()
+      .waitFor();
+    await page.keyboard.press('Enter');
+    await page.locator('.file-tab.on', { hasText: `${name}.go` }).waitFor();
+    await page.locator('.source-line[data-line="1"]').waitFor();
+  };
+  const closeMade = async (name) => {
+    await page
+      .locator('.file-tab', { hasText: `${name}.go` })
+      .locator('.file-tab-close')
+      .click();
+    await page
+      .locator('.file-tab', { hasText: `${name}.go` })
+      .waitFor({ state: 'detached' });
+    await page.evaluate(
+      (path) => window.__mockDeleteFile(path),
+      `edit/${name}.go`,
+    );
+  };
+  // Makes a file with the text `text`, types "!" at the end of its first
+  // line, saves it, and returns the text that was written.
+  let made = 0;
+  const savedFrom = async (text) => {
+    const name = `ending${++made}`;
+    await openMade(name, text);
+    await clickAt(1, 99);
+    await page.keyboard.type('!');
+    await page.locator('.file-tab .unsaved').waitFor();
+    await page.keyboard.press(`${mod}+s`);
+    await page.locator('.file-tab .unsaved').waitFor({ state: 'detached' });
+    const written = await lastSave();
+    await closeMade(name);
+    return written;
+  };
+
+  // The line ending of a saved file. Two of the three line breaks of
+  // `mixed` are the ones of Windows.
+  const mixed = 'one\r\ntwo\r\nthree\nfour';
+  const endings = {};
+  // "As git is set up", and git says nothing.
+  endings.most = await savedFrom(mixed);
+  await page.evaluate(() => (window.__mockGitLineEnding = 'lf'));
+  endings.git = await savedFrom(mixed);
+  endings.gitOnOwn = await savedFrom('one\r\ntwo\r\n');
+  await page.evaluate(() => (window.__mockGitLineEnding = 'crlf'));
+  endings.gitOnNone = await savedFrom('one');
+  await pick('Line endings', 'LF');
+  endings.lf = await savedFrom(mixed);
+  await pick('Line endings', 'CRLF');
+  await page.evaluate(() => (window.__mockGitLineEnding = 'lf'));
+  endings.crlf = await savedFrom('one\ntwo\r\nthree\nfour\n');
+  endings.crlfOnOwn = await savedFrom('one\ntwo\n');
+  await pick('Line endings', 'As git is set up');
+  await page.evaluate(() => delete window.__mockGitLineEnding);
+  check(
+    endings.most === 'one!\r\ntwo\r\nthree\r\nfour' &&
+      endings.git === 'one!\ntwo\nthree\nfour' &&
+      endings.gitOnOwn === 'one!\r\ntwo\r\n' &&
+      endings.gitOnNone === 'one!' &&
+      endings.lf === 'one!\ntwo\nthree\nfour' &&
+      endings.crlf === 'one!\r\ntwo\r\nthree\r\nfour\r\n' &&
+      endings.crlfOnOwn === 'one!\ntwo\n',
+    'a file with both kinds of line ending is saved with the one the setting says or git is set up for, and a file with one kind keeps it',
+    JSON.stringify(endings),
+  );
+
+  // Trailing whitespace. With the setting on, a save first removes the
+  // spaces and tabs at the end of every line, also of the lines the user
+  // did not change. One undo brings them back.
+  const trimOnSave = (on) =>
+    inSourceSettings(async (dialog) => {
+      const box = dialog
+        .locator('label.check', { hasText: 'Trim trailing whitespace on save' })
+        .getByRole('checkbox');
+      if (on) await box.check();
+      else await box.uncheck();
+      await page.waitForFunction(
+        (wanted) => window.__mockSettings().trimTrailingWhitespace === wanted,
+        on,
+      );
+    });
+  const spaced = 'one  \n\ttwo\t \nthree\n   \nfive \n';
+  const firstLine = () =>
+    page.locator('.source-line[data-line="1"] .source-text').textContent();
+  const trim = { off: await savedFrom(spaced) };
+  await trimOnSave(true);
+  await openMade('trim', spaced);
+  await clickAt(1, 99);
+  await page.keyboard.type('! ');
+  await page.locator('.file-tab .unsaved').waitFor();
+  await page.keyboard.press(`${mod}+s`);
+  await page.locator('.file-tab .unsaved').waitFor({ state: 'detached' });
+  trim.on = await lastSave();
+  trim.shown = await firstLine();
+  await page.keyboard.press(`${mod}+z`);
+  await page.locator('.file-tab .unsaved').waitFor();
+  trim.undone = await firstLine();
+  await page.keyboard.press(`${mod}+s`);
+  await page.locator('.file-tab .unsaved').waitFor({ state: 'detached' });
+  // The caret was in the characters that were removed, so it is at the end
+  // of the line now.
+  await page.keyboard.type('x');
+  await page.locator('.file-tab .unsaved').waitFor();
+  trim.typed = await firstLine();
+  await page.keyboard.press(`${mod}+s`);
+  await page.locator('.file-tab .unsaved').waitFor({ state: 'detached' });
+  await closeMade('trim');
+  await trimOnSave(false);
+  check(
+    trim.off === 'one  !\n\ttwo\t \nthree\n   \nfive \n' &&
+      trim.on === 'one  !\n\ttwo\nthree\n\nfive\n' &&
+      trim.shown === 'one  !' &&
+      trim.undone === 'one  ! ' &&
+      trim.typed === 'one  !x',
+    'with its setting on, a save removes the spaces and tabs at the end of every line, and undo brings them back',
+    JSON.stringify(trim),
+  );
+
+  // What the Tab key puts in at the start of a line. `flat` has no
+  // indented line, and `tabbed` is indented with tab characters.
+  const tabbed = ['package edit', '', 'func one() int {', '\treturn 1', '}'];
+  const tabs = {};
+  const tabAt = async (line) => {
+    await clickAt(line, 0);
+    await page.keyboard.press('Tab');
+    return (await code())[line - 1];
+  };
+  await pick('Tab size', '2');
+  await openMade('flat', 'one\ntwo\n');
+  tabs.setting = await tabAt(2);
+  await page.keyboard.press(`${mod}+s`);
+  await page.locator('.file-tab .unsaved').waitFor({ state: 'detached' });
+  await closeMade('flat');
+  await openMade('tabbed', tabbed.join('\n') + '\n');
+  tabs.ofFile = await tabAt(2);
+  await detectIndent(false);
+  tabs.notDetected = await tabAt(2);
+  await pick('Indent with', 'Tabs');
+  tabs.tabs = await tabAt(2);
+  await detectIndent(true);
+  await pick('Indent with', 'Spaces');
+  // How many characters wide the tab at the start of line 4 is drawn. The
+  // width of one character is a sixth of the width of the word "return",
+  // because an engine can round the width of a single character to whole
+  // pixels.
+  const tabCells = () =>
+    page.evaluate(() => {
+      const holder = document.querySelector(
+        '.source-line[data-line="4"] .source-text',
+      );
+      const walker = document.createTreeWalker(holder, NodeFilter.SHOW_TEXT);
+      const widthOf = (wanted) => {
+        walker.currentNode = holder;
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          const at = node.data.indexOf(wanted);
+          if (at < 0) continue;
+          const range = new Range();
+          range.setStart(node, at);
+          range.setEnd(node, at + wanted.length);
+          return range.getBoundingClientRect().width;
+        }
+        return 0;
+      };
+      return Math.round(widthOf('\t') / (widthOf('return') / 6));
+    });
+  tabs.drawn2 = await tabCells();
+  await pick('Tab size', '8');
+  tabs.drawn8 = await tabCells();
+  await pick('Tab size', '4');
+  tabs.drawn4 = await tabCells();
+  check(
+    tabs.setting === '  two' &&
+      tabs.ofFile === '\t' &&
+      tabs.notDetected === '  \t' &&
+      tabs.tabs === '\t  \t',
+    'the Tab key puts in the indentation of the file, and what the settings say for a file without indentation or with the detection off',
+    JSON.stringify(tabs),
+  );
+  check(
+    tabs.drawn2 === 2 && tabs.drawn8 === 8 && tabs.drawn4 === 4,
+    'a tab character is drawn as wide as the setting for the tab size says',
+    JSON.stringify(tabs),
+  );
+
+  // An update of the app while `tabbed.go` has changes that are not
+  // saved. The update that is offered ends the app when it is installed,
+  // as the installer on Windows does.
+  await page.evaluate(() => {
+    window.__mockRelaunched = false;
+    window.__mockInstalled = false;
+    window.__mockUpdate = {
+      version: '0.3.0',
+      notes: 'Made up.',
+      installEndsApp: true,
+    };
+  });
+  await page.keyboard.press(`${mod}+,`);
+  const settings = page.locator('.dialog.settings');
+  await settings.getByRole('tab', { name: 'Updates', exact: true }).click();
+  await settings.getByRole('button', { name: 'Check for updates' }).click();
+  await settings.getByText('Version 0.3.0 is available.').waitFor();
+  await page.getByRole('button', { name: 'Done' }).click();
+  await settings.waitFor({ state: 'detached' });
+  const notice = page.locator('.titlebar .update');
+  const updating = {};
+  await notice.getByRole('button', { name: 'Update to 0.3.0' }).click();
+  await prompt.waitFor();
+  updating.installAsks = await prompt.textContent();
+  await answer('Cancel');
+  await notice.getByRole('button', { name: 'Update to 0.3.0' }).waitFor();
+  updating.installedAfterCancel = await page.evaluate(
+    () => window.__mockInstalled,
+  );
+  await notice.getByRole('button', { name: 'Update to 0.3.0' }).click();
+  await prompt.waitFor();
+  await answer('Do not save');
+  await notice.getByRole('button', { name: 'Restart to update' }).waitFor();
+  updating.installed = await page.evaluate(() => window.__mockInstalled);
+  await notice.getByRole('button', { name: 'Restart to update' }).click();
+  await prompt.waitFor();
+  updating.restartAsks = await prompt.textContent();
+  await answer('Cancel');
+  updating.relaunchedAfterCancel = await page.evaluate(
+    () => window.__mockRelaunched,
+  );
+  await notice.getByRole('button', { name: 'Restart to update' }).click();
+  await prompt.waitFor();
+  await answer('Do not save');
+  await page.waitForFunction(() => window.__mockRelaunched === true);
+  updating.unsavedKept = await unsavedTabs();
+  check(
+    /Save the changes to tabbed\.go\?/.test(updating.installAsks) &&
+      /closes to install the update/.test(updating.installAsks) &&
+      updating.installedAfterCancel === false &&
+      updating.installed === true &&
+      /restarts to use the update/.test(updating.restartAsks) &&
+      updating.relaunchedAfterCancel === false &&
+      updating.unsavedKept === 1,
+    'an update asks about changes that are not saved before the step that ends the app, and does not go on when the answer is Cancel',
+    JSON.stringify(updating),
+  );
+  await notice.getByRole('button', { name: 'Hide the update notice' }).click();
+  await page.evaluate(() => delete window.__mockUpdate);
+  await page.keyboard.press(`${mod}+s`);
+  await page.locator('.file-tab .unsaved').waitFor({ state: 'detached' });
+  await closeMade('tabbed');
+  await openLong();
 }
 
 // ---- the source view shows the text of a file before its colours
@@ -7340,11 +8624,11 @@ check(
     'the Preview button shows an SVG file as the picture it describes',
   );
   check(
-    withText.length === 8 &&
-      disabledOf(withText) === '' &&
+    withText.length === 9 &&
+      disabledOf(withText) === 'Save the changes of this file' &&
       placesOf(withPicture) === placesOf(withText) &&
       disabledOf(withPicture) ===
-        'Discuss this file, Bookmarks of this file, Treat this file as a log, Spaces, tabs and line endings',
+        'Save the changes of this file, Discuss this file, Bookmarks of this file, Treat this file as a log, Spaces, tabs and line endings',
     'the toolbar has the same buttons in the same places while a file is shown rendered, and the ones that need the text are disabled',
     JSON.stringify({ withText, withPicture }),
   );
@@ -9693,9 +10977,10 @@ const words = async (locator) =>
 
   // The feedback job that is started from a discussion names the
   // discussion, so that the agent knows what was said.
-  await ask
-    .getByRole('button', { name: 'Change the blueprint from this…' })
-    .click();
+  const refine = ask.getByRole('button', {
+    name: 'Refine the blueprint from the follow-up…',
+  });
+  await refine.click();
   await page
     .locator('.dock .kicker', { hasText: 'Blueprint feedback · handler.go' })
     .waitFor();
@@ -9712,6 +10997,21 @@ const words = async (locator) =>
     .locator('.dock .log', { hasText: 'Done. The visual passed every check.' })
     .waitFor({ timeout: 30000 });
   await page.locator('.insp-tabs').waitFor();
+
+  // The new version was made from the discussion. The button is offered
+  // again only when a question was asked after that version was made.
+  await askTab.click();
+  await ask.locator('.ask-a').first().waitFor();
+  await page.waitForTimeout(150);
+  const offeredAtOnce = await refine.count();
+  await question.fill('What happens when the queue is full?');
+  await askButton.click();
+  await refine.waitFor();
+  check(
+    offeredAtOnce === 0,
+    'the button that refines a visual from its discussion is shown only after a question that is newer than the version on screen',
+    `${offeredAtOnce}`,
+  );
 }
 
 // ---- discussing and visualising selected code
@@ -9834,6 +11134,43 @@ const words = async (locator) =>
     JSON.stringify(asked),
   );
 
+  // The mark and the tint of the discussed lines stay on their lines
+  // while the file has changes that are not saved. A line is added above
+  // them, and then taken back.
+  const discussed = () =>
+    page.evaluate(() => ({
+      marks: [...document.querySelectorAll('.source-line')]
+        .filter((row) => row.querySelector('.scope-mark'))
+        .map((row) => Number(row.dataset.line)),
+      tinted: [...document.querySelectorAll('.source-line.in-scope')].map(
+        (row) => Number(row.dataset.line),
+      ),
+      unsaved: document.querySelectorAll('.file-tab .unsaved').length,
+    }));
+  const above = await page
+    .locator('.source-line[data-line="19"] .source-text')
+    .boundingBox();
+  await page.mouse.click(above.x + above.width + 6, above.y + 10);
+  await page.locator('.source-field').waitFor();
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('// made up');
+  await page.locator('.source-line[data-line="22"] .scope-mark').waitFor();
+  const moved = await discussed();
+  for (let n = 0; n < 20 && (await discussed()).unsaved > 0; n++)
+    await page.keyboard.press(`${mod}+z`);
+  await mark.waitFor();
+  const back = await discussed();
+  check(
+    moved.marks.join() === '22' &&
+      moved.tinted.join() === '22,23,24' &&
+      moved.unsaved === 1 &&
+      back.marks.join() === '21' &&
+      back.tinted.join() === '21,22,23' &&
+      back.unsaved === 0,
+    'the mark and the tint of discussed lines stay on those lines while a line is added above them and taken back',
+    JSON.stringify({ moved, back }),
+  );
+
   // A click on a name fills the upper section and leaves the lower one.
   const flushName = await page
     .locator('.source-line[data-line="29"] .source-text')
@@ -9935,6 +11272,9 @@ const words = async (locator) =>
   await chip.waitFor();
   const scoped = page.frameLocator('.scope-frame iframe');
   await scoped.locator('.cj-node').first().waitFor();
+  // The visual was made with the discussion, so the panel does not offer
+  // to refine it from that discussion.
+  const refineOffered = await ask.locator('.ask-apply').count();
   check(
     (await chip.textContent()).trim() === 'Blueprint · v1' &&
       (await page.locator('.main .canvas iframe').count()) === 0 &&
@@ -9971,6 +11311,16 @@ const words = async (locator) =>
   await ask.getByLabel('Question').fill('Show me where it starts');
   await ask.getByRole('button', { name: 'Ask', exact: true }).click();
   await ask.locator('.ask-note').waitFor();
+  // That question is newer than the visual, so the panel now offers to
+  // refine the visual from it.
+  await ask
+    .getByRole('button', { name: 'Refine the blueprint from the follow-up…' })
+    .waitFor();
+  check(
+    refineOffered === 0,
+    'a visual made from a discussion about selected code offers to be refined only after a later question',
+    `${refineOffered}`,
+  );
   const old = ask.locator('.ask-old');
   await old.waitFor();
   check(
@@ -10004,9 +11354,10 @@ const words = async (locator) =>
   await shot('20-scoped-visual-wide');
 
   // Maximise shows the visual in place of the code, as a file's visual is
-  // shown, and "Back to the code" returns.
+  // shown, and the Source button at the right end of the toolbar returns.
   await panel.getByRole('button', { name: 'Maximise the visual' }).click();
-  await page.locator('.toolbar .back-to-code').waitFor();
+  const toSource = page.locator('.toolbar .source-tab');
+  await toSource.waitFor();
   await page.locator('.main .canvas iframe').waitFor();
   const inspectorWidth = (await page.locator('.inspector').boundingBox()).width;
   check(
@@ -10022,13 +11373,27 @@ const words = async (locator) =>
     `${inspectorWidth}`,
   );
   await shot('21-scoped-visual-maximised');
-  await page.locator('.toolbar .back-to-code').click();
+  // The Source button is the last control of the toolbar.
+  const sourceIsLast = await toSource.evaluate((button) => {
+    const bar = button.closest('.toolbar').getBoundingClientRect();
+    const box = button.getBoundingClientRect();
+    const buttons = [...button.closest('.toolbar').querySelectorAll('button')];
+    return buttons[buttons.length - 1] === button && bar.right - box.right < 24;
+  });
+  const noBackButton =
+    (await page
+      .locator('.toolbar', { hasText: 'Back to the code' })
+      .count()) === 0;
+  await toSource.click();
   await panel.waitFor();
   check(
     (await page.locator('.source').count()) === 1 &&
       Math.abs((await panel.boundingBox()).width - wide) < 2 &&
-      (await scopeSection.locator('.scope-kinds .chip.on').count()) === 1,
-    '"Back to the code" shows the code again with the visual beside it',
+      (await scopeSection.locator('.scope-kinds .chip.on').count()) === 1 &&
+      sourceIsLast &&
+      noBackButton,
+    'the Source button at the right end of the toolbar shows the code again with the visual beside it',
+    `${sourceIsLast} ${noBackButton}`,
   );
 
   // Closing the open code lists what the file has, and the mark opens it
@@ -10281,6 +11646,37 @@ const words = async (locator) =>
       (await heading.textContent()) === 'handler.go › lines 21–23',
     'a click on a pinned discussion opens it and leaves the file on screen',
   );
+
+  // The visual of the pinned discussion fills the editor area while
+  // another file is selected. The toolbar and the step that regenerates
+  // the visual name the file of the discussion, not the selected file.
+  {
+    const chip = scopeSection.locator('.scope-kinds .chip:not(.make)').first();
+    if (!(await chip.evaluate((el) => el.classList.contains('on'))))
+      await chip.click();
+    await panel.getByRole('button', { name: 'Maximise the visual' }).click();
+    await page.locator('.main .canvas iframe').waitFor();
+    const crumb = await page.locator('.toolbar .crumb').textContent();
+    await page
+      .locator('.toolbar')
+      .getByRole('button', { name: 'Regenerate…' })
+      .click();
+    const step = page.locator('.dialog[aria-labelledby="instructions-title"]');
+    await step.waitFor();
+    const stepTitle = await words(step.locator('h2'));
+    await page.keyboard.press('Escape');
+    await step.waitFor({ state: 'detached' });
+    await page.locator('.toolbar .source-tab').click();
+    await panel.waitFor();
+    await ask.locator('.ask-q').first().waitFor();
+    check(
+      /handler\.go › lines 21–23/.test(crumb) &&
+        /lines 21–23 in handler\.go/.test(stepTitle) &&
+        (await page.locator('.source-line[data-line="6"]').count()) === 1,
+      'the enlarged visual of a pinned discussion is regenerated for the file of the discussion, while another file is selected',
+      `${crumb} | ${stepTitle}`,
+    );
+  }
 
   // The link above the discussion goes to its own file.
   await scopeSection.locator('.scope-where button.ref').click();

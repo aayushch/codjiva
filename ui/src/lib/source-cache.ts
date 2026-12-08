@@ -18,6 +18,8 @@ import { highlightLines } from './highlight';
 //   - `highlighter` is the app's id for the language of the file, or "" for
 //     none.
 //   - `truncated` is true when the file is longer than `text`.
+//   - `stamp` is the stamp the file was read with (`FileContent.stamp`),
+//     or null for a file that cannot be changed.
 //   - `colouring` gives the lines of the file as HTML when the colouring is
 //     done.
 //   - `html` is null while the colouring runs, and holds what `colouring`
@@ -26,6 +28,7 @@ export type KeptSource = {
   text: string;
   highlighter: string;
   truncated: boolean;
+  stamp: string | null;
   colouring: Promise<string[]>;
   html: string[] | null;
 };
@@ -36,6 +39,7 @@ export type SourceRead = {
   text: string;
   highlighter: string;
   truncated: boolean;
+  stamp: string | null;
 };
 
 export class SourceCache {
@@ -80,12 +84,15 @@ export class SourceCache {
       known &&
       known.text === read.text &&
       known.highlighter === read.highlighter
-    )
+    ) {
+      known.stamp = read.stamp;
       return known;
+    }
     const file: KeptSource = {
       text: read.text,
       highlighter: read.highlighter,
       truncated: read.truncated,
+      stamp: read.stamp,
       colouring: this.colour(read.text, read.highlighter),
       html: null,
     };

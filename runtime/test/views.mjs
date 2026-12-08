@@ -191,6 +191,58 @@ for (const [engineName, engine] of [
     check(errors.length === 0, `${engineName}: lanes log no errors`, errors[0]);
     if (engineName === 'chromium')
       await page.screenshot({ path: path.join(out, 'view-lanes.png') });
+
+    await context.close();
+  }
+
+  // ---- lanes in a narrow frame of the Codjiva app
+  {
+    const { page, context } = await openArtifact(browser, files.lanes);
+    // The bar in a frame of a given size: on how many lines the scenarios
+    // are, whether the step buttons are beside the label or under the
+    // scenarios, and how tall the stage is.
+    const barIn = async (width, height) => {
+      await page.setViewportSize({ width, height });
+      await page.waitForTimeout(300);
+      return page.evaluate(() => {
+        const box = (id) => document.getElementById(id).getBoundingClientRect();
+        const chips = Array.from(
+          document.querySelectorAll('#cj-presets button'),
+        ).map((el) => el.getBoundingClientRect());
+        const steps = document
+          .querySelector('.cj-sb-transport')
+          .getBoundingClientRect();
+        return {
+          lines: new Set(chips.map((chip) => Math.round(chip.top))).size,
+          stepsUnder: steps.top >= box('cj-presets').bottom,
+          stage: Math.round(box('frame').height),
+          hidden: document.getElementById('cj-presets').scrollWidth > 510,
+        };
+      });
+    };
+    // The frame of the panel beside the code in the Codjiva app.
+    const narrow = await barIn(510, 383);
+    await page.locator('#cj-presets').hover();
+    await page.mouse.wheel(0, 300);
+    await page.waitForTimeout(200);
+    const moved = await page.evaluate(
+      () => document.getElementById('cj-presets').scrollLeft,
+    );
+    const wide = await barIn(1280, 720);
+    check(
+      narrow.lines === 1 &&
+        narrow.stepsUnder &&
+        narrow.stage >= 150 &&
+        narrow.hidden &&
+        moved > 0,
+      `${engineName}: in a narrow frame the scenarios of a lanes view are one line that the wheel scrolls, above the step buttons, and the stage keeps its room`,
+      JSON.stringify({ narrow, moved }),
+    );
+    check(
+      !wide.stepsUnder && wide.stage >= 400,
+      `${engineName}: in a wide frame the step buttons of a lanes view stay beside the scenarios`,
+      JSON.stringify(wide),
+    );
     await context.close();
   }
 

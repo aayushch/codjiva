@@ -26,6 +26,7 @@
     | 'back'
     | 'forward'
     | 'copy'
+    | 'save'
     | 'check'
     | 'code'
     | 'swap'
@@ -99,6 +100,9 @@
     forward: 'M3 8h10 M9 4l4 4-4 4',
     // Two sheets, one behind the other: make a copy.
     copy: 'M5.5 5.5h8v8h-8z M10.5 5.5v-3h-8v8h3',
+    // A storage disk: a square with a cut corner, a shutter at its top and
+    // a label at its bottom.
+    save: 'M2.5 2.5h8.5l2.5 2.5v8.5h-11z M5.5 2.5v3.5h4.5v-3.5 M5 13.5v-4.5h6v4.5',
     check: 'M3 8.5l3.5 3.5 6.5-7.5',
     // Two angle brackets with a slash between them: source code.
     code: 'M5 4.5 1.5 8 5 11.5 M11 4.5 14.5 8 11 11.5 M9.3 3 6.7 13',

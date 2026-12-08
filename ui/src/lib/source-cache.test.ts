@@ -15,6 +15,7 @@ const read = (text: string, highlighter = 'go') => ({
   text,
   highlighter,
   truncated: false,
+  stamp: null,
 });
 
 describe('SourceCache', () => {

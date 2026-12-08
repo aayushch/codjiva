@@ -329,6 +329,10 @@ const buildStepper = (visual, handle, post, layout) => {
   // the viewer only chooses among the examples, which then take the place of
   // the field. A lanes view works that way: its examples are its scenarios.
   const typed = !!spec.input;
+  // The style sheet has another layout for a bar without a field in a
+  // narrow frame (see "A bar of examples in a narrow frame" in runtime.css).
+  // The class `cj-choices` of the body tells it that the bar has no field.
+  document.body.classList.toggle('cj-choices', !typed);
   bar.innerHTML =
     '<div class="cj-sb-row">' +
     (typed
@@ -369,9 +373,29 @@ const buildStepper = (visual, handle, post, layout) => {
     button.textContent = preset.label;
     button.title = preset.input;
     button.dataset.preset = String(i);
-    button.addEventListener('click', () => setInput(String(preset.input)));
+    button.addEventListener('click', () => {
+      setInput(String(preset.input));
+      // The examples can be a line that scrolls sideways (see below). The
+      // one the viewer chose is then scrolled into view as a whole.
+      button.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    });
     $('cj-presets').append(button);
   });
+  // In a narrow frame the examples of a bar without a field are one line
+  // that scrolls sideways. The wheel of a mouse only turns up and down, so
+  // such a turn moves that line sideways. Where the examples do not scroll
+  // sideways, the turn is left to the page.
+  $('cj-presets').addEventListener(
+    'wheel',
+    (ev) => {
+      const line = ev.currentTarget;
+      if (line.scrollWidth <= line.clientWidth || ev.deltaX || !ev.deltaY)
+        return;
+      ev.preventDefault();
+      line.scrollLeft += ev.deltaY;
+    },
+    { passive: false },
+  );
 
   // The input position of every step: the index of the character the step
   // read or, for a step that read none, the position of the step before it.

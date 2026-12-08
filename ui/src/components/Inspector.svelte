@@ -92,7 +92,7 @@
   function openPlace(place: string) {
     const cut = place.lastIndexOf(':');
     const line = parseInt(place.slice(cut + 1), 10);
-    if (cut > 0 && line > 0) app.selectFile(place.slice(0, cut), line);
+    if (cut > 0 && line > 0) app.openLine(place.slice(0, cut), line);
   }
   // On a map: the nodes that the node `id` uses, and the nodes that use it,
   // each with what the link says.
@@ -250,7 +250,7 @@
     };
   };
   const shortPath = (path: string) => path.split('/').pop() ?? path;
-  const openRef = (path: string, line: number) => app.selectFile(path, line);
+  const openRef = (path: string, line: number) => app.openLine(path, line);
   const when = (iso: string) =>
     new Date(iso).toLocaleString(undefined, {
       day: 'numeric',

@@ -103,6 +103,42 @@ pub enum Theme {
     Dark,
 }
 
+/// Which line break the source view writes when it saves a file that the
+/// user changed, for a file whose own lines do not decide it. The lines of
+/// a file do not decide it when some end with a line feed and others with
+/// a carriage return and a line feed, and when the file has no line break
+/// at all. A file whose lines all end the same way is always saved with
+/// that line break.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum LineEnding {
+    /// The line break git is set up to put in the working tree for the
+    /// file (see `edit::git_line_break`). When git does not say, a file
+    /// with both kinds gets the kind most of its lines have, and a file
+    /// with no line break gets a line feed.
+    #[default]
+    Git,
+    /// A line feed, as on macOS and Linux.
+    Lf,
+    /// A carriage return and a line feed, as on Windows.
+    Crlf,
+}
+
+/// What the Tab key of the source view puts in.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum IndentWith {
+    /// As many spaces as `Settings::tab_size` says.
+    #[default]
+    Spaces,
+    /// One tab character.
+    Tabs,
+}
+
 /// Reads the effort setting. A settings file that holds `null` for it means
 /// "leave it to the agent".
 fn effort_setting<'de, D: serde::Deserializer<'de>>(
@@ -258,6 +294,23 @@ pub struct Settings {
     /// With false, each column is a scrolling element of its own and the
     /// interface moves the other column when one was scrolled.
     pub diff_scroll_as_one: bool,
+    /// The line break of a saved file whose own lines do not decide it.
+    pub line_ending: LineEnding,
+    /// Whether the Tab key of the source view puts in the indentation the
+    /// file itself uses. With true, which is the default, `indent_with` and
+    /// `tab_size` are used only for a file that has no indented line. With
+    /// false they are used for every file.
+    pub detect_indent: bool,
+    pub indent_with: IndentWith,
+    /// How many characters apart the tab stops of a line of code are in the
+    /// source view and the diff view, which is how wide a tab character is
+    /// drawn at the start of a line. It is also how many spaces the Tab key
+    /// puts in when `indent_with` is `Spaces`. The interface offers 2, 4
+    /// and 8.
+    pub tab_size: u32,
+    /// Whether a save in the source view first removes the spaces and tabs
+    /// at the end of every line of the file. False is the default.
+    pub trim_trailing_whitespace: bool,
 }
 
 impl Default for Settings {
@@ -290,6 +343,11 @@ impl Default for Settings {
             vim_keys: false,
             show_ignored_files: false,
             diff_scroll_as_one: true,
+            line_ending: LineEnding::Git,
+            detect_indent: true,
+            indent_with: IndentWith::Spaces,
+            tab_size: 4,
+            trim_trailing_whitespace: false,
         }
     }
 }
@@ -574,6 +632,11 @@ mod tests {
         assert!(settings.check_for_updates);
         assert!(!settings.vim_keys);
         assert!(settings.diff_scroll_as_one);
+        assert_eq!(settings.line_ending, LineEnding::Git);
+        assert!(settings.detect_indent);
+        assert_eq!(settings.indent_with, IndentWith::Spaces);
+        assert_eq!(settings.tab_size, 4);
+        assert!(!settings.trim_trailing_whitespace);
         std::fs::write(dir.path().join("settings.json"), r#"{"effort": null}"#)
             .unwrap();
         assert_eq!(

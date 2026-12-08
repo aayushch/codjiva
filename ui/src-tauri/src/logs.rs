@@ -57,8 +57,8 @@ pub fn watch_syntaxes(app: &AppHandle) {
 /// Every syntax: the ones that ship with the app and the files of the
 /// user.
 #[tauri::command]
-pub fn syntax_list(state: State<'_, AppState>) -> Vec<SyntaxInfo> {
-    state.syntaxes.list()
+pub async fn syntax_list(app: AppHandle) -> Result<Vec<SyntaxInfo>> {
+    off_thread(app, |state| Ok(state.syntaxes.list())).await
 }
 
 /// The text of a syntax file, for the editor in Settings.
@@ -72,12 +72,12 @@ pub struct SyntaxText {
 }
 
 #[tauri::command]
-pub fn syntax_text(
-    id: String,
-    state: State<'_, AppState>,
-) -> Result<SyntaxText> {
-    let (text, builtin) = state.syntaxes.text_of(&id)?;
-    Ok(SyntaxText { text, builtin })
+pub async fn syntax_text(id: String, app: AppHandle) -> Result<SyntaxText> {
+    off_thread(app, move |state| {
+        let (text, builtin) = state.syntaxes.text_of(&id)?;
+        Ok(SyntaxText { text, builtin })
+    })
+    .await
 }
 
 /// What the editor in Settings shows of a text before it is saved.
@@ -109,49 +109,55 @@ pub fn syntax_check(text: String) -> Result<SyntaxCheck> {
 /// it, a new syntax is made, and its id is made from the name the text
 /// gives itself.
 #[tauri::command]
-pub fn syntax_save(
+pub async fn syntax_save(
     id: Option<String>,
     text: String,
     app: AppHandle,
-    state: State<'_, AppState>,
 ) -> Result<String> {
-    let id = match id {
-        Some(id) => id,
-        None => state.syntaxes.free_id(&Syntax::parse(&text)?.name),
-    };
-    state.syntaxes.save(&id, &text)?;
-    let _ = app.emit(SYNTAX_CHANGED, ());
-    Ok(id)
+    let emitter = app.clone();
+    off_thread(app, move |state| {
+        let id = match id {
+            Some(id) => id,
+            None => state.syntaxes.free_id(&Syntax::parse(&text)?.name),
+        };
+        state.syntaxes.save(&id, &text)?;
+        let _ = emitter.emit(SYNTAX_CHANGED, ());
+        Ok(id)
+    })
+    .await
 }
 
 /// Removes the file of the user for the syntax `id` (see
 /// `SyntaxStore::delete`).
 #[tauri::command]
-pub fn syntax_delete(
-    id: String,
-    app: AppHandle,
-    state: State<'_, AppState>,
-) -> Result<()> {
-    state.syntaxes.delete(&id)?;
-    let _ = app.emit(SYNTAX_CHANGED, ());
-    Ok(())
+pub async fn syntax_delete(id: String, app: AppHandle) -> Result<()> {
+    let emitter = app.clone();
+    off_thread(app, move |state| {
+        state.syntaxes.delete(&id)?;
+        let _ = emitter.emit(SYNTAX_CHANGED, ());
+        Ok(())
+    })
+    .await
 }
 
 /// The list that says which file gets which syntax.
 #[tauri::command]
-pub fn syntax_associations(state: State<'_, AppState>) -> Vec<Association> {
-    state.syntaxes.associations()
+pub async fn syntax_associations(app: AppHandle) -> Result<Vec<Association>> {
+    off_thread(app, |state| Ok(state.syntaxes.associations())).await
 }
 
 #[tauri::command]
-pub fn syntax_associations_set(
+pub async fn syntax_associations_set(
     list: Vec<Association>,
     app: AppHandle,
-    state: State<'_, AppState>,
 ) -> Result<()> {
-    state.syntaxes.set_associations(&list)?;
-    let _ = app.emit(SYNTAX_CHANGED, ());
-    Ok(())
+    let emitter = app.clone();
+    off_thread(app, move |state| {
+        state.syntaxes.set_associations(&list)?;
+        let _ = emitter.emit(SYNTAX_CHANGED, ());
+        Ok(())
+    })
+    .await
 }
 
 /// What the log view needs to know about the syntax of one file.
@@ -169,16 +175,21 @@ pub struct SyntaxOf {
 /// Says which syntax the file at `rel_path` gets. `coloured` is true when
 /// the app colours the language of the file by itself.
 #[tauri::command]
-pub fn syntax_of(
+pub async fn syntax_of(
     rel_path: String,
     coloured: bool,
-    state: State<'_, AppState>,
+    app: AppHandle,
 ) -> Result<SyntaxOf> {
-    let path = state.workspace()?.resolve(&rel_path)?;
-    Ok(SyntaxOf {
-        association: state.syntaxes.association_of(&path, &rel_path, coloured),
-        path: path.to_string_lossy().into_owned(),
+    off_thread(app, move |state| {
+        let path = state.workspace()?.resolve(&rel_path)?;
+        Ok(SyntaxOf {
+            association: state
+                .syntaxes
+                .association_of(&path, &rel_path, coloured),
+            path: path.to_string_lossy().into_owned(),
+        })
     })
+    .await
 }
 
 /// What of the file at `rel_path` would be sent to an agent that writes
@@ -481,13 +492,16 @@ pub async fn file_filter_rows(
 /// The row of what `file_filter` found that shows line `line`, or the
 /// first row after it (see `Workspace::filter_row_of`).
 #[tauri::command]
-pub fn file_filter_row(
+pub async fn file_filter_row(
     rel_path: String,
     spec: FilterSpec,
     line: u64,
-    state: State<'_, AppState>,
+    app: AppHandle,
 ) -> Result<Option<u64>> {
-    state.workspace()?.filter_row_of(&rel_path, &spec, line)
+    off_thread(app, move |state| {
+        state.workspace()?.filter_row_of(&rel_path, &spec, line)
+    })
+    .await
 }
 
 /// Where in a file the lines are that the syntax `syntax` paints as

@@ -2,6 +2,7 @@
   import { api, type IgnoreCheck, type Settings } from '$lib/ipc';
   import { parsePatterns } from '$lib/ignore';
   import { SHORTCUT_GROUPS } from '$lib/shortcuts';
+  import { TAB_SIZES, tabSizeOf } from '$lib/whitespace';
   import { app, codeFontSize, TEXT_SIZES } from '$lib/state/app.svelte';
   import { updater } from '$lib/state/updater.svelte';
   import ApiProviders from './ApiProviders.svelte';
@@ -29,7 +30,12 @@
       'Companion files',
       'Which other files are suggested when you animate a file.',
     ],
-    ['editor', 'Source code', 'How files open in your own editor.'],
+    [
+      'editor',
+      'Source code',
+      'How the source view writes the files you change, and how files ' +
+        'open in your own editor.',
+    ],
     [
       'logs',
       'Log syntax',
@@ -89,6 +95,15 @@
   // The size of code for the text size that the Appearance section shows as
   // chosen.
   const codeSize = $derived(codeFontSize(app.settings?.codeFontSize));
+  const lineEndings: [Settings['lineEnding'], string][] = [
+    ['git', 'As git is set up'],
+    ['lf', 'LF'],
+    ['crlf', 'CRLF'],
+  ];
+  const indents: [Settings['indentWith'], string][] = [
+    ['spaces', 'Spaces'],
+    ['tabs', 'Tabs'],
+  ];
   const themes: [Settings['theme'], string][] = [
     ['system', 'Match the system'],
     ['light', 'Light'],
@@ -453,6 +468,88 @@
           </div>
         {:else if section === 'editor'}
           <div class="field">
+            <span class="label">Tab size</span>
+            <div class="seg">
+              {#each TAB_SIZES as size (size)}<button
+                  class="btn"
+                  class:on={tabSizeOf(s.tabSize) === size}
+                  aria-pressed={tabSizeOf(s.tabSize) === size}
+                  onclick={() => set('tabSize', size)}>{size}</button
+                >{/each}
+            </div>
+            <div class="why">
+              How many characters wide a tab is drawn in the source view and in
+              the changes of a file. It is also how many spaces the Tab key puts
+              in when it indents with spaces.
+            </div>
+          </div>
+          <div class="field">
+            <span class="label">Indent with</span>
+            <div class="seg">
+              {#each indents as [value, label] (value)}<button
+                  class="btn"
+                  class:on={s.indentWith === value}
+                  aria-pressed={s.indentWith === value}
+                  onclick={() => set('indentWith', value)}>{label}</button
+                >{/each}
+            </div>
+            <div class="why">
+              What the Tab key puts in: spaces up to the next tab stop, or one
+              tab character.
+            </div>
+          </div>
+          <label class="check"
+            ><input
+              type="checkbox"
+              checked={s.detectIndent}
+              onchange={(e) => set('detectIndent', e.currentTarget.checked)}
+            />
+            <span
+              >Use the indentation of the file
+              <div class="why">
+                The Tab key puts in what the file you are changing is indented
+                with. “Indent with” and the number of spaces then count only for
+                a file that has no indented line. With this off, they count for
+                every file.
+              </div></span
+            ></label
+          >
+          <div class="field">
+            <span class="label">Line endings</span>
+            <div class="seg">
+              {#each lineEndings as [value, label] (value)}<button
+                  class="btn"
+                  class:on={s.lineEnding === value}
+                  aria-pressed={s.lineEnding === value}
+                  onclick={() => set('lineEnding', value)}>{label}</button
+                >{/each}
+            </div>
+            <div class="why">
+              A file whose lines all end the same way is saved with that ending.
+              This choice is for a file that has both kinds of line ending, or
+              none. “As git is set up” reads
+              <code>.gitattributes</code>, <code>core.autocrlf</code> and
+              <code>core.eol</code>. Where git says nothing, the file gets the
+              ending most of its lines have.
+            </div>
+          </div>
+          <label class="check"
+            ><input
+              type="checkbox"
+              checked={s.trimTrailingWhitespace}
+              onchange={(e) =>
+                set('trimTrailingWhitespace', e.currentTarget.checked)}
+            />
+            <span
+              >Trim trailing whitespace on save
+              <div class="why">
+                Saving a file first removes the spaces and tabs at the end of
+                every line of it, also of the lines you did not change. Undo
+                brings them back.
+              </div></span
+            ></label
+          >
+          <div class="field">
             <label for="set-editor">External editor command</label>
             <input
               id="set-editor"
@@ -515,9 +612,9 @@
             <span
               >Vim keys
               <div class="why">
-                Move through the source view with the keys of the Vim editor.
-                The group "Vim keys" below lists them. Every other key of the
-                app works as before.
+                Move through the source view and change its text with the keys
+                of the Vim editor. The group "Vim keys" below lists them. Every
+                other key of the app works as before.
               </div></span
             >
           </label>

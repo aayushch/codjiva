@@ -116,6 +116,8 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
     // SourceView.svelte handles these keys and clicks.
     title: 'Source view',
     shortcuts: [
+      command('Save the changes of the file', 'S'),
+      command('Take the last change back, and make it again', 'Z', '⇧Z'),
       command('Find in the file', 'F'),
       command('Next and previous match, while the search is open', 'G', '⇧G'),
       command('Select all the code', 'A'),
@@ -129,8 +131,8 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
         mac: ['⌥⌘ click'],
         other: ['Ctrl+Alt+click'],
       },
-      same('Go to the definition of the selected name', 'F12'),
-      same('List the uses of the selected name', 'Shift+F12'),
+      same('Go to the definition of the name at the caret', 'F12'),
+      same('List the uses of the name at the caret', 'Shift+F12'),
       same('Next and previous bookmark', 'F2', 'Shift+F2'),
       same('Bookmark a line', 'Double click on its number'),
       {
@@ -142,8 +144,9 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
     ],
   },
   {
-    // SourceView.svelte handles these keys, and lib/vim.ts says which
-    // command each one is.
+    // SourceView.svelte handles these keys. lib/vim.ts says which command
+    // each key that moves through the file is, and lib/edit-keys.ts does
+    // so for the keys that move in a line and change the text.
     title: 'Vim keys',
     note: 'These keys work in the source view while "Vim keys" above is turned on.',
     shortcuts: [
@@ -156,6 +159,24 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
       },
       same('First and last line', 'gg', 'G'),
       same('Line 42 (any line number)', '42G'),
+      same('Character left and right', 'h', 'l'),
+      same('Next word, previous word and end of the word', 'w', 'b', 'e'),
+      same('Start of the line, its first character and its end', '0', '^', '$'),
+      same('Type in front of the caret or after it', 'i', 'a'),
+      same('Type at the start or at the end of the line', 'I', 'A'),
+      same('Type on a new line below or above', 'o', 'O'),
+      same('Delete the character or the line', 'x', 'dd'),
+      same('Delete to the next word, or the whole word', 'dw', 'diw'),
+      same('Change to the end of the word, or the whole word', 'cw', 'ciw'),
+      same('Copy the line', 'yy'),
+      same('Put what was copied or deleted last, after or in front', 'p', 'P'),
+      {
+        does: 'Take the last change back, and make it again',
+        mac: ['u', '⌃R'],
+        other: ['u', 'Ctrl+R'],
+      },
+      same('Save the file, close its tab, or both', ':w', ':q', ':wq'),
+      same('Close the tab without saving', ':q!'),
       same('Go to a line', ':'),
       same('Find in the file', '/'),
       same('Next and previous match', 'n', 'N'),
@@ -167,7 +188,10 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
         'zz',
         'zb',
       ),
-      same('Leave a text box, so that these keys work again', 'Esc'),
+      same(
+        'Stop typing, or leave a text box, so that these keys work again',
+        'Esc',
+      ),
     ],
   },
   {

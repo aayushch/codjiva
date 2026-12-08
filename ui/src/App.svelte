@@ -4,6 +4,7 @@
   import { api, inDesktopApp } from '$lib/ipc';
   import { fileKey, largeFiles } from '$lib/large-files.svelte';
   import { applyTheme, onSystemThemeChange } from '$lib/theme';
+  import { tabSizeOf } from '$lib/whitespace';
   import { matchingCommits, matchingFiles } from '$lib/changes';
   import { searchSeed } from '$lib/search';
   import { changes, type SideTab } from '$lib/state/changes.svelte';
@@ -58,6 +59,7 @@
   import Toolbar from './components/Toolbar.svelte';
   import DiffView from './components/DiffView.svelte';
   import PreviewView from './components/PreviewView.svelte';
+  import PromptDialog from './components/PromptDialog.svelte';
   import VisualFrame from './components/VisualFrame.svelte';
   import Welcome from './components/Welcome.svelte';
 
@@ -323,7 +325,10 @@
     }
     // Back and Forward. Command with [ and ] on macOS, Alt with the left and
     // right arrows elsewhere. The arrows are left alone in a text field, where
-    // Alt with an arrow moves the caret by a word.
+    // Alt with an arrow moves the caret by a word. The text field that the
+    // source view lays over the line the user types in (`.source-field`)
+    // does not count as one: these keys work in the code as they do when
+    // the user is not typing.
     //
     // The same keys with one more key held move in the code trail (see
     // `trailBack` and `trailForward` in lib/state/app.svelte.ts). The extra
@@ -333,7 +338,7 @@
     if (app.workspace && !app.dialog) {
       const mac = app.info?.platform === 'macos';
       const inText = !!(event.target as HTMLElement).closest(
-        'input, textarea, select',
+        'input, textarea:not(.source-field), select',
       );
       const inTrail = mac ? event.altKey : event.shiftKey;
       const back = mac
@@ -365,8 +370,10 @@
     //     (see `toggleSource` there).
     // Each key is told by its place on the keyboard (`event.code`), because
     // Option changes the character it types on macOS. In a text field the
-    // key types that character, so it is left alone there. Full screen
-    // shows a film or a visual alone, so the keys do nothing there.
+    // key types that character, so it is left alone there. The text field
+    // of the source view (`.source-field`) does not count as one, so the
+    // keys work while the user types in the code. Full screen shows a film
+    // or a visual alone, so the keys do nothing there.
     if (
       app.workspace &&
       !app.dialog &&
@@ -376,7 +383,7 @@
       !event.shiftKey &&
       (event.code === 'KeyO' || event.code === 'KeyV') &&
       !(event.target as HTMLElement).closest(
-        'input, textarea, select, [contenteditable]',
+        'input, textarea:not(.source-field), select, [contenteditable]',
       )
     ) {
       event.preventDefault();
@@ -545,6 +552,7 @@
   style:--inspector-w="{showInspector ? panelWidth : 0}px"
   style:--dock-h="{showDock ? dockHeight : 0}px"
   style:--panel-scale={textScale(app.settings?.codeFontSize)}
+  style:--tab-size={tabSizeOf(app.settings?.tabSize)}
 >
   {#if !app.theater}<TitleBar />{/if}
 
@@ -853,6 +861,7 @@
 {#if app.dialog === 'animate'}<AnimateDialog />{/if}
 {#if app.dialog === 'outline'}<OutlineDialog />{/if}
 {#if app.dialog === 'compose'}<ComposeDialog />{/if}
+{#if app.dialog === 'prompt'}<PromptDialog />{/if}
 {#if app.logDialog?.kind === 'command'}
   <LogCommandDialog
     dir={app.logDialog.dir}

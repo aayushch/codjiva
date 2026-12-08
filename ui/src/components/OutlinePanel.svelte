@@ -3,6 +3,7 @@
   import { api, type NavKind, type OutlineEntry } from '$lib/ipc';
   import { kindWord } from '$lib/nav';
   import { app, textScale } from '$lib/state/app.svelte';
+  import { edits } from '$lib/state/edits.svelte';
 
   // The outline of the file in the source view: what the file defines, in
   // the order of the file, as a tree. SourcePanel.svelte shows it in the
@@ -163,7 +164,10 @@
   // The position in `entries` of the definition that has the mark, or -1.
   const marked = $derived.by(() => {
     const { list, parents, keys } = tree;
-    const line = app.sourceFocus;
+    // The outline is the one of the file on disk. While the user changes
+    // the file, the line they are at is another line of the file on disk
+    // (see edits.svelte.ts).
+    const line = edits.savedLineNear(path, app.sourceFocus);
     // The last definition that starts at or before the line.
     let low = 0;
     let high = list.length;

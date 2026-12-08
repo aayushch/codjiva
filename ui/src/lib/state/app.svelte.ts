@@ -36,7 +36,7 @@ import {
   type WorkspaceInfo,
 } from '$lib/ipc';
 import { FILE_KINDS, isView, PIPELINE_PREFIX, showsFilm } from '$lib/artifacts';
-import { listedPins, toggled, withoutLine } from '$lib/bookmarks';
+import { listedPins, retexted, toggled, withoutLine } from '$lib/bookmarks';
 import {
   bestCounterpart,
   counterpartNames,
@@ -72,6 +72,7 @@ import {
 } from '$lib/changes';
 import { changes } from './changes.svelte';
 import { diffs } from './diffs.svelte';
+import { edits } from './edits.svelte';
 import { search } from './search.svelte';
 import { watches } from './watches.svelte';
 import {
@@ -102,7 +103,16 @@ export type Dialog =
   | 'instructions'
   | 'animate'
   | 'outline'
-  | 'compose';
+  | 'compose'
+  | 'prompt';
+// A question with a few answers, which PromptDialog.svelte shows (see
+// `AppState.choose`). `id` of the answer the user picked is what `choose`
+// returns. The answer with `primary` is the one Enter picks.
+export type Prompt = {
+  title: string;
+  text: string;
+  answers: { id: string; label: string; primary?: boolean }[];
+};
 export type Toast = { id: number; kind: 'info' | 'error'; text: string };
 
 // One line of a context menu: a command with its label, or a dividing line
@@ -389,6 +399,10 @@ class AppState {
   inspecting = $state<{ x: number; y: number; text: string } | null>(null);
 
   dialog = $state<Dialog>(null);
+  // The question PromptDialog.svelte shows, or null. `promptDone` is
+  // called with the answer.
+  prompt = $state.raw<Prompt | null>(null);
+  private promptDone: ((id: string) => void) | null = null;
   // What to do after the user has answered the .gitignore question.
   private afterGitignore: (() => void) | null = null;
   toasts = $state<Toast[]>([]);
@@ -862,6 +876,7 @@ class AppState {
         this.validateQueue.push(request);
       });
       await api.onMenuOpenFolder(() => this.pickAndOpen());
+      await api.onQuitAsked(() => void this.quitAsked());
       await api.onSyntaxChanged(() => void this.loadSyntaxes());
       await api.onLogCommandEnded((ended) => {
         this.commandsEnded++;
@@ -1760,7 +1775,13 @@ class AppState {
   // the tab that is on screen also shows another one: the tab to its right,
   // or the tab to its left if it was the last in the row. When it was the
   // only tab, nothing is selected afterwards.
-  async closeOpenFile(path: string) {
+  //
+  // A file with changes that are not saved is closed only after the user
+  // was asked about them (see `settleUnsaved`). With `force` true the tab
+  // is closed without the question, and those changes are dropped.
+  async closeOpenFile(path: string, force = false) {
+    if (!force && !(await this.settleUnsaved([path]))) return;
+    edits.close(path);
     const { files, next } = withoutClosed(this.openFiles, path);
     const wasShown = path === this.selected;
     this.openFiles = files;
@@ -1776,6 +1797,11 @@ class AppState {
   async closeOtherFiles(path: string) {
     const kept = this.openFiles.filter((file) => file.path === path);
     if (!kept.length) return;
+    const others = this.openFiles
+      .map((file) => file.path)
+      .filter((other) => other !== path);
+    if (!(await this.settleUnsaved(others))) return;
+    others.forEach((other) => edits.close(other));
     await this.showOpenFile(path);
     this.openFiles = this.openFiles.filter((file) => file.path === path);
     this.saveSession();
@@ -2262,17 +2288,23 @@ class AppState {
   // Opens the instructions step for the selected file. `regenerate` starts from
   // the instructions of the version on screen. `kind` is the job the step
   // starts: a visual, a step-through, or a view, which `view` then names.
+  //
+  // While the visual of a part of a file fills the editor area, the step
+  // is for that part and for the file the part is in (`Scope.path`). That
+  // file is not always the selected file: a pinned discussion stays open
+  // beside every file, and its visual can be shown in the editor area from
+  // there.
   askInstructions(
     regenerate = false,
     kind: InstructionsAsk['kind'] = 'visualise',
     view?: ViewName,
   ) {
     if (!this.selected || isChangeTab(this.selected)) return;
-    const subject = this.selected;
+    const scope = this.spotlightScope;
+    const subject = scope?.path ?? this.selected;
     const initial = regenerate
       ? (this.detail?.manifest.instructions ?? '')
       : '';
-    const scope = this.spotlightScope;
     this.withStore(() => {
       this.instructionsAsk = {
         kind,
@@ -2287,15 +2319,17 @@ class AppState {
   }
 
   // Opens the Animate dialog for the selected file. `regenerate` starts from
-  // the instructions and companions of the film on screen.
+  // the instructions and companions of the film on screen. While the
+  // visual of a part of a file fills the editor area, the dialog is for
+  // that part and for the file the part is in (see `askInstructions`).
   askAnimate(regenerate = false) {
     if (!this.selected || isChangeTab(this.selected)) return;
-    const subject = this.selected;
+    const scope = this.spotlightScope;
+    const subject = scope?.path ?? this.selected;
     const from =
       regenerate && this.detail?.manifest.kind === 'film'
         ? this.detail.manifest
         : null;
-    const scope = this.spotlightScope;
     this.withStore(() => {
       this.animateAsk = {
         subject,
@@ -2780,6 +2814,8 @@ class AppState {
 
   async openWorkspace(path: string) {
     try {
+      if (!(await this.settleUnsaved([...edits.unsaved]))) return;
+      edits.closeAll();
       const info = await api.workspaceOpen(path);
       void watches.load();
       this.children = {};
@@ -2833,6 +2869,8 @@ class AppState {
   }
 
   async closeWorkspace() {
+    if (!(await this.settleUnsaved([...edits.unsaved]))) return;
+    edits.closeAll();
     await api.workspaceClose();
     watches.clear();
     this.workspace = null;
@@ -3106,17 +3144,145 @@ class AppState {
   // Shows a place in the source viewer: the file at `path`, scrolled to the
   // line of `span`, with the characters of `span` marked. `via` says why,
   // for the code trail (see `TrailVia`).
+  //
+  // `place` is a place of the file on disk, as the core gives it. For a
+  // file the user is changing, it is shown at the line that line of the
+  // saved file is on screen now (see edits.svelte.ts). Its characters are
+  // marked only when that line still has its saved text.
   openSpan(place: NavSpan & { path: string }, via?: TrailVia): Promise<void> {
+    const line = edits.shownLineNear(place.path, place.line);
+    const same =
+      edits.shownLine(place.path, place.line) === line &&
+      edits.untouched(place.path, line);
     return this.selectFile(
       place.path,
-      place.line,
-      {
-        line: place.line,
-        column: place.column,
-        endColumn: place.endColumn,
-      },
+      line,
+      same
+        ? { line, column: place.column, endColumn: place.endColumn }
+        : undefined,
       via,
     );
+  }
+
+  // Shows line `line` of the file at `path` in the source viewer, where
+  // `line` counts in the file on disk, as in an answer of an agent or in a
+  // list of changes. See `openSpan` for a file the user is changing. `via`
+  // says why, for the code trail (see `TrailVia`).
+  openLine(path: string, line: number, via?: TrailVia): Promise<void> {
+    return this.selectFile(
+      path,
+      edits.shownLineNear(path, line),
+      undefined,
+      via,
+    );
+  }
+
+  // ---- Changing files in the source view (see edits.svelte.ts)
+
+  // Asks the user a question with a few answers and returns the `id` of
+  // the answer that was picked. Closing the dialog in any other way
+  // answers "cancel". While one question is open, another one is answered
+  // "cancel" at once.
+  choose(prompt: Prompt): Promise<string> {
+    if (this.prompt) return Promise.resolve('cancel');
+    this.prompt = prompt;
+    this.dialog = 'prompt';
+    return new Promise((done) => (this.promptDone = done));
+  }
+
+  // PromptDialog.svelte calls this with the answer the user picked.
+  answerPrompt(id: string) {
+    const done = this.promptDone;
+    this.promptDone = null;
+    this.prompt = null;
+    if (this.dialog === 'prompt') this.dialog = null;
+    done?.(id);
+  }
+
+  // Saves the changes the user made to the file at `path` in the source
+  // view. Returns true when the file has no changes that are not saved
+  // afterwards.
+  //
+  // The file is not written when another program changed or removed it on
+  // disk since the user started. The user is told so, and the changes stay
+  // in the source view, where they can be copied. The bar that view shows
+  // then (`EditFile.diskChanged`) loads the file from disk, which drops
+  // the changes.
+  //
+  // The bookmarks and the pins of the file keep the text of their lines.
+  // After a save they take the text those lines have now.
+  async saveFile(path: string): Promise<boolean> {
+    const file = edits.of(path);
+    if (!file?.changed) return true;
+    if (!file.dirty && !file.diskChanged) return true;
+    const lineEnding = this.settings?.lineEnding ?? 'git';
+    const trim = this.settings?.trimTrailingWhitespace ?? false;
+    const result = await file.save(lineEnding, trim);
+    if (result.how === 'busy') {
+      await file.idle();
+      return !file.dirty;
+    }
+    if (result.how === 'changed') {
+      file.diskChanged = true;
+      file.noticeHidden = false;
+      this.notify(
+        `${path.split('/').pop()} changed on disk, so your changes were ` +
+          'not saved. They are still in the source view.',
+        'error',
+      );
+      return false;
+    }
+    if (result.how === 'failed') this.fail(result.error);
+    if (result.how !== 'saved') return false;
+    const lines = file.buffer.lines;
+    this.setBookmarks(path, retexted(this.bookmarksOf(path), lines));
+    this.setPins(path, retexted(this.pinsOf(path), lines));
+    return !file.dirty;
+  }
+
+  // Asks the user what to do with the changes of the files `paths` that
+  // are not saved, before something that would lose them: closing a tab,
+  // closing the folder, opening another folder, ending the app, or
+  // restarting it for an update.
+  // Returns true when that may go on. `lost` is the sentence of the
+  // question that says what happens to the changes.
+  //   - With no such changes, nothing is asked.
+  //   - "Save" saves them. If one of them cannot be saved, the answer is
+  //     false, so that nothing is lost.
+  //   - "Do not save" drops them.
+  //   - "Cancel" answers false.
+  async settleUnsaved(
+    paths: string[],
+    lost = 'Changes that are not saved are lost.',
+  ): Promise<boolean> {
+    const unsaved = paths.filter((path) => edits.unsaved.has(path));
+    if (!unsaved.length) return true;
+    const names = unsaved.map((path) => path.split('/').pop());
+    const answer = await this.choose({
+      title:
+        unsaved.length === 1
+          ? `Save the changes to ${names[0]}?`
+          : `Save the changes to ${unsaved.length} files?`,
+      text: (unsaved.length === 1 ? '' : `${names.join(', ')}. `) + lost,
+      answers: [
+        { id: 'cancel', label: 'Cancel' },
+        { id: 'drop', label: 'Do not save' },
+        { id: 'save', label: 'Save', primary: true },
+      ],
+    });
+    if (answer === 'drop') return true;
+    if (answer !== 'save') return false;
+    for (const path of unsaved) if (!(await this.saveFile(path))) return false;
+    return true;
+  }
+
+  // Closing the window, or quitting the app, while files have changes
+  // that are not saved: the app is still running (see `unsaved_set` in
+  // the Rust side), and ends once the user has said what to do with them.
+  private async quitAsked() {
+    if (!(await this.settleUnsaved([...edits.unsaved]))) return;
+    edits.closeAll();
+    await api.quitNow();
   }
 
   // Shows a place from the lists of the selected name (`symbol`): one of
@@ -3312,7 +3478,12 @@ class AppState {
       this.pickedVersion = null;
       this.detail = null;
       this.fileInfo = null;
-      this.fileInfo = await api.fileInfo(relPath);
+      const info = await api.fileInfo(relPath);
+      // The answers to two calls can arrive in either order. An answer
+      // about a file that is no longer the selected one is dropped, and the
+      // call that selected the other file does the rest.
+      if (this.selected !== relPath) return;
+      this.fileInfo = info;
       void this.loadSuggestion(relPath);
       await this.loadDetail();
       await this.syncWatched();

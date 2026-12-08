@@ -31,7 +31,7 @@
       <button
         class="ref inline"
         title={ref.path}
-        onclick={() => app.selectFile(ref.path, ref.line)}
+        onclick={() => app.openLine(ref.path, ref.line)}
         >{shortPath(ref.path)}:{ref.line}</button
       >
     {/each}

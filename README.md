@@ -31,7 +31,8 @@ is one file that opens in any browser, offline. Codjiva runs on macOS, Windows a
 - **Ask** the agent that drew a picture. Its answer names the lines of code it relies on, and it can put
   notes on the picture.
 - **Select code** to discuss or draw only that function or type.
-- **Follow names** in the read-only Source view: definitions and references, for eight languages.
+- **Follow names** in the Source view: definitions and references, for eight languages.
+- **Edit** a file in the Source view and save it with ⌘S, with Vim keys if you like.
 
 ## Logs
 
@@ -81,7 +82,7 @@ The [guide](docs/GUIDE.md) describes each of these, the Source view, parts of a 
 
 ## Your project and your privacy
 
-- Codjiva writes only inside `<your project>/.codjiva/`.
+- Codjiva writes only inside `<your project>/.codjiva/`, and to a file you edited when you save it.
 - After every agent run it compares the project with a snapshot taken before. A file that changed outside
   `.codjiva/` is listed, with a button that restores it.
 - A picture is shown in a sandboxed frame that cannot reach the app, your files or the network.

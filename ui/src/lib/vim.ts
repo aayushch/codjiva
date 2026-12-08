@@ -1,13 +1,13 @@
 // The Vim keys of the source view, kept apart from the component so they
 // can be tested. They work only while the setting `vimKeys` is on.
 //
-// The source view shows a file read-only, so only the keys of Vim that move
-// through a file are here. The keys that change text, such as `i`, `a` and
-// `x`, are not Vim keys of the app, and nothing happens when they are
-// pressed.
+// Only the keys of Vim that move through a file by lines, search it and
+// set bookmarks are here. The keys that move inside a line and the keys
+// that change text, such as `w`, `i` and `x`, are in lib/edit-keys.ts.
 //
 // This file only works out which command the keys typed so far ask for.
-// SourceView.svelte runs the command.
+// SourceView.svelte runs the command. It gives a key to this file first,
+// and to lib/edit-keys.ts when the key is no command here.
 //
 // The commands. `{number}` stands for digits typed in front of the key.
 //   - `j` and `k` move the line cursor one line down and up, and
@@ -158,6 +158,6 @@ export function vimKey(
     case 'N':
       return done({ kind: 'findNext', forward: false });
   }
-  // Any other key, such as `i`, is not a Vim key of the app.
+  // Any other key, such as `i`, is no command of this file.
   return dropped(false);
 }

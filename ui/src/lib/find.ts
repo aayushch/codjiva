@@ -14,7 +14,7 @@ export const FIND_LIMIT = 5000;
 // line do not overlap. At most FIND_LIMIT places are returned, and an empty
 // `query` has none.
 export function findMatches(
-  lines: string[],
+  lines: readonly string[],
   query: string,
   matchCase: boolean,
 ): NavSpan[] {

@@ -1,7 +1,9 @@
 <script lang="ts">
   import { api, type FileHit, type SymbolHit } from '$lib/ipc';
+  import { exCommand } from '$lib/edit-keys';
   import { kindWord, lineAsked, splitPath } from '$lib/nav';
   import { app } from '$lib/state/app.svelte';
+  import { edits } from '$lib/state/edits.svelte';
   import Icon from './Icon.svelte';
 
   // The dialog that goes somewhere by name. What the user types is searched
@@ -15,6 +17,12 @@
   //     The list then has one row, which names the line, and Enter or a
   //     click on the row shows that line in the source view. A number past
   //     the end of the file goes to the last line.
+  //     In place of a number, the text can be a command of the Vim editor
+  //     for the file on screen: `w` saves the changes the user made in the
+  //     source view, `q` closes the tab of the file, `wq` or `x` saves and
+  //     then closes, and `q!` closes and drops the changes that are not
+  //     saved. The Vim key `:` of the source view opens the dialog for
+  //     this.
   // The dialog starts with the text `app.quickOpenStart`. That is "#" when
   // the dialog was opened to find a definition, and ":" when it was opened
   // to go to a line.
@@ -32,8 +40,27 @@
   const forSymbols = $derived(query.startsWith('#'));
   const forLine = $derived(query.startsWith(':'));
   // How many lines the file on screen has, or null when that is not known.
+  // A file the user is changing has the lines of the changed text.
   const lineCount = $derived(
-    app.lineFile && app.fileInfo ? app.fileInfo.lines : null,
+    edits.lineCount(app.lineFile) ??
+      (app.lineFile && app.fileInfo ? app.fileInfo.lines : null),
+  );
+  // The command the text asks for, when it is one of `w`, `q`, `wq`, `x`
+  // and `q!`, and what the row of the list says about it.
+  const command = $derived.by(() => {
+    const asked = forLine && app.lineFile ? exCommand(query.slice(1)) : null;
+    return asked && asked.kind !== 'line' ? asked : null;
+  });
+  const commandLabel = $derived(
+    !command
+      ? ''
+      : command.kind === 'write'
+        ? 'Save the file'
+        : command.kind === 'writeQuit'
+          ? 'Save the file and close its tab'
+          : command.kind === 'quit' && command.force
+            ? 'Close the tab and drop the changes that are not saved'
+            : 'Close the tab',
   );
   // The line the text asks for, or null while the text names no line.
   const line = $derived(
@@ -85,11 +112,25 @@
     app.selectFile(path, line);
   }
 
+  // Runs `command` on the file on screen, and closes the dialog. Closing
+  // a tab whose file has changes that are not saved asks about them
+  // first, unless the command is `q!`.
+  async function runCommand() {
+    const path = app.lineFile;
+    const asked = command;
+    if (!path || !asked) return;
+    app.dialog = null;
+    if (asked.kind === 'write') return void (await app.saveFile(path));
+    if (asked.kind === 'writeQuit' && !(await app.saveFile(path))) return;
+    await app.closeOpenFile(path, asked.kind === 'quit' && asked.force);
+  }
+
   function onKey(event: KeyboardEvent) {
     if (forLine) {
       if (event.key !== 'Enter') return;
       event.preventDefault();
-      goToLine();
+      if (command) void runCommand();
+      else goToLine();
       return;
     }
     if (event.key === 'ArrowDown') {
@@ -138,6 +179,17 @@
           <div class="quick-none">
             Select a file of text to go to one of its lines.
           </div>
+        {:else if command}
+          <button
+            class="quick-row on"
+            role="option"
+            aria-selected="true"
+            onclick={runCommand}
+          >
+            <Icon name="target" /><span class="name">{commandLabel}</span><span
+              class="where">{app.lineFile}</span
+            >
+          </button>
         {:else if line == null}
           <div class="quick-none">
             Type a line number of {splitPath(app.lineFile).name}{lineCount

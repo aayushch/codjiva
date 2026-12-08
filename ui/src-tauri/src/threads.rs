@@ -66,8 +66,9 @@ pub async fn thread_ask(
 
 /// Deletes a discussion, and with it the notes its answers put on visuals.
 #[tauri::command]
-pub fn thread_delete(id: String, state: State<'_, AppState>) -> Result<()> {
-    threads::delete(&*state.workspace()?, &id)
+pub async fn thread_delete(id: String, app: AppHandle) -> Result<()> {
+    crate::off_thread(app, move |workspace| threads::delete(&workspace, &id))
+        .await
 }
 
 /// Works out what the lines `start_line` to `end_line` of the file at
