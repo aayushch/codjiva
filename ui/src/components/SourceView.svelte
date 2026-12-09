@@ -45,8 +45,9 @@
   // The source viewer shows the text of a file and lets the user change it
   // (see "Changing the file" below). Lines are `lineHeight` pixels tall and
   // only the lines in view are in the page, so a file of many thousand lines
-  // scrolls smoothly. OVERSCAN more lines are kept in the page above and
-  // below the view, so that a fast scroll does not show an empty area.
+  // scrolls smoothly. At least OVERSCAN more lines are kept in the page
+  // above and below the view, so that a fast scroll does not show an empty
+  // area (see `first` and `last`).
   //
   // `scrollTop` and `height` are copies of the view's scroll position and
   // height. `measure` reads them from the view. It runs when the view scrolls,
@@ -218,6 +219,17 @@
   const fontSize = $derived(codeFontSize(app.settings?.codeFontSize));
   const lineHeight = $derived(Math.round((fontSize * 20) / CODE_FONT_DEFAULT));
   const OVERSCAN = 60;
+  // The lines that are in the page change only when the view has scrolled
+  // past a multiple of this many lines (see `first` and `last`). While the
+  // lines in the page stay the same, a scroll step changes nothing in the
+  // page, and the browser has no line to draw again. When they change, the
+  // browser draws every line in the page again, so a smaller number means
+  // more of that work. A larger number means more lines are made at once
+  // and more lines are kept in the page. The number is the one
+  // DiffView.svelte uses (`ROW_STEP` there). Measured on a file of 1,000 lines
+  // with the whitespace marks on, the browser's work for a frame while
+  // scrolling was 5.1 ms with 1 and 1.8 ms with 20.
+  const ROW_STEP = 20;
 
   let {
     relPath,
@@ -307,18 +319,33 @@
     return line.slice(marksBefore(number), end);
   }
 
+  // The lines that are in the page are those from position `first` up to,
+  // and without, position `last`, counted from 0.
+  //   - `first` is the first line in view, rounded down to a multiple of
+  //     ROW_STEP, less OVERSCAN lines.
+  //   - `last` is the line after the last line in view, rounded up to a
+  //     multiple of ROW_STEP, plus OVERSCAN lines.
+  // So at least OVERSCAN lines, and fewer than OVERSCAN + ROW_STEP lines,
+  // are in the page above the view and below it, and both numbers stay the
+  // same while the view scrolls between two multiples of ROW_STEP lines.
   // The first line in the page is never past the end of the file, whatever
   // `scrollTop` says.
   const first = $derived(
     Math.min(
-      Math.max(0, Math.floor(scrollTop / lineHeight) - OVERSCAN),
+      Math.max(
+        0,
+        Math.floor(Math.floor(scrollTop / lineHeight) / ROW_STEP) * ROW_STEP -
+          OVERSCAN,
+      ),
       Math.max(0, lineCount - 1),
     ),
   );
   const last = $derived(
     Math.min(
       lineCount,
-      Math.ceil((scrollTop + height) / lineHeight) + OVERSCAN,
+      Math.ceil(Math.ceil((scrollTop + height) / lineHeight) / ROW_STEP) *
+        ROW_STEP +
+        OVERSCAN,
     ),
   );
   const gutter = $derived(String(lineCount).length);

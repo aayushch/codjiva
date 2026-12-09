@@ -1823,31 +1823,80 @@ button.log-command:hover {
 }
 /* The marks for spaces, tabs and line endings in the source view and the
    diff view (lib/whitespace.ts). Each mark is generated content of a span,
-   so it is never part of the text the user selects and copies. The span of
-   a space or a tab holds the real character and keeps its width. The mark
-   is laid over that width. The span of a line ending is empty, and its
-   mark follows the last character of the line. */
-.ws-space,
-.ws-tab {
-  position: relative;
-}
-.ws-space::before,
+   so it is never part of the text the user selects and copies.
+     - The span of a run of spaces (`.ws-run`) holds the real spaces. Its
+       marks are the dots in its attribute `data-dots`, one dot per space.
+     - The span of a tab (`.ws-tab`) holds the real tab. Its mark is one
+       arrow.
+     - The span of a line ending (`.ws-eol`) is empty, and its mark follows
+       the last character of the line.
+
+   No mark has `position` or `opacity`. WebKit paints every element that
+   has one of them in a step of its own, and a view full of code has
+   thousands of marks, so the view would be slow to draw while the user
+   scrolls. The marks are therefore part of the line of text, and they are
+   fainter than `--shell-tick` because their colour is 70% of it and 30%
+   transparent. */
+.ws-run::before,
+.ws-run::after,
 .ws-tab::before,
 .ws-eol::before {
-  color: var(--shell-tick);
-  opacity: 0.7;
+  color: color-mix(in srgb, var(--shell-tick) 70%, transparent);
   pointer-events: none;
 }
-.ws-space::before {
-  content: '·';
-  position: absolute;
-  inset: 0;
-  text-align: center;
+/* The marks of a run of spaces and of a tab are in a box that takes no
+   width in the line, so the code after the span is where it would be
+   without the marks. The marks are wider than that box and are drawn
+   outside it, over the spaces or the tab of the span. `white-space: pre`
+   keeps the marks in one row in a view that wraps its lines. */
+.ws-run::before,
+.ws-run::after,
+.ws-tab::before {
+  display: inline-block;
+  width: 0;
+  white-space: pre;
 }
+/* The dots are drawn lower than the font places a `·`. The distance is
+   half of the room that is left in the row when the height of the font is
+   taken from the height of the row. 1.32em is the height of the code font,
+   JetBrains Mono (see fonts.css): its ascent and its descent together. A
+   different code font needs its own number here. `line-height: 0` keeps
+   the lowered box from making the row taller. */
+.ws-run::before,
+.ws-run::after {
+  line-height: 0;
+  vertical-align: calc((1.32em - var(--source-line-height, 20px)) / 2);
+}
+/* Where the box of the dots is.
+     - In a view that does not wrap its lines, the box is after the spaces,
+       and the dots are written from right to left, so they are drawn to
+       the left of the box, over the spaces. The browser draws the box
+       after the spaces, so the colour of a selection is under the dots.
+     - In a view that wraps its lines (`.source-rows.wrap`, and
+       `.wrap-probe`, which measures such lines), the box is in front of
+       the spaces and the dots are drawn to the right of it. A run of
+       spaces that reaches the right edge of the view stays in its row and
+       goes on past the edge, and what follows the run starts the next
+       row. A box after the spaces would be at the start of that next row.
+       The browser draws the box before the spaces, so the colour of a
+       selection is over the dots and they look fainter in selected text. */
+.ws-run::after {
+  content: attr(data-dots);
+  direction: rtl;
+}
+.source-rows.wrap .ws-run::after,
+.wrap-probe .ws-run::after {
+  content: none;
+}
+.source-rows.wrap .ws-run::before,
+.wrap-probe .ws-run::before {
+  content: attr(data-dots);
+}
+/* The arrow of a tab is in front of the tab and is drawn to the right of
+   its box. The browser draws it before the tab, so the colour of a
+   selection is over the arrow and it looks fainter in selected text. */
 .ws-tab::before {
   content: '→';
-  position: absolute;
-  left: 0;
 }
 .ws-eol {
   user-select: none;

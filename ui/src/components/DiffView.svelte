@@ -110,8 +110,9 @@
   // buttons for the next and the previous change do. In two columns the
   // strip is at the right edge of the right column.
   //
-  // Rows are `lineHeight` pixels tall, and only the rows in view, plus
-  // `OVERSCAN` above and below, are in the page. In two columns each column
+  // Rows are `lineHeight` pixels tall, and only the rows in view, plus at
+  // least `OVERSCAN` above and below, are in the page (see `first` and
+  // `last`). In two columns each column
   // scrolls sideways by itself, and the two scroll up and down together.
   // The setting `diffScrollAsOne` chooses how they do that (see `asOne`).
   //
@@ -123,6 +124,17 @@
   }: { relPath: string; refresh?: number; entry?: ChangeTab | null } = $props();
 
   const OVERSCAN = 60;
+  // The rows that are in the page change only when the view has scrolled
+  // past a multiple of this many rows (see `first` and `last`). While the
+  // rows in the page stay the same, a scroll step changes nothing in the
+  // page, and the browser has no row to draw again. When they change, the
+  // browser draws every row in the page again, so a smaller number means
+  // more of that work. A larger number means more rows are made at once
+  // and more rows are kept in the page. Measured on a diff of 1,000 lines
+  // with the whitespace marks on, the browser's work for a frame while
+  // scrolling was 7.5 ms with 1, 3.2 ms with 10, 2.0 ms with 20 and 2.6 ms
+  // with 40.
+  const ROW_STEP = 20;
 
   const fontSize = $derived(codeFontSize(app.settings?.codeFontSize));
   const lineHeight = $derived(Math.round((fontSize * 20) / CODE_FONT_DEFAULT));
@@ -364,13 +376,28 @@
   let scrollTop = $state(0);
   let height = $state(600);
   const ticks = $derived(changeTicks(rows, height));
+  // The rows of `rows` that are in the page are those from position `first`
+  // up to, and without, position `last`.
+  //   - `first` is the first row in view, rounded down to a multiple of
+  //     ROW_STEP, less OVERSCAN rows.
+  //   - `last` is the row after the last row in view, rounded up to a
+  //     multiple of ROW_STEP, plus OVERSCAN rows.
+  // So at least OVERSCAN rows, and fewer than OVERSCAN + ROW_STEP rows, are
+  // in the page above the view and below it, and both numbers stay the
+  // same while the view scrolls between two multiples of ROW_STEP rows.
   const first = $derived(
-    Math.max(0, Math.floor(scrollTop / lineHeight) - OVERSCAN),
+    Math.max(
+      0,
+      Math.floor(Math.floor(scrollTop / lineHeight) / ROW_STEP) * ROW_STEP -
+        OVERSCAN,
+    ),
   );
   const last = $derived(
     Math.min(
       rows.length,
-      Math.ceil((scrollTop + height) / lineHeight) + OVERSCAN,
+      Math.ceil(Math.ceil((scrollTop + height) / lineHeight) / ROW_STEP) *
+        ROW_STEP +
+        OVERSCAN,
     ),
   );
 

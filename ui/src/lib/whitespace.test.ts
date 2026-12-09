@@ -22,7 +22,25 @@ describe('markLine', () => {
       markLine('<span class="tk-keyword">if</span> a\tb', true, null),
     ).toBe(
       '<span class="tk-keyword">if</span>' +
-        '<span class="ws-space"> </span>a<span class="ws-tab">\t</span>b',
+        '<span class="ws-run" data-dots="·"> </span>a<span class="ws-tab">\t</span>b',
+    );
+  });
+
+  it('wraps a run of spaces in one span with one dot per space', () => {
+    expect(markLine('   a  b ', true, null)).toBe(
+      '<span class="ws-run" data-dots="···">   </span>a' +
+        '<span class="ws-run" data-dots="··">  </span>b' +
+        '<span class="ws-run" data-dots="·"> </span>',
+    );
+  });
+
+  it('ends a run of spaces at a tag and at a tab', () => {
+    expect(markLine(' <b> </b> \t ', true, null)).toBe(
+      '<span class="ws-run" data-dots="·"> </span><b>' +
+        '<span class="ws-run" data-dots="·"> </span></b>' +
+        '<span class="ws-run" data-dots="·"> </span>' +
+        '<span class="ws-tab">\t</span>' +
+        '<span class="ws-run" data-dots="·"> </span>',
     );
   });
 

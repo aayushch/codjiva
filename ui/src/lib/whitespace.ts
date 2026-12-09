@@ -3,16 +3,23 @@
 //
 // Each line of code reaches the page as an HTML string (see
 // highlight-core.ts). `markLine` changes that string:
-//   - each space is wrapped in `<span class="ws-space">`;
+//   - each run of spaces (one space, or several spaces in a row) is
+//     wrapped in one `<span class="ws-run">`. The span holds the real
+//     spaces, and its attribute `data-dots` holds one `·` per space;
 //   - each tab is wrapped in `<span class="ws-tab">`;
 //   - an empty `<span class="ws-eol lf">` (or `crlf`, or `cr`) is added at
 //     the end of the line.
 // The style sheet draws the visible marks (`·`, `→`, `↓`, `←↓`, `←`) as
-// generated content (`::before`) of those spans. Generated content is not
-// part of the page's text, so when the user selects code and copies it, the
-// copied text has the real spaces and tabs and none of the marks. The
-// number of characters in each line also stays the same, so code that
-// counts columns in the page's text needs no change.
+// generated content (`::before`) of those spans. The dots of a run are the
+// text of its `data-dots` attribute. Generated content is not part of the
+// page's text, so when the user selects code and copies it, the copied
+// text has the real spaces and tabs and none of the marks. The number of
+// characters in each line also stays the same, so code that counts columns
+// in the page's text needs no change.
+//
+// A run of spaces has one span, and not one span per space, because the
+// views draw their lines again while the user scrolls, and the time that
+// takes grows with the number of elements in the lines.
 
 import { linesOf } from './highlight-core';
 
@@ -56,8 +63,9 @@ export function endingsOf(text: string): LineEnding[] {
 }
 
 // Returns the HTML of one line with the marks added.
-//   - With `spaces` true, each space and tab outside an HTML tag is wrapped
-//     in its span.
+//   - With `spaces` true, each run of spaces and each tab outside an HTML
+//     tag is wrapped in its span. A tag between two spaces ends the run, so
+//     the spaces on each side of the tag have a span of their own.
 //   - With `ending` set to anything other than null or 'none', the span for
 //     that ending is added at the end.
 // A line that ends with CRLF can still have its carriage return at the end
@@ -78,13 +86,25 @@ export function markLine(
   if (spaces) {
     out = '';
     let inTag = false;
+    // How many spaces in a row were read and are not yet in `out`.
+    let run = 0;
+    const endRun = () => {
+      if (run === 0) return;
+      out += `<span class="ws-run" data-dots="${'·'.repeat(run)}">${' '.repeat(run)}</span>`;
+      run = 0;
+    };
     for (const char of html) {
       if (char === '<') inTag = true;
       else if (char === '>') inTag = false;
-      if (!inTag && char === ' ') out += '<span class="ws-space"> </span>';
-      else if (!inTag && char === '\t') out += '<span class="ws-tab">\t</span>';
+      if (!inTag && char === ' ') {
+        run++;
+        continue;
+      }
+      endRun();
+      if (!inTag && char === '\t') out += '<span class="ws-tab">\t</span>';
       else out += char;
     }
+    endRun();
   }
   const end =
     ending && ending !== 'none' ? `<span class="ws-eol ${ending}"></span>` : '';
