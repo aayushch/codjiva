@@ -36,6 +36,11 @@
 //!     file has a film. The tour then measures how long the app takes to
 //!     answer while the folder opens and while a command changes every
 //!     file under `src/`. This changes the files.
+//!   - `CODJIVA_SELFCHECK_TERMINAL`: set to 1 to check the terminal panel
+//!     with the user's own shell, in place of the tour of the app's views.
+//!     The tour runs commands in that shell, among them one that prints
+//!     without end, and measures how long the app takes to answer
+//!     meanwhile.
 //!   - `CODJIVA_SELFCHECK_COPY`: set to 1 to also copy that file to the
 //!     system clipboard. This replaces what the clipboard holds.
 //!
@@ -69,6 +74,7 @@ pub struct SelfCheckConfig {
     copy: bool,
     grow: bool,
     storm: bool,
+    terminal: bool,
 }
 
 /// Returns the self-check settings, or `None` when the app was started
@@ -98,6 +104,8 @@ pub fn selfcheck_config(app: AppHandle) -> Option<SelfCheckConfig> {
         copy: std::env::var("CODJIVA_SELFCHECK_COPY").is_ok_and(|v| v == "1"),
         grow: std::env::var("CODJIVA_SELFCHECK_GROW").is_ok_and(|v| v == "1"),
         storm: std::env::var("CODJIVA_SELFCHECK_STORM").is_ok_and(|v| v == "1"),
+        terminal: std::env::var("CODJIVA_SELFCHECK_TERMINAL")
+            .is_ok_and(|v| v == "1"),
         large: std::env::var("CODJIVA_SELFCHECK_LARGE")
             .ok()
             .filter(|v| !v.is_empty()),

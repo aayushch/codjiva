@@ -3191,6 +3191,7 @@
       <div
         class="source-sizer"
         class:wrap
+        style:--text-start="calc(16px + {gutter + 2}ch)"
         style:height="{sizerHeight}px"
         style:min-width="{wrap ? 0 : leastWidth}px"
       >

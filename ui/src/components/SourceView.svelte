@@ -26,6 +26,7 @@
     tabSizeOf,
     type LineEnding,
   } from '$lib/whitespace';
+  import { columnOf, LineStarts, utf8Bytes } from '$lib/caret-place';
   import { hasPrototypes, wordAt } from '$lib/nav';
   import { NO_KEYS, vimKey, type VimCommand } from '$lib/vim';
   import type { Editor } from '$lib/edit-keys';
@@ -276,9 +277,20 @@
   let shownPath: string | null = null;
   let shown: KeptSource | null = null;
   let coloured = false;
-  // A number this component changes to have the file read again: after
-  // the changes of the user were dropped.
+  // A number this component changes to have the file read again.
+  //   - It changes after the changes of the user were dropped.
+  //   - It changes when a read has ended and the file changed on disk
+  //     while that read was running (see `reading`).
   let reread = $state(0);
+  // The read of a file that is running, or null when none is. A read
+  // runs from the moment the file is asked for until its coloured lines
+  // are on screen.
+  //   - `key` is the key of the file in `sourceCache`.
+  //   - `stopped` is true when the answer is not wanted any more, because
+  //     another file is on screen or this component was removed.
+  //   - `again` is true when the same file has to be read once more after
+  //     this read, because it was asked for while this read was running.
+  let reading: { key: string; stopped: boolean; again: boolean } | null = null;
   // True from the moment the changed text of the user is no longer what
   // the view draws until lines of the file on disk are on screen.
   let dropped = false;
@@ -533,11 +545,27 @@
   //
   // A file that is read again keeps its lines on screen until the new ones
   // are coloured, and stays scrolled where it was.
+  //
+  // One read of a file runs at a time (`reading`). A file that changes on
+  // disk several times a second asks for a read each time.
+  //   - While a read of the same file is running, no second read is
+  //     started. The file is read once more when the running read has
+  //     ended.
+  //   - A read of another file is stopped, and its answer is ignored.
+  //
+  // Nothing is read when the lines on screen were made from the bytes the
+  // file has on disk now. `app.fileInfo` holds the hash of those bytes: it
+  // is read just before `refresh` changes, and `KeptSource.stamp` is the
+  // same hash of the bytes the lines were made from. A file the user has
+  // changed is always read, because the answer says whether the file on
+  // disk is still the text the changes started from.
   $effect(() => {
     const path = relPath;
     void [refresh, reread];
     const key = cacheKey(path);
     let cancelled = false;
+    const running = reading;
+    if (running && running.key !== key) running.stopped = true;
     if (path !== shownPath) {
       untrack(leave);
       scrollTop = 0;
@@ -569,6 +597,29 @@
           });
       }
     }
+    const stopMicrotask = () => {
+      cancelled = true;
+    };
+    if (running && !running.stopped) {
+      running.again = true;
+      return stopMicrotask;
+    }
+    const upToDate = untrack(() => {
+      const info = app.fileInfo;
+      const made = edits.of(path);
+      return (
+        path === shownPath &&
+        shown !== null &&
+        coloured &&
+        !dropped &&
+        (!made || (!made.changed && made.stamp === shown.stamp)) &&
+        shown.stamp !== null &&
+        info?.relPath === path &&
+        info.hash === shown.stamp
+      );
+    });
+    if (upToDate) return stopMicrotask;
+    const mine = (reading = { key, stopped: false, again: false });
     // Reads the file. While the file is being changed, a save of it that
     // is running is waited for, because `EditFile.stamp` is the stamp of
     // what it wrote only afterwards. A save can write the file after the
@@ -579,12 +630,13 @@
         const saves = edits.of(path)?.saves ?? 0;
         const content = await api.fileRead(path);
         await edits.of(path)?.idle();
-        if (cancelled || (edits.of(path)?.saves ?? 0) === saves) return content;
+        if (mine.stopped || (edits.of(path)?.saves ?? 0) === saves)
+          return content;
       }
     };
     read()
       .then(async (content) => {
-        if (cancelled) return;
+        if (mine.stopped) return;
         // `truncated` means that the file is larger than the core gives as
         // one text. Such a file is shown by LargeSourceView.svelte:
         // App.svelte renders that component in place of this one for every
@@ -621,12 +673,12 @@
           if (path !== shownPath || dropped)
             show(path, file, plainLines(file.text));
           await file.colouring;
-          if (cancelled) return;
+          if (mine.stopped) return;
         }
         show(path, file, file.html!);
       })
       .catch((error) => {
-        if (cancelled) return;
+        if (mine.stopped) return;
         // A file that cannot be read while the user has changes of it in
         // memory keeps those changes on screen. With changes that are not
         // saved, the view says that the file changed on disk.
@@ -640,10 +692,16 @@
         shown = null;
         shownPath = null;
         loading = false;
+      })
+      .finally(() => {
+        if (reading === mine) reading = null;
+        if (mine.again && !mine.stopped) reread++;
       });
-    return () => {
-      cancelled = true;
-    };
+    return stopMicrotask;
+  });
+  // The read that is running is stopped when this component is removed.
+  $effect(() => () => {
+    if (reading) reading.stopped = true;
   });
 
   // `readingLong` is true when the file has been read for longer than
@@ -1535,6 +1593,59 @@
   // with a stamp (see `FileContent` in ipc/types.ts).
   const canChange = () => (edit ? edit.stamp != null : !!shown?.stamp);
 
+  // ---- Where the caret is (see lib/caret-place.ts)
+
+  // Works out at which byte of the file a line of the text on screen
+  // starts.
+  const lineStarts = new LineStarts();
+  // Tells the app where the caret is in the file. The row of file tabs
+  // shows its line, its column and its byte (FileTabs.svelte).
+  //
+  // `app.caret` is null while this view draws no caret.
+  //   - With the Vim keys on, the view always draws a caret.
+  //   - With them off, it draws one while the user types (`typing`).
+  //
+  // The byte is how many bytes of the file are in front of the caret.
+  //   - For a file without changes, it is counted in the text as it was
+  //     read, which has the bytes of the file on disk.
+  //   - Once the user has changed the text, it is counted in the text as
+  //     a save would write it: every line ends with the line break of
+  //     `edit.lineBreak`, and a byte order mark of three bytes is in
+  //     front of the first line when the file had one.
+  //   - A file that cannot be changed was read with bytes that are not
+  //     valid UTF-8. Its text does not say how many bytes it has, so no
+  //     byte is given.
+  $effect(() => {
+    const path = relPath;
+    void [lines, textRev, edit?.rev, edit?.lineBreak];
+    const count = lineCount;
+    if (!(vim || typing) || loading || problem || !count) {
+      app.caret = null;
+      return;
+    }
+    const all = code();
+    const line = Math.min(Math.max(1, cursor), count);
+    const shownText = lineText(line);
+    const at = Math.min(col, shownText.length);
+    let byte: number | null = null;
+    if (canChange()) {
+      const made = edit?.changed ? edit : null;
+      byte =
+        (made?.buffer.form.bom ? 3 : 0) +
+        lineStarts.of(all, line - 1, made ? made.lineBreak.length : 1) +
+        utf8Bytes(all[line - 1], 0, marksBefore(line) + at);
+    }
+    app.caret = {
+      path,
+      line,
+      column: columnOf(shownText, at, tabSizeOf(app.settings?.tabSize)),
+      byte,
+    };
+  });
+  $effect(() => () => {
+    app.caret = null;
+  });
+
   // Tells the user why a key that changes the text did nothing.
   function sayLocked() {
     app.notify('This file is not UTF-8 text, so it cannot be changed here.');
@@ -1659,6 +1770,7 @@
     const path = relPath;
     const moved = (line: number) => shiftedLine(line, at, removed, added);
     textRev++;
+    lineStarts.changed(at);
     if (blame) {
       const inside = blame.line > at && blame.line <= at + removed;
       const to = inside ? null : moved(blame.line);
@@ -2681,6 +2793,7 @@
     {:else}
       <div
         class="source-sizer"
+        style:--text-start="calc(16px + {gutter + 2}ch)"
         style:height="{lineCount * lineHeight + (truncated ? 40 : 0)}px"
         style:min-width="{leastWidth}px"
       >

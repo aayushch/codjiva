@@ -13,6 +13,7 @@ import { api, type NavLookup } from './ipc';
 import { nextSearchTicket } from './source-file';
 import { app } from './state/app.svelte';
 import { diffs } from './state/diffs.svelte';
+import { terminals } from './state/terminals.svelte';
 
 // A skipped check could not be carried out in this environment. It does not
 // fail the tour.
@@ -1422,6 +1423,7 @@ type SelfCheckConfig = {
   copy: boolean;
   grow: boolean;
   storm: boolean;
+  terminal: boolean;
 };
 
 // Measures how long the app takes to answer, from the moment it is
@@ -1568,6 +1570,174 @@ async function stormTour(
   );
 }
 
+// How many lines the tour of the terminal has a command print to measure
+// how fast output is drawn, and for how many milliseconds it lets a
+// command print without end.
+const FLOOD_LINES = 1_000_000;
+const FLOOD_TIME = 5000;
+// The line both commands print, again and again.
+const FLOOD_LINE = 'a line of output that repeats';
+
+// The tour of the terminal panel (`config.terminal`), with the user's own
+// shell. It works in sh, bash, zsh and fish.
+//
+// It types commands into the terminal as a user would and reads what the
+// terminal draws. Each command prints a word that the typed text holds
+// only in two halves (`echo co''de` prints `code`), so the word is found
+// in the output of the command and not in the echo of what was typed.
+//
+// It checks that the shell starts in the folder of the workspace with the
+// size of the panel, and measures two things while a command floods the
+// terminal: how fast the output is drawn, and how long the window took to
+// answer. The limit for the answer is the one of `stormTour`.
+async function terminalTour(
+  record: (name: string, ok: boolean, detail?: string) => void,
+  shot: (name: string) => Promise<void>,
+) {
+  app.toggleTerminal();
+  const view = await until(() => terminals.shown);
+  if (!view) return record('the terminal panel shows a terminal', false);
+  // The last 200 lines the terminal holds, as text. A line that was too
+  // long for the terminal and continues on the next row is joined again.
+  const drawn = () => {
+    const buffer = view.term.buffer.active;
+    let all = '';
+    for (let n = Math.max(0, buffer.length - 200); n < buffer.length; n++) {
+      const line = buffer.getLine(n);
+      if (!line) continue;
+      all += (line.isWrapped ? '' : '\n') + line.translateToString(true);
+    }
+    return all;
+  };
+  const type = (keys: string) => view.term.input(keys, true);
+  // Types `command` and waits until the terminal shows `word`. Returns
+  // how many milliseconds that took, or null when it did not happen
+  // within `timeout` milliseconds.
+  const run = async (command: string, word: string, timeout = 15000) => {
+    const began = performance.now();
+    type(`${command}\r`);
+    const found = await until(() => drawn().includes(word), timeout);
+    return found ? Math.round(performance.now() - began) : null;
+  };
+
+  // The shell has started when the terminal has its name. A shell that
+  // could not be started takes the terminal out of the list and leaves a
+  // notice with the reason.
+  await until(
+    () => view.title !== 'Terminal' || !terminals.list.includes(view),
+    30000,
+  );
+  const started = view.title !== 'Terminal' && terminals.list.includes(view);
+  record(
+    'the terminal starts the shell of the user',
+    started,
+    started
+      ? `${view.title}, ${view.term.cols} columns, ${view.term.rows} rows`
+      : app.toasts.map((toast) => toast.text).join(' | '),
+  );
+  if (!started) return;
+  // A shell reads its start files before it reads what is typed.
+  const first = await run(`echo codjiva''check`, 'codjivacheck', 30000);
+  record(
+    'the shell runs a command that is typed in the terminal',
+    first != null,
+    `${first} ms after it was typed`,
+  );
+  const root = app.workspace?.root ?? '';
+  record(
+    'the shell starts in the folder of the workspace',
+    (await run(`echo "in:$PWD"":here"`, `in:${root}:here`)) != null,
+    root,
+  );
+  const size = `${view.term.rows} ${view.term.cols}`;
+  record(
+    'the shell knows the size of the terminal',
+    (await run(`echo "size:$(stty size)"":here"`, `size:${size}:here`)) != null,
+    size,
+  );
+  record(
+    'the shell is told which terminal it runs in',
+    (await run(
+      `echo "is:$TERM:$TERM_PROGRAM:$COLORTERM"":here"`,
+      'is:xterm-256color:codjiva:truecolor:here',
+    )) != null,
+  );
+  await shot('40-terminal');
+
+  // A command that prints a known amount, to see how fast it is drawn.
+  let probe = answerProbe();
+  const flooded = await run(
+    `yes '${FLOOD_LINE}' | head -n ${FLOOD_LINES}; echo flood''done`,
+    'flooddone',
+    180000,
+  );
+  let during = await probe.stop();
+  const megabytes = (FLOOD_LINES * (FLOOD_LINE.length + 1)) / 1e6;
+  record(
+    'a million lines of output are drawn and the app keeps answering',
+    flooded != null &&
+      during.answer < STORM_ANSWER_LIMIT &&
+      during.pause < STORM_ANSWER_LIMIT,
+    `${megabytes.toFixed(1)} MB in ${flooded} ms` +
+      (flooded
+        ? ` (${((megabytes * 1000) / flooded).toFixed(1)} MB a second)`
+        : '') +
+      `, longest answer ${during.answer} ms, longest pause of the page ` +
+      `${during.pause} ms, the page was shown ${during.shown}% of the time`,
+  );
+  record(
+    'the terminal keeps no more lines than its limit',
+    view.term.buffer.active.length <= 1000 + view.term.rows,
+    `${view.term.buffer.active.length} lines`,
+  );
+
+  // A command that prints without end, and Control+C to stop it.
+  probe = answerProbe();
+  type(`yes '${FLOOD_LINE}'\r`);
+  await sleep(FLOOD_TIME);
+  type('\x03');
+  const back = await run(`echo back''again`, 'backagain', 30000);
+  during = await probe.stop();
+  record(
+    'a command that prints without end is stopped by Control+C and the app keeps answering',
+    back != null &&
+      during.answer < STORM_ANSWER_LIMIT &&
+      during.pause < STORM_ANSWER_LIMIT,
+    `the shell answered ${back} ms after Control+C, longest answer ` +
+      `${during.answer} ms, longest pause of the page ${during.pause} ms, ` +
+      `the page was shown ${during.shown}% of the time`,
+  );
+  await shot('41-terminal-after-flood');
+
+  // A second terminal is left running a program when the app quits.
+  // scripts/selfcheck.sh checks that the program has ended then.
+  await terminals.add();
+  const second = await until(() =>
+    terminals.shown && terminals.shown !== view ? terminals.shown : null,
+  );
+  await until(() => second && second.title !== 'Terminal', 30000);
+  await sleep(1500);
+  second?.term.input('sleep 987654\r', true);
+  record(
+    'a second terminal is listed beside the first',
+    document.querySelectorAll('.term-dock .job-row').length === 2,
+    terminals.list.map((one) => one.title).join(', '),
+  );
+  await shot('42-two-terminals');
+
+  // The first shell ends by itself.
+  terminals.show(view.key);
+  await sleep(300);
+  type('exit\r');
+  const gone = await until(() => !terminals.list.includes(view), 10000);
+  record(
+    'a shell that exits takes its terminal out of the list',
+    !!gone && terminals.list.length === 1 && app.toasts.length === 0,
+    app.toasts.map((toast) => toast.text).join(' | '),
+  );
+  await sleep(500);
+}
+
 // Starts the tour if the app was started for a self-check. Returns true if
 // it was, without waiting for the tour to end.
 export async function runSelfCheckIfAsked(): Promise<boolean> {
@@ -1617,7 +1787,11 @@ async function runSelfCheck(config: SelfCheckConfig): Promise<void> {
     );
     await shot('01-welcome');
 
-    if (config.workspace && config.storm) {
+    if (config.workspace && config.terminal) {
+      await until(() => document.visibilityState === 'visible', 10000);
+      await app.openWorkspace(config.workspace);
+      await terminalTour(record, shot);
+    } else if (config.workspace && config.storm) {
       // The pauses of the page are measured only while the page is shown,
       // so the folder is opened once the window is on screen.
       await until(() => document.visibilityState === 'visible', 10000);

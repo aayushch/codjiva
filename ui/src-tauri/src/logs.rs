@@ -358,10 +358,16 @@ pub fn log_command_status(
     state.commands.status(&rel_path)
 }
 
-/// Stops the command whose output is the file at `rel_path`.
+/// Stops the command whose output is the file at `rel_path`. The command
+/// is stopped on a thread of its own, because on Windows another program
+/// is run to stop it, and that program is waited for.
 #[tauri::command]
-pub fn log_command_stop(rel_path: String, state: State<'_, AppState>) {
-    state.commands.stop(&rel_path);
+pub async fn log_command_stop(rel_path: String, app: AppHandle) -> Result<()> {
+    off_thread(app, move |state| {
+        state.commands.stop(&rel_path);
+        Ok(())
+    })
+    .await
 }
 
 /// Writes the entries of the logs at `rel_paths` into one new file, in

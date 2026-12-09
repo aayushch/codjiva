@@ -1796,7 +1796,6 @@ button.log-command:hover {
 }
 .source-num {
   display: inline-block;
-  padding-left: 1ch;
   padding-right: 2ch;
   text-align: right;
   color: var(--shell-tick);
@@ -3527,8 +3526,42 @@ iframe {
 /* ---- the row of file tabs, above the toolbar */
 /* The line along the bottom of the row is an inset shadow, not a border, so
    that the tab on screen can cover it and join the toolbar below. */
-.file-tabs {
+/* The row above the toolbar: the file tabs, and the place of the caret at
+   its right end (FileTabs.svelte). */
+.file-tabs-row {
   grid-area: tabs;
+  min-width: 0;
+  display: flex;
+  align-items: stretch;
+}
+/* Where the caret of the source view is: its line, its column and its
+   byte. The element always has the same width, also while it says nothing,
+   so the tabs keep their places when a caret appears. The width is that of
+   32 characters, which is enough for a line of five digits, a column of
+   three and a byte of seven. A longer text is cut off at its end. */
+.caret-place {
+  flex: none;
+  box-sizing: content-box;
+  width: 32ch;
+  padding: 0 10px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 1ch;
+  overflow: hidden;
+  white-space: nowrap;
+  font-size: calc(12px * var(--ui-scale));
+  color: var(--shell-text-2);
+  background: var(--shell-window);
+  box-shadow: inset 0 -1px 0 var(--shell-border-soft);
+  user-select: none;
+  -webkit-user-select: none;
+}
+.caret-place .sep {
+  color: var(--shell-tick);
+}
+.file-tabs {
+  flex: 1 1 0;
   min-width: 0;
   display: flex;
   align-items: stretch;
@@ -3983,7 +4016,8 @@ iframe {
   padding: 0 10px 8px;
   border-bottom: 1px solid var(--shell-border-soft);
 }
-.insp-tabs .itab {
+.insp-tabs .itab,
+.dock-tabs .itab {
   padding: 4px 10px;
   border: 0;
   border-radius: 6px;
@@ -3992,7 +4026,8 @@ iframe {
   color: var(--shell-text-2);
   cursor: pointer;
 }
-.insp-tabs .itab.on {
+.insp-tabs .itab.on,
+.dock-tabs .itab.on {
   background: var(--shell-button);
   color: var(--second);
 }
@@ -4001,7 +4036,8 @@ iframe {
   margin-left: auto;
   align-self: center;
 }
-.insp-tabs .count {
+.insp-tabs .count,
+.dock-tabs .count {
   margin-left: 6px;
   padding: 0 5px;
   border-radius: 8px;
@@ -6513,4 +6549,103 @@ span.trail-fold {
 .trail-pick .trail-note {
   margin: 0;
   padding: 14px 10px;
+}
+
+/* ---------- the panel at the bottom of the window ---------- */
+/* Dock.svelte. The row of tabs at the top keeps its height, and what the
+   chosen tab shows takes the rest and is cut off at the edges of the panel.
+   The height of the row, with the line under it, is DOCK_TABS_HEIGHT in
+   app.svelte.ts. */
+.dock-panel {
+  grid-area: dock;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--shell-bar);
+  border-top: 1px solid var(--shell-border-soft);
+}
+.dock-tabs {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  box-sizing: border-box;
+  height: 33px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--shell-border-soft);
+  font-size: calc(12px * var(--ui-scale));
+}
+/* The empty stretch between the tabs and the buttons at the right end. */
+.dock-tabs-gap {
+  flex: 1;
+}
+/* The job panel inside the panel. The line above it is the line under the
+   row of tabs. */
+.dock-panel > .dock {
+  flex: 1;
+  border-top: 0;
+}
+/* ---------- the terminals ---------- */
+/* TerminalPanel.svelte. The list of terminals is at the left while there is
+   more than one terminal, and looks like the list of jobs. `.term-place` is
+   the element the drawing of the chosen terminal is put into, with a little
+   room at its left and top. `.term-holder` is the element of one terminal
+   (terminals.svelte.ts). It fills `.term-place` and cuts off the part of a
+   row or a column that does not fit. Its characters are drawn one by one,
+   as in the code views: the font would otherwise draw pairs such as `!=`
+   and `->` as one joined sign. */
+.term-dock {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+}
+.term-dock.with-list {
+  grid-template-columns: 200px minmax(0, 1fr);
+}
+.term-place {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+  padding: 6px 0 0 10px;
+  overflow: hidden;
+}
+.term-holder {
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  font-variant-ligatures: none;
+}
+
+/* ---------- the margin line of the code views ---------- */
+/* A thin vertical line after a set number of characters of code, for
+   example after column 80 (the setting `marginColumn`). App.svelte gives the
+   app the class `with-margin` while the setting is above 0, and the number
+   as `--margin-column`.
+
+   The line is a background of the element that is as large as all the lines
+   of the view: `.source-sizer` in the source view, `.diff-sizer` in each
+   column of the diff view. So it scrolls with the code, it is drawn behind
+   the code, and it adds no element to the page. A row with a background of
+   its own that is not see-through, such as the empty rows of a two-column
+   diff, covers it.
+
+   `--text-start` is the distance from the left edge of that element to the
+   first character of the code. Each view sets it, because it depends on how
+   many digits the line numbers have: SourceView.svelte,
+   LargeSourceView.svelte and DiffView.svelte. One character is 1ch wide,
+   because code is drawn in a font whose characters all have one width. */
+.with-margin .source-sizer,
+.with-margin .diff-sizer {
+  background-image: linear-gradient(var(--shell-border), var(--shell-border));
+  background-repeat: no-repeat;
+  background-size: 1px 100%;
+  background-position: calc(
+      var(--text-start, 0px) + var(--margin-column, 0) * 1ch
+    )
+    0;
 }

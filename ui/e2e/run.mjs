@@ -107,7 +107,16 @@ const context = await browser.newContext({
 });
 const page = await context.newPage();
 const errors = [];
-page.on('pageerror', (e) => errors.push(String(e)));
+// WebKit reports this when it tells a ResizeObserver a size one frame
+// late. It does so now and then when the first terminal is opened: it
+// first gives the size of the terminal's place as 0 by 0, and the real
+// size in the next frame. The app does nothing wrong then, so this one
+// message is not counted as an error.
+const SIZE_TOLD_LATE =
+  'ResizeObserver loop completed with undelivered notifications';
+page.on('pageerror', (e) => {
+  if (!String(e).includes(SIZE_TOLD_LATE)) errors.push(String(e));
+});
 page.on('console', (m) => {
   if (m.type() === 'error') errors.push(m.text());
 });
@@ -2265,7 +2274,7 @@ await shot('02-empty-state');
 const dockHandle = page.getByRole('separator', {
   name: 'Resize the job panel',
 });
-const dockBox = () => page.locator('.dock').boundingBox();
+const dockBox = () => page.locator('.dock-panel').boundingBox();
 const windowHeight = page.viewportSize().height;
 {
   const closed = await dockHandle.boundingBox();
@@ -11134,6 +11143,28 @@ const words = async (locator) =>
     JSON.stringify(asked),
   );
 
+  // The file of that discussion is reported as changed. The discussions
+  // are read again, because the discussion says where its lines are now.
+  {
+    const lists = await page.evaluate(() => window.__mockThreadLists ?? 0);
+    await page.evaluate((path) => window.__mockEditFile(path), asked.path);
+    const again = await page
+      .waitForFunction(
+        (lists) => (window.__mockThreadLists ?? 0) > lists,
+        lists,
+        { timeout: 5000 },
+      )
+      .then(
+        () => true,
+        () => false,
+      );
+    check(
+      again,
+      'the discussions are read again when a file changes that one of them is about a part of',
+      asked.path,
+    );
+  }
+
   // The mark and the tint of the discussed lines stay on their lines
   // while the file has changes that are not saved. A line is added above
   // them, and then taken back.
@@ -12599,6 +12630,564 @@ const words = async (locator) =>
     'text that is only text has no command to inspect it',
   );
   await page.keyboard.press('Escape');
+}
+
+// ---- the margin line of the code views
+// The setting "Margin column" draws a line after that many characters of
+// code. go.mod is on screen in the source view.
+{
+  // Where the line of the first view matching `sizer` is drawn, and where
+  // the character after `column` characters of a line begins.
+  const marginAt = (sizer, column) =>
+    page.evaluate(
+      ([sizer, column]) => {
+        const view = document.querySelector(sizer);
+        const style = getComputedStyle(view);
+        if (style.backgroundImage === 'none') return null;
+        const text = [...view.querySelectorAll('.source-text')].find(
+          (one) =>
+            one.textContent.length > column && !one.textContent.includes('\t'),
+        );
+        const walker = document.createTreeWalker(text, NodeFilter.SHOW_TEXT);
+        let left = column;
+        let character = null;
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          if (left < node.data.length) {
+            const range = new Range();
+            range.setStart(node, left);
+            range.setEnd(node, left + 1);
+            character = range.getBoundingClientRect().left;
+            break;
+          }
+          left -= node.data.length;
+        }
+        return {
+          line:
+            view.getBoundingClientRect().left +
+            parseFloat(style.backgroundPositionX),
+          character,
+          elements: view.querySelectorAll('*').length,
+        };
+      },
+      [sizer, column],
+    );
+  const setMargin = async (value) => {
+    await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    const dialog = page.locator('.dialog.settings');
+    await dialog.getByRole('tab', { name: 'Source code', exact: true }).click();
+    await dialog.locator('#set-margin').fill(value);
+    await dialog.locator('#set-margin').blur();
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'detached' });
+  };
+  check(
+    (await marginAt('.source .source-sizer', 10)) === null,
+    'no margin line is drawn until the setting names a column',
+  );
+  const before = await page.locator('.source .source-sizer *').count();
+  await setMargin('10');
+  let at = await marginAt('.source .source-sizer', 10);
+  check(
+    at && Math.abs(at.line - at.character) <= 1 && at.elements === before,
+    'the margin line of the source view is drawn after that many characters, and adds no element',
+    JSON.stringify({ at, before }),
+  );
+  await page.getByRole('button', { name: 'Changes', exact: true }).click();
+  await page.locator('.diff-line').first().waitFor();
+  at = await marginAt('.diff-sizer', 10);
+  check(
+    at && Math.abs(at.line - at.character) <= 1,
+    'the margin line of the diff view is drawn after that many characters',
+    JSON.stringify(at),
+  );
+  // The same button shows the text of the file again.
+  await page.getByRole('button', { name: 'Changes', exact: true }).click();
+  await page.locator('.source-line').first().waitFor();
+  await setMargin('');
+  check(
+    (await marginAt('.source .source-sizer', 10)) === null,
+    'an empty setting takes the margin line away',
+  );
+}
+
+// ---- a file on screen that changes on disk
+// go.mod is on screen in the source view.
+{
+  const counts = () =>
+    page.evaluate(() => ({
+      reads: window.__mockReads ?? 0,
+      atOnce: window.__mockReadsAtOnce ?? 0,
+      lists: window.__mockThreadLists ?? 0,
+    }));
+  const original = await page.evaluate(() => window.__mockFileText('go.mod'));
+  const scoped = await page.evaluate(() => window.__mockScopedPaths());
+
+  // The file is reported as changed, and has the bytes it had.
+  let before = await counts();
+  await page.evaluate(() => window.__mockEditFile('go.mod'));
+  await page.waitForTimeout(300);
+  let after = await counts();
+  check(
+    after.reads === before.reads,
+    'a file that is reported as changed and has the same bytes is not read again',
+    JSON.stringify({ before, after }),
+  );
+  check(
+    !scoped.includes('go.mod') && after.lists === before.lists,
+    'the discussions are not read again for a file that none of them is about a part of',
+    JSON.stringify({ before, after, scoped }),
+  );
+
+  // The file changes four times while the first read of it is running.
+  await page.evaluate(() => {
+    window.__mockReadDelay = 200;
+    window.__mockReadsAtOnce = 0;
+  });
+  before = await counts();
+  for (let change = 1; change <= 4; change++) {
+    await page.evaluate((text) => {
+      window.__mockSetFile('go.mod', text);
+      window.__mockEditFile('go.mod');
+    }, `${original}// change ${change}\n`);
+    await page.waitForTimeout(30);
+  }
+  await page
+    .locator('.source .source-text', { hasText: '// change 4' })
+    .waitFor();
+  await page.waitForTimeout(300);
+  after = await counts();
+  check(
+    after.atOnce === 1 && after.reads - before.reads === 2,
+    'a file that changes while it is being read is read once more afterwards, and never twice at the same time',
+    JSON.stringify({ before, after }),
+  );
+  await page.evaluate((text) => {
+    window.__mockReadDelay = 0;
+    window.__mockSetFile('go.mod', text);
+    window.__mockEditFile('go.mod');
+  }, original);
+  await page
+    .locator('.source .source-text', { hasText: '// change 4' })
+    .waitFor({ state: 'detached' });
+
+  // The numbers of the lines end at the same place, whatever their number
+  // of digits. The file is given twelve lines for this.
+  await page.evaluate(() => {
+    window.__mockSetFile(
+      'go.mod',
+      Array.from({ length: 12 }, (_, at) => `// line ${at + 1}`).join('\n'),
+    );
+    window.__mockEditFile('go.mod');
+  });
+  await page.locator('.source .source-line[data-line="12"]').waitFor();
+  const ends = await page.evaluate(() =>
+    [9, 10].map((line) => {
+      const number = document.querySelector(
+        `.source .source-line[data-line="${line}"] .source-num`,
+      );
+      const range = new Range();
+      range.selectNodeContents(number);
+      return {
+        end: range.getBoundingClientRect().right,
+        start: range.getBoundingClientRect().left,
+        box: number.getBoundingClientRect().left,
+      };
+    }),
+  );
+  check(
+    Math.abs(ends[0].end - ends[1].end) < 0.5 &&
+      ends[1].start >= ends[1].box - 0.5,
+    'line numbers with one and with two digits end at the same place, inside their column',
+    JSON.stringify(ends),
+  );
+  await page.evaluate((text) => {
+    window.__mockSetFile('go.mod', text);
+    window.__mockEditFile('go.mod');
+  }, original);
+  await page
+    .locator('.source .source-line[data-line="12"]')
+    .waitFor({ state: 'detached' });
+}
+
+// ---- the place of the caret, at the right end of the row of file tabs
+// go.mod is on screen in the source view. Its text is
+// "module example.com/shop", an empty line and "go 1.23".
+{
+  const place = page.locator('.file-tabs-row .caret-place');
+  const said = async () =>
+    (await place.innerText()).replace(/\s+/g, ' ').trim();
+  // Where the first tab and the place of the caret are.
+  const boxes = () =>
+    page.evaluate(() =>
+      ['.file-tab', '.caret-place'].map((selector) => {
+        const box = document.querySelector(selector).getBoundingClientRect();
+        return [box.left, box.width].map(Math.round).join(' ');
+      }),
+    );
+  const emptyBoxes = await boxes();
+  check(
+    (await said()) === '',
+    'the place of the caret says nothing while the source view draws no caret',
+    await said(),
+  );
+
+  // A click behind the end of the third line puts the caret there: 24
+  // bytes of the first line, 1 of the second and 7 of the third are in
+  // front of it.
+  const third = await page
+    .locator('.source-line[data-line="3"] .source-text')
+    .boundingBox();
+  await page.mouse.click(third.x + third.width + 6, third.y + 10);
+  await page.locator('.source-field').waitFor();
+  await page.waitForFunction(
+    () => document.querySelector('.caret-place').textContent.trim() !== '',
+  );
+  const clicked = await said();
+  const filledBoxes = await boxes();
+  check(
+    clicked === 'Ln 3, Col 8 · Byte 32',
+    'a click in the code shows the line, the column and the byte of the caret',
+    clicked,
+  );
+  check(
+    emptyBoxes.join() === filledBoxes.join(),
+    'the tabs and the place of the caret keep their places and widths when a caret appears',
+    `${emptyBoxes.join()} / ${filledBoxes.join()}`,
+  );
+
+  // A typed character of two bytes moves the caret by one column and by
+  // two bytes. Taking it back moves the caret back.
+  await page.keyboard.type('\u00e9');
+  await page.waitForFunction(() =>
+    document.querySelector('.caret-place').textContent.includes('Col 9'),
+  );
+  const typed = await said();
+  await page.keyboard.press(`${mod}+z`);
+  await page.waitForFunction(() =>
+    document.querySelector('.caret-place').textContent.includes('Col 8'),
+  );
+  const takenBack = await said();
+  check(
+    typed === 'Ln 3, Col 9 · Byte 34' && takenBack === 'Ln 3, Col 8 · Byte 32',
+    'typing moves the place of the caret, by the bytes of what was typed',
+    `${typed} / ${takenBack}`,
+  );
+
+  // The caret is moved to the first line with the arrow keys.
+  await page.keyboard.press('ArrowUp');
+  await page.keyboard.press('ArrowUp');
+  await page.keyboard.press('Home');
+  await page.waitForFunction(() =>
+    document.querySelector('.caret-place').textContent.includes('Ln 1,'),
+  );
+  check(
+    (await said()) === 'Ln 1, Col 1 · Byte 0',
+    'the place of the caret follows the arrow keys',
+    await said(),
+  );
+
+  // The diff view draws no caret.
+  await page.getByRole('button', { name: 'Changes', exact: true }).click();
+  await page.locator('.diff-line').first().waitFor();
+  check(
+    (await said()) === '' && (await boxes()).join() === emptyBoxes.join(),
+    'the place of the caret is empty, and as wide as before, while another view is on screen',
+    await said(),
+  );
+  await page.getByRole('button', { name: 'Changes', exact: true }).click();
+  await page.locator('.source-line').first().waitFor();
+}
+
+// ---- the terminal
+// The mock runs no shell. Its stand-in writes a prompt, shows what is typed
+// and knows a few commands (see src/lib/ipc/mock-terminal.ts).
+{
+  // The lines the shown terminal draws that are not empty, last ones last.
+  const drawn = () =>
+    page.evaluate(() =>
+      [...document.querySelectorAll('.term-holder .xterm-rows > div')]
+        .map((row) => row.textContent.trimEnd())
+        .filter((text) => text),
+    );
+  const draws = (text) =>
+    page.waitForFunction(
+      (text) =>
+        document
+          .querySelector('.term-holder .xterm-rows')
+          ?.textContent.includes(text),
+      text,
+    );
+  // What the mock knows about its terminals.
+  const shells = () =>
+    page.evaluate(() =>
+      window.__mockTerminals.map((one) => ({
+        cols: one.cols,
+        rows: one.rows,
+        written: one.written,
+        sent: one.sent,
+        acked: one.acked,
+        ended: one.ended,
+      })),
+    );
+  const focused = () =>
+    page.evaluate(() => !!document.activeElement?.closest('.term-holder'));
+  const enter = async (text) => {
+    await page.keyboard.type(text);
+    await page.keyboard.press('Enter');
+  };
+  if (await page.locator('.dock-panel').count())
+    await page.getByRole('button', { name: 'Hide the panel' }).click();
+
+  await page.keyboard.press('Control+Backquote');
+  await draws('$');
+  check(
+    (await page
+      .getByRole('tab', { name: 'Terminal' })
+      .getAttribute('aria-selected')) === 'true' && (await focused()),
+    'Control with ` opens the panel on its Terminal tab, with a terminal that has the keyboard focus',
+  );
+  let all = await shells();
+  const size = await page.evaluate(() => {
+    const screen = document.querySelector('.term-holder .xterm-screen');
+    const place = document.querySelector('.term-place');
+    return {
+      screen: screen.getBoundingClientRect().toJSON(),
+      place: place.getBoundingClientRect().toJSON(),
+    };
+  });
+  const cell = {
+    width: size.screen.width / all[0].cols,
+    height: size.screen.height / all[0].rows,
+  };
+  check(
+    all.length === 1 &&
+      size.screen.right <= size.place.right &&
+      size.screen.bottom <= size.place.bottom &&
+      size.place.right - size.screen.right < 14 + 10 + cell.width &&
+      size.place.bottom - size.screen.bottom < cell.height,
+    'the shell is started with as many columns and rows as fit the panel',
+    JSON.stringify({ shell: all[0], size }),
+  );
+  await enter('echo hello there');
+  await draws('hello there');
+  check(
+    (await shells())[0].written === 'echo hello there\r',
+    'what is typed in the terminal is given to the shell',
+    JSON.stringify((await shells())[0].written),
+  );
+
+  // The panel is made taller: the shell is told the new size.
+  {
+    const box = await dockBox();
+    const across = box.x + 300;
+    await page.mouse.move(across, box.y);
+    await page.mouse.down();
+    await page.mouse.move(across, box.y - 120, { steps: 4 });
+    await page.mouse.up();
+    await page.waitForFunction(
+      (rows) => window.__mockTerminals[0].rows > rows,
+      all[0].rows,
+    );
+    await enter('size');
+    const now = (await shells())[0];
+    await draws(`${now.cols} columns, ${now.rows} rows`);
+    check(
+      now.rows > all[0].rows && now.cols === all[0].cols,
+      'a taller panel gives the terminal more rows, and the shell is told',
+      JSON.stringify(now),
+    );
+  }
+
+  // The panel is dragged while the shell is slow to take a new size. One
+  // size is sent at a time, and the shell ends with the size of the
+  // drawing.
+  {
+    await page.evaluate(() => {
+      window.__mockResizeDelay = 120;
+      window.__mockResizesAtOnce = 0;
+    });
+    const box = await dockBox();
+    const across = box.x + 300;
+    await page.mouse.move(across, box.y);
+    await page.mouse.down();
+    for (const up of [-30, 40, 80, 20, 60]) {
+      await page.mouse.move(across, box.y + up);
+      await page.waitForTimeout(40);
+    }
+    await page.mouse.up();
+    await page.waitForTimeout(600);
+    const result = await page.evaluate(() => ({
+      atOnce: window.__mockResizesAtOnce,
+      shell: window.__mockTerminals[0].rows,
+      drawn: document.querySelectorAll('.term-holder .xterm-rows > div').length,
+    }));
+    await page.evaluate(() => (window.__mockResizeDelay = 0));
+    check(
+      result.atOnce === 1 && result.shell === result.drawn,
+      'while the panel is dragged, one size is sent to the shell at a time, and the last one is the size of the drawing',
+      JSON.stringify(result),
+    );
+    check(
+      (await page
+        .locator('.term-holder .xterm-rows')
+        .evaluate((rows) => getComputedStyle(rows).fontVariantLigatures)) ===
+        'none',
+      'the terminal draws its characters one by one, and joins no two into one sign',
+    );
+  }
+
+  // The row of tabs keeps its place, and the terminal goes on while the
+  // jobs are shown.
+  const tabsAt = await page.locator('.dock-tabs').boundingBox();
+  await page.getByRole('tab', { name: /^Jobs/ }).click();
+  check(
+    (await page.locator('.dock-panel .dock').count()) === 1 &&
+      (await page.locator('.term-holder').count()) === 0 &&
+      (await page.getByRole('button', { name: 'New terminal' }).count()) ===
+        0 &&
+      JSON.stringify(await page.locator('.dock-tabs').boundingBox()) ===
+        JSON.stringify(tabsAt),
+    'the Jobs tab shows the job panel under the same row of tabs',
+  );
+  await page.getByRole('tab', { name: 'Terminal' }).click();
+  await draws('hello there');
+  check(
+    (await shells()).length === 1 && (await focused()),
+    'the Terminal tab shows the same terminal again, with what it had drawn',
+  );
+
+  // A second terminal, and the list of the two.
+  check(
+    (await page.locator('.term-dock .job-row').count()) === 0,
+    'one terminal has no list',
+  );
+  await page.getByRole('button', { name: 'New terminal' }).click();
+  await page.locator('.term-dock .job-row').nth(1).waitFor();
+  await page.waitForFunction(() => window.__mockTerminals.length === 2);
+  await draws('$');
+  check(
+    (await page.locator('.term-dock .job-row .name').allTextContents()).join(
+      ',',
+    ) === 'mock,mock 2' &&
+      (await page.locator('.term-dock .job-row.on').textContent()).includes(
+        'mock 2',
+      ) &&
+      !(await drawn()).join('\n').includes('hello there'),
+    'a second terminal is listed with a name of its own and is the one shown',
+    JSON.stringify(await drawn()),
+  );
+  all = await shells();
+  check(
+    all[1].cols < all[0].cols,
+    'the second terminal is started at the width that is left beside the list',
+    JSON.stringify(all),
+  );
+
+  // A program that prints without end is held back until its output is
+  // drawn, and all of it arrives.
+  await enter('flood 20000');
+  await draws('line 20000 of the flood');
+  all = await shells();
+  check(
+    all[1].sent > 400000 && all[1].sent - all[1].acked < 5000,
+    'the panel acknowledges the output it has drawn',
+    JSON.stringify(all[1]),
+  );
+  const kept = await page.evaluate(
+    () => document.querySelectorAll('.term-holder .xterm-rows > div').length,
+  );
+  check(
+    kept === all[1].rows,
+    'only the rows on screen are in the page, whatever was printed',
+    String(kept),
+  );
+
+  // The list chooses the terminal.
+  await page.locator('.term-dock .job-pick', { hasText: /^mock$/ }).click();
+  await draws('hello there');
+  check(
+    (await focused()) && !(await drawn()).join('\n').includes('of the flood'),
+    'a click in the list shows the other terminal and gives it the focus',
+  );
+  await page.waitForFunction(
+    () => window.__mockTerminals[0].cols === window.__mockTerminals[1].cols,
+  );
+
+  // Paste from the menu.
+  await page.evaluate(() => (window.__mockClipboard = 'echo pasted text'));
+  await page.locator('.term-place').click({ button: 'right' });
+  check(
+    (await page.locator('.menu-item').allTextContents()).join(',') ===
+      'Copy,Paste,Select all,Clear,New terminal,End this terminal',
+    'the menu of a terminal has its commands',
+    (await page.locator('.menu-item').allTextContents()).join(','),
+  );
+  await page.locator('.menu-item', { hasText: 'Paste' }).click();
+  await draws('echo pasted text');
+  check(
+    (await shells())[0].written.endsWith('echo pasted text'),
+    'Paste gives the text of the clipboard to the shell',
+  );
+  await page.keyboard.press('Enter');
+
+  // A shell that ends takes its terminal with it.
+  await enter('exit');
+  await page.waitForFunction(() => window.__mockTerminals[0].ended);
+  await draws('line 20000 of the flood');
+  check(
+    (await page.locator('.term-dock .job-row').count()) === 0 &&
+      (await page.locator('.toast.error').count()) === 0,
+    'after exit the terminal is gone, the other one is shown, and nothing is reported',
+  );
+  await enter('exit 3');
+  await page.locator('.toast', { hasText: 'exit code 3' }).waitFor();
+  check(
+    (await page.locator('.dock-panel').count()) === 0,
+    'an exit code other than 0 is reported, and the panel closes with its last terminal',
+  );
+  await page
+    .locator('.toast', { hasText: 'exit code 3' })
+    .locator('button')
+    .click();
+
+  // Opening the panel again starts a new terminal.
+  await page.keyboard.press('Control+Backquote');
+  await page.waitForFunction(() => window.__mockTerminals.length === 3);
+  await draws('$');
+  check(await focused(), 'showing the terminal again starts a new shell');
+  await page.keyboard.press('Control+Backquote');
+  check(
+    (await page.locator('.dock-panel').count()) === 0 &&
+      !(await shells())[2].ended,
+    'Control with ` hides the panel while the terminal has the focus, and the shell goes on',
+  );
+  await page.keyboard.press(`${mod}+Shift+Y`);
+  await draws('$');
+  await page.getByRole('button', { name: 'End this terminal' }).click();
+  await page.waitForFunction(() => window.__mockTerminals[2].ended);
+  check(
+    (await page.locator('.dock-panel').count()) === 0 &&
+      (await page.locator('.toast.error').count()) === 0,
+    'ending the last terminal closes the panel and reports nothing',
+  );
+
+  // A shell that cannot be started.
+  await page.evaluate(
+    () => (window.__mockTerminalFails = 'The shell could not be started.'),
+  );
+  await page.keyboard.press('Control+Backquote');
+  await page
+    .locator('.toast', { hasText: 'The shell could not be started.' })
+    .waitFor();
+  check(
+    (await page.locator('.dock-panel').count()) === 0 &&
+      (await shells()).length === 3,
+    'a shell that cannot be started is reported, and no terminal is left',
+  );
+  await page
+    .locator('.toast', { hasText: 'The shell could not be started.' })
+    .locator('button')
+    .click();
 }
 
 check(errors.length === 0, 'the page logged no errors', errors.join(' | '));

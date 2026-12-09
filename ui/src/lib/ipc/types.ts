@@ -451,6 +451,18 @@ export type CommandStatus = {
 // (`onLogCommandEnded`). `relPath` is the file its output was written to.
 export type CommandEnded = { relPath: string; code: number | null };
 
+// What `terminalOpen` answers: the number the other terminal calls name
+// the terminal by, and the name of its shell, such as `zsh` or `pwsh`.
+export type TerminalOpened = { id: number; shell: string };
+
+// What a terminal gives to the interface (`terminalOpen`).
+//   - `data` is what the shell printed, as bytes of UTF-8 text with the
+//     control codes of a terminal in it. A character of several bytes can
+//     be cut between two pieces.
+//   - `exit` says the shell has ended, with its exit code. The code is
+//     null when a signal ended the shell. Nothing follows it.
+export type TerminalOutput = { data: Uint8Array } | { exit: number | null };
+
 // Which syntax one file gets: the full path of the file, and the line of
 // the list of associations that applies to it, or null when none does.
 export type SyntaxOf = { path: string; association: Association | null };
@@ -809,6 +821,9 @@ export type Settings = {
   // Whether a save in the source view first removes the spaces and tabs
   // at the end of every line of the file.
   trimTrailingWhitespace: boolean;
+  // The source view and the diff view draw a thin vertical line after
+  // this many characters of code. With 0, no line is drawn.
+  marginColumn: number;
 };
 
 // A newer version of the app that the latest release offers. `notes` is the
@@ -1922,6 +1937,33 @@ export interface Api {
     handler: (ended: CommandEnded) => void,
   ): Promise<() => void>;
   logMerge(relPaths: string[]): Promise<string>;
+  // The terminal panel. A terminal is the user's shell, running in the
+  // folder of the workspace.
+  //   - `terminalOpen` starts a shell in a terminal of `cols` columns and
+  //     `rows` rows. `onOutput` is called with what the shell prints, in
+  //     pieces, and last with the end of the shell.
+  //   - `terminalAck` says that the interface has drawn `bytes` more
+  //     bytes of the output of terminal `id`. A terminal whose output is
+  //     not acknowledged stops reading from its shell after 100,000
+  //     bytes, so that a program that prints without end waits for the
+  //     window.
+  //   - `terminalWrite` gives `data` to the shell as if the user had
+  //     typed it. With `binary` true, each character of `data` stands for
+  //     the byte with the character's number.
+  //   - `terminalResize` tells the shell the new size of the terminal.
+  //   - `terminalClose` ends the terminal and its shell.
+  //   - `clipboardText` reads the text on the system clipboard, for a
+  //     paste into a terminal.
+  terminalOpen(
+    cols: number,
+    rows: number,
+    onOutput: (output: TerminalOutput) => void,
+  ): Promise<TerminalOpened>;
+  terminalAck(id: number, bytes: number): Promise<void>;
+  terminalWrite(id: number, data: string, binary: boolean): Promise<void>;
+  terminalResize(id: number, cols: number, rows: number): Promise<void>;
+  terminalClose(id: number): Promise<void>;
+  clipboardText(): Promise<string>;
   syntaxSample(relPath: string): Promise<SyntaxSample>;
   syntaxGenerate(
     relPath: string,

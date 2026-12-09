@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { endingsOf, markLine, tabSizeOf } from './whitespace';
+import { endingsOf, marginColumnOf, markLine, tabSizeOf } from './whitespace';
 
 describe('endingsOf', () => {
   it('tells LF from CRLF line by line', () => {
@@ -85,5 +85,18 @@ describe('tabSizeOf', () => {
     expect(tabSizeOf(undefined)).toBe(4);
     expect(tabSizeOf(0)).toBe(4);
     expect(tabSizeOf(1e9)).toBe(4);
+  });
+});
+
+describe('marginColumnOf', () => {
+  it('is the setting when that is a whole number above 0', () => {
+    expect(marginColumnOf(80)).toBe(80);
+    expect(marginColumnOf(1)).toBe(1);
+  });
+  it('is 0, which draws no line, for every other value', () => {
+    expect(marginColumnOf(0)).toBe(0);
+    expect(marginColumnOf(undefined)).toBe(0);
+    expect(marginColumnOf(-3)).toBe(0);
+    expect(marginColumnOf(80.5)).toBe(0);
   });
 });

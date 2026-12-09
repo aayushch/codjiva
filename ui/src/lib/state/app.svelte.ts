@@ -37,6 +37,7 @@ import {
 } from '$lib/ipc';
 import { FILE_KINDS, isView, PIPELINE_PREFIX, showsFilm } from '$lib/artifacts';
 import { listedPins, retexted, toggled, withoutLine } from '$lib/bookmarks';
+import type { CaretPlace } from '$lib/caret-place';
 import {
   bestCounterpart,
   counterpartNames,
@@ -74,6 +75,7 @@ import { changes } from './changes.svelte';
 import { diffs } from './diffs.svelte';
 import { edits } from './edits.svelte';
 import { search } from './search.svelte';
+import { terminals } from './terminals.svelte';
 import { watches } from './watches.svelte';
 import {
   newJob,
@@ -193,9 +195,14 @@ export const rowHeight = (height: number, setting: number | undefined) =>
 // that is always left for the file tree above it.
 export const LIBRARY_MIN = 96;
 export const TREE_MIN = 160;
-export const DOCK_HEIGHT = 244;
+// The height of the row of tabs at the top of the panel at the bottom of
+// the window ("Jobs" and "Terminal").
+export const DOCK_TABS_HEIGHT = 33;
+// The height of the panel at the bottom of the window until the user drags
+// it: the row of tabs and 244 pixels for what the tab shows.
+export const DOCK_HEIGHT = 244 + DOCK_TABS_HEIGHT;
 // A film job lists more steps than the other kinds, so its panel is taller.
-export const DOCK_HEIGHT_FILM = 272;
+export const DOCK_HEIGHT_FILM = 272 + DOCK_TABS_HEIGHT;
 // The least height the user can drag the job panel to, and the height that is
 // always left for the editor area above it.
 export const DOCK_MIN = 120;
@@ -341,6 +348,10 @@ class AppState {
   // instead.
   selected = $state<string | null>(null);
   fileInfo = $state<FileInfo | null>(null);
+  // Where the caret of the source view is in its file, or null while the
+  // source view draws no caret. SourceView.svelte sets it, and
+  // FileTabs.svelte shows it at the right end of the row of file tabs.
+  caret = $state.raw<CaretPlace | null>(null);
   folderInfo = $state<FolderInfo | null>(null);
   selectedIsFolder = $derived(!!this.selected?.endsWith('/'));
   tab = $state<ViewTab>('visual');
@@ -741,8 +752,11 @@ class AppState {
   );
   // The `key` the next job gets.
   private nextJobKey = 1;
-  // Whether the job panel is open.
+  // Whether the panel at the bottom of the window is open.
   dockOpen = $state(false);
+  // The tab of that panel that is shown: the jobs (JobPanel.svelte) or the
+  // terminals (TerminalPanel.svelte).
+  dockTab = $state<'jobs' | 'terminal'>('jobs');
   // The height the user dragged the job panel to. Null until they drag it; the
   // panel then has the height that suits the kind of job.
   dockHeight = $state<number | null>(null);
@@ -2399,6 +2413,7 @@ class AppState {
         'A new version of this is already being made. Wait for that job to finish, or cancel it in the panel below.',
       );
       this.shownJobKey = running.key;
+      this.dockTab = 'jobs';
       this.dockOpen = true;
       return;
     }
@@ -2414,6 +2429,7 @@ class AppState {
       newJob(request, Date.now(), subject, key, target),
     ];
     this.shownJobKey = key;
+    this.dockTab = 'jobs';
     this.dockOpen = true;
     // The estimate is added to the job when it arrives. A job runs the same
     // without one.
@@ -2700,6 +2716,21 @@ class AppState {
     }
   }
 
+  // Shows and hides the terminal, for the key Control with `.
+  //   - While the keyboard focus is in a terminal, the panel at the bottom
+  //     of the window is closed.
+  //   - Otherwise that panel is opened on its Terminal tab, and the shown
+  //     terminal gets the keyboard focus.
+  toggleTerminal() {
+    if (this.dockOpen && this.dockTab === 'terminal' && terminals.hasFocus()) {
+      this.dockOpen = false;
+      return;
+    }
+    this.dockTab = 'terminal';
+    this.dockOpen = true;
+    terminals.focusAsked++;
+  }
+
   notify(text: string, kind: Toast['kind'] = 'info') {
     const id = this.nextToast++;
     this.toasts.push({ id, kind, text });
@@ -2847,6 +2878,8 @@ class AppState {
       this.jobs = [];
       this.shownJobKey = null;
       this.dockOpen = false;
+      this.dockTab = 'jobs';
+      terminals.reset();
       this.places = [];
       this.placeIndex = -1;
       this.filmTimes.clear();
@@ -2873,6 +2906,8 @@ class AppState {
     edits.closeAll();
     await api.workspaceClose();
     watches.clear();
+    terminals.reset();
+    this.dockTab = 'jobs';
     this.workspace = null;
     this.selected = null;
     this.fileInfo = null;

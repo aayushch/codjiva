@@ -14,6 +14,7 @@ mod logs;
 mod nav;
 mod protocol;
 mod selfcheck;
+mod terminal;
 mod threads;
 
 use codjiva_core::edit::{self, LineBreak, Saved};
@@ -27,6 +28,7 @@ use codjiva_core::settings::{
 use codjiva_core::spool::Commands;
 use codjiva_core::store::{self, GitignoreChoice, StoreStatus};
 use codjiva_core::syntax::SyntaxStore;
+use codjiva_core::terminal::Terminals;
 use codjiva_core::watch::DirWatcher;
 use codjiva_core::workspace::{
     FileContent, FileHit, FileInfo, FollowedLines, ImageContent, TreeEntry,
@@ -54,6 +56,10 @@ pub struct AppState {
     /// folder is opened, when the folder is closed, and when the app
     /// ends.
     commands: Arc<Commands>,
+    /// The shells of the terminal panel (see `terminal.rs`). They are
+    /// ended when another folder is opened, when the folder is closed,
+    /// and when the app ends.
+    terminals: Terminals,
     settings: RwLock<Settings>,
     /// The syntaxes that colour the lines of logs (see `logs.rs`).
     syntaxes: SyntaxStore,
@@ -126,6 +132,7 @@ async fn workspace_open(path: String, app: AppHandle) -> Result<WorkspaceInfo> {
         let ws = Arc::new(Workspace::open(Path::new(&path))?);
         ws.start_indexing();
         state.commands.stop_all();
+        state.terminals.close_all();
         let root = ws.root().to_string_lossy().into_owned();
         // Recent workspaces are a convenience. Failing to record one must
         // not stop the folder opening.
@@ -200,6 +207,7 @@ async fn workspace_open(path: String, app: AppHandle) -> Result<WorkspaceInfo> {
 async fn workspace_close(app: AppHandle) -> Result<()> {
     off_main(app, |_, state| {
         state.commands.stop_all();
+        state.terminals.close_all();
         // The user closed the folder, so the next start of the app shows
         // the welcome screen and does not open it again.
         let _ = settings::remember_last_workspace(&state.config_dir, None);
@@ -843,6 +851,7 @@ pub fn run() {
             watcher: Mutex::new(None),
             followed: Mutex::new(None),
             commands: Arc::new(Commands::default()),
+            terminals: Terminals::default(),
             settings: RwLock::new(loaded),
             jobs: jobs::JobState::default(),
             nav: nav::NavState::default(),
@@ -956,6 +965,12 @@ pub fn run() {
             logs::log_command_start,
             logs::log_command_status,
             logs::log_command_stop,
+            terminal::terminal_open,
+            terminal::terminal_write,
+            terminal::terminal_resize,
+            terminal::terminal_ack,
+            terminal::terminal_close,
+            terminal::clipboard_text,
             logs::log_merge,
             logs::syntax_check,
             logs::syntax_sample,
@@ -1007,7 +1022,9 @@ pub fn run() {
                 }
             }
             tauri::RunEvent::Exit => {
-                handle.state::<AppState>().commands.stop_all();
+                let state = handle.state::<AppState>();
+                state.commands.stop_all();
+                state.terminals.close_all();
             }
             _ => {}
         });

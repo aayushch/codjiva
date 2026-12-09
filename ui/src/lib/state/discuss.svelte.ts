@@ -114,10 +114,18 @@ class DiscussState {
   // Counts the selections made, so that a slow answer about an old selection
   // cannot replace the answer about a newer one.
   private selections = 0;
+  // `reloading` is true while `reload` waits for the discussions.
+  // `reloadAgain` is true when they have to be read once more after that.
+  private reloading = false;
+  private reloadAgain = false;
 
   // Reads the discussions of the open workspace again. App.svelte calls it
-  // when a workspace is opened and when the file on screen changes on disk,
-  // because a discussion about a part of a file says where that part is now.
+  // when a workspace is opened or closed.
+  //
+  // One request runs at a time. When `reload` is called while a request is
+  // running, no second request is started: the discussions are read once
+  // more when the running request has answered. An answer is dropped when
+  // another workspace is open by then than the one it was asked for.
   async reload() {
     if (!app.workspace) {
       this.threads = [];
@@ -125,11 +133,41 @@ class DiscussState {
       this.selection = null;
       return;
     }
+    if (this.reloading) {
+      this.reloadAgain = true;
+      return;
+    }
+    this.reloading = true;
     try {
-      this.threads = await api.threadList();
+      do {
+        this.reloadAgain = false;
+        const root: string | undefined = app.workspace?.root;
+        if (!root) break;
+        const threads = await api.threadList();
+        if (app.workspace?.root === root) this.threads = threads;
+      } while (this.reloadAgain);
     } catch (error) {
       app.fail(error);
+    } finally {
+      this.reloading = false;
     }
+  }
+
+  // Called by App.svelte when a file on screen changed on disk. `paths`
+  // are the paths of the files on screen. The discussions are read again
+  // when one of them is about a part of one of these files, because such a
+  // discussion says where that part is in the file now (`Thread.scopeNow`).
+  // Any other discussion says nothing that depends on the text of a file,
+  // so nothing is read for it.
+  //
+  // While a request of `reload` is running, the discussions it will give
+  // are not known yet, so they are read once more after it.
+  filesChanged(paths: (string | null | undefined)[]) {
+    if (this.reloading) return void (this.reloadAgain = true);
+    const about = this.threads.some(
+      (thread) => thread.scope && paths.includes(thread.path),
+    );
+    if (about) void this.reload();
   }
 
   threadsFor(target: Target): Thread[] {

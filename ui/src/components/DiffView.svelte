@@ -917,6 +917,9 @@
             >
               <div
                 class="diff-sizer"
+                style:--text-start="{(column === 'both' ? 2 : 1) *
+                  (gutter + 2) +
+                  2}ch"
                 style:height="{rows.length * lineHeight}px"
                 style:width={widthOf(column)}
               >

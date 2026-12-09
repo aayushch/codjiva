@@ -311,6 +311,10 @@ pub struct Settings {
     /// Whether a save in the source view first removes the spaces and tabs
     /// at the end of every line of the file. False is the default.
     pub trim_trailing_whitespace: bool,
+    /// The source view and the diff view draw a thin vertical line after
+    /// this many characters of code, to show where that column is, for
+    /// example 80. With 0, which is the default, no line is drawn.
+    pub margin_column: u32,
 }
 
 impl Default for Settings {
@@ -348,6 +352,7 @@ impl Default for Settings {
             indent_with: IndentWith::Spaces,
             tab_size: 4,
             trim_trailing_whitespace: false,
+            margin_column: 0,
         }
     }
 }
@@ -637,6 +642,7 @@ mod tests {
         assert_eq!(settings.indent_with, IndentWith::Spaces);
         assert_eq!(settings.tab_size, 4);
         assert!(!settings.trim_trailing_whitespace);
+        assert_eq!(settings.margin_column, 0);
         std::fs::write(dir.path().join("settings.json"), r#"{"effort": null}"#)
             .unwrap();
         assert_eq!(

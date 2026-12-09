@@ -8,7 +8,7 @@ members = [
 ]
 
 [workspace.package]
-version = "5.0.0"
+version = "5.1.0"
 edition = "2021"
 license = "Apache-2.0"
 authors = ["Aayush Chawla"]
@@ -32,6 +32,9 @@ tempfile = "3"
 tokio-util = "0.7"
 async-trait = "0.1"
 libc = "0.2"
+# The pseudo terminal a shell of the terminal panel runs in: a pty on macOS
+# and Linux, ConPTY on Windows.
+portable-pty = "0.9"
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
 futures-util = "0.3"

@@ -110,6 +110,11 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
       command('Show the commits in the sidebar', '⇧C'),
       command('Show or hide the inspector', '⌥0'),
       command('Show or hide the job panel', '⇧Y'),
+      {
+        does: 'Show or hide the terminal',
+        mac: ['⌃`'],
+        other: ['Ctrl+`'],
+      },
     ],
   },
   {

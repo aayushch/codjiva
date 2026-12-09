@@ -533,6 +533,28 @@
               ending most of its lines have.
             </div>
           </div>
+          <div class="field">
+            <label for="set-margin">Margin column</label>
+            <input
+              id="set-margin"
+              class="input"
+              type="number"
+              min="0"
+              step="1"
+              value={s.marginColumn || ''}
+              placeholder="none"
+              onchange={(e) =>
+                set(
+                  'marginColumn',
+                  Math.max(0, Math.round(Number(e.currentTarget.value)) || 0),
+                )}
+            />
+            <div class="why">
+              The source view and the changes of a file draw a thin line after
+              this many characters, for example 80, to show where that column
+              is. Leave it empty for no line.
+            </div>
+          </div>
           <label class="check"
             ><input
               type="checkbox"

@@ -29,6 +29,11 @@
 # app takes to answer while the folder opens and while a command changes every file under src/,
 # which changes the files. It runs in place of the tour of the app's views.
 #
+# TERMINAL=1 checks the terminal panel with your own shell, in place of the tour of the app's
+# views. It runs a few commands in that shell, one of which prints without end for some seconds,
+# and reports how long the window took to answer meanwhile. It leaves `sleep 987654` running in a
+# terminal when the app quits, and fails if that program is still there afterwards.
+#
 # SETTINGS names a settings file for the run to start with, for example to pick a model.
 # NO_BUILD=1 runs the app as it was last built.
 set -euo pipefail
@@ -61,6 +66,9 @@ if [ -n "${LARGE:-}" ]; then
 fi
 if [ -n "${STORM:-}" ]; then
   export CODJIVA_SELFCHECK_STORM="$STORM"
+fi
+if [ -n "${TERMINAL:-}" ]; then
+  export CODJIVA_SELFCHECK_TERMINAL="$TERMINAL"
 fi
 if [ -n "${REPLAY:-}" ]; then
   export CODJIVA_REPLAY_DIR="$(cd "$REPLAY" && pwd)"
@@ -102,6 +110,18 @@ print("platform:", report.get("platform"), "|", report.get("userAgent"))
 else
   echo "The app quit without writing a report. Its output is in $out/app.log" >&2
   status=1
+fi
+if [ -n "${TERMINAL:-}" ]; then
+  # The app ends the shells of its terminals when it quits, and a shell that ends takes the
+  # program it runs with it. That can take a moment.
+  sleep 2
+  if pgrep -f 'sleep 987654' >/dev/null; then
+    echo "FAIL  the program a terminal ran is still running after the app quit"
+    pkill -f 'sleep 987654' || true
+    status=1
+  else
+    echo "ok    the program a terminal ran ended when the app quit"
+  fi
 fi
 echo "Screenshots and report: $out"
 exit "$status"

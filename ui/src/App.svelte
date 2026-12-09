@@ -4,7 +4,7 @@
   import { api, inDesktopApp } from '$lib/ipc';
   import { fileKey, largeFiles } from '$lib/large-files.svelte';
   import { applyTheme, onSystemThemeChange } from '$lib/theme';
-  import { tabSizeOf } from '$lib/whitespace';
+  import { marginColumnOf, tabSizeOf } from '$lib/whitespace';
   import { matchingCommits, matchingFiles } from '$lib/changes';
   import { searchSeed } from '$lib/search';
   import { changes, type SideTab } from '$lib/state/changes.svelte';
@@ -41,7 +41,7 @@
   import Icon from './components/Icon.svelte';
   import Inspector from './components/Inspector.svelte';
   import InstructionsDialog from './components/InstructionsDialog.svelte';
-  import JobPanel from './components/JobPanel.svelte';
+  import Dock from './components/Dock.svelte';
   import Library from './components/Library.svelte';
   import OutlineDialog from './components/OutlineDialog.svelte';
   import Validator from './components/Validator.svelte';
@@ -176,12 +176,20 @@
     untrack(() => app.artifactsShown());
   });
 
-  // The discussions are read when a folder is opened or closed, and again
-  // when the file on screen changes on disk, because a discussion about a
-  // part of a file says where that part is in the file now.
+  // The discussions are read when a folder is opened or closed.
   $effect(() => {
-    void [app.workspace?.root, app.sourceRefresh];
+    void app.workspace?.root;
     discuss.reload();
+  });
+  // `app.sourceRefresh` changes when a file on screen changed on disk. That
+  // file is the selected file, or the file a change tab on screen compares
+  // with. `discuss.filesChanged` reads the discussions again if one of
+  // them is about a part of such a file.
+  $effect(() => {
+    void app.sourceRefresh;
+    untrack(() =>
+      discuss.filesChanged([app.selected, app.selectedChange?.file.new?.path]),
+    );
   });
 
   // The sidebar's width when a drag of its handle began, or 0 if the sidebar
@@ -319,6 +327,20 @@
   function onKey(event: KeyboardEvent) {
     const mod = event.metaKey || event.ctrlKey;
     const key = event.key.toLowerCase();
+    // Control with the key ` shows and hides the terminal, on macOS too.
+    if (
+      event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey &&
+      !event.shiftKey &&
+      event.code === 'Backquote' &&
+      hasDock &&
+      !app.dialog
+    ) {
+      event.preventDefault();
+      app.toggleTerminal();
+      return;
+    }
     if (event.key === 'Escape' && app.dialog && app.dialog !== 'gitignore') {
       app.dialog = null;
       return;
@@ -546,6 +568,7 @@
 <div
   class="app"
   class:theater={app.theater}
+  class:with-margin={marginColumnOf(app.settings?.marginColumn) > 0}
   style:--sidebar-w="{showSidebar ? app.sidebarWidth : 0}px"
   style:--tabs-h="{showFileTabs ? FILE_TABS_HEIGHT : 0}px"
   style:--bar-h="{showToolbar ? TOOLBAR_HEIGHT : 0}px"
@@ -553,6 +576,7 @@
   style:--dock-h="{showDock ? dockHeight : 0}px"
   style:--panel-scale={textScale(app.settings?.codeFontSize)}
   style:--tab-size={tabSizeOf(app.settings?.tabSize)}
+  style:--margin-column={marginColumnOf(app.settings?.marginColumn)}
 >
   {#if !app.theater}<TitleBar />{/if}
 
@@ -838,7 +862,7 @@
       />
     </div>
   {/if}
-  {#if showDock}<JobPanel />{/if}
+  {#if showDock}<Dock />{/if}
   {#if hasDock}
     <div class="dock-edge" class:closed={!showDock}>
       <Splitter

@@ -13,6 +13,7 @@ import { linesOf } from '../highlight-core';
 import { globList } from '../search';
 import { jsPattern, logsMock, parseSyntax } from './mock-logs';
 import { tableMock } from './mock-table';
+import { terminalMock } from './mock-terminal';
 import type {
   AgentInfo,
   Api,
@@ -343,6 +344,7 @@ const DEFAULT_SETTINGS: Settings = {
   indentWith: 'spaces',
   tabSize: 4,
   trimTrailingWhitespace: false,
+  marginColumn: 0,
 };
 
 // A small stand-in for the desktop app's pattern matching. It knows the three
@@ -1249,7 +1251,13 @@ export const mockApi: Api = {
       highlighter,
       bytes: text.length,
       lines: relPath === 'debug.log' ? LOG_LINES : lineCount(text),
-      hash: 'sha256:mock',
+      // As in the core, the hash of a file is the stamp `fileRead` gives
+      // for the same text. A file the end-to-end test named in
+      // `window.__mockNotEditable` stands for a file with bytes that are
+      // not text, so it has another hash than its text has.
+      hash:
+        mockStampOf(text) +
+        ((window as any).__mockNotEditable?.[relPath] ? ':bytes' : ''),
       binary: false,
     };
   },
@@ -1282,6 +1290,7 @@ export const mockApi: Api = {
   },
   ...logs,
   ...tableMock({ file: logFile, syntax: logs.syntaxNow }),
+  ...terminalMock(),
   // The mock has no gzip. A mock file whose name ends with `.gz` holds
   // plain text, and "unpacking" it copies that text.
   async logUnpack(relPath) {
@@ -1481,7 +1490,9 @@ export const mockApi: Api = {
   // `window.__mockReadDelay`, the file is read at once and answered that
   // many milliseconds later. The test is told that the file was read
   // through `window.__mockOnRead`, a function it sets, which is called
-  // once.
+  // once. The test reads how many reads were made in `window.__mockReads`,
+  // and how many ran at the same time at most in
+  // `window.__mockReadsAtOnce`.
   async fileRead(relPath): Promise<FileContent> {
     const text = FILES[relPath];
     const large = relPath === 'debug.log' || text?.length > MOCK_LARGE_FROM;
@@ -1491,7 +1502,14 @@ export const mockApi: Api = {
       w.__mockOnRead = null;
       told(relPath);
     }
+    w.__mockReads = (w.__mockReads ?? 0) + 1;
+    w.__mockReadsRunning = (w.__mockReadsRunning ?? 0) + 1;
+    w.__mockReadsAtOnce = Math.max(
+      w.__mockReadsAtOnce ?? 0,
+      w.__mockReadsRunning,
+    );
     if (w.__mockReadDelay) await sleep(w.__mockReadDelay);
+    w.__mockReadsRunning--;
     if (text == null && !large)
       throw fail('not_found', 'Could not read that file.');
     return {
@@ -2573,7 +2591,11 @@ export const mockApi: Api = {
     });
     return made;
   },
+  // The end-to-end test reads how many times the discussions were asked
+  // for in `window.__mockThreadLists`.
   async threadList() {
+    (window as any).__mockThreadLists =
+      ((window as any).__mockThreadLists ?? 0) + 1;
     return threads.map((thread) => ({
       ...thread,
       messages: [...thread.messages],
@@ -2943,6 +2965,11 @@ if (typeof window !== 'undefined') {
   (window as any).__mockSetFile = (relPath: string, text: string) => {
     FILES[relPath] = text;
   };
+  // Lets the end-to-end test read the text of a file, and the paths of the
+  // files that have a discussion about a part of them.
+  (window as any).__mockFileText = (relPath: string) => FILES[relPath];
+  (window as any).__mockScopedPaths = () =>
+    threads.filter((thread) => thread.scope).map((thread) => thread.path);
   (window as any).__mockDeleteFile = (relPath: string) => {
     delete FILES[relPath];
   };

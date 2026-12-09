@@ -14,6 +14,7 @@ import type {
   FileChanged,
   JobEvent,
   NavRefsEvent,
+  TerminalOpened,
   TextSearchEvent,
   ValidateRequest,
   FileWatches,
@@ -151,6 +152,30 @@ export const tauriApi: Api = {
     );
   },
   logMerge: (relPaths) => invoke('log_merge', { relPaths }),
+  // The Rust side sends what the shell prints as raw bytes, which arrive
+  // as an ArrayBuffer, and the end of the shell as the object
+  // `{ exit }` (see `terminal_open` in src-tauri/src/terminal.rs).
+  async terminalOpen(cols, rows, onOutput) {
+    const channel = new Channel<ArrayBuffer | { exit: number | null }>();
+    channel.onmessage = (message) =>
+      onOutput(
+        message instanceof ArrayBuffer
+          ? { data: new Uint8Array(message) }
+          : { exit: message.exit },
+      );
+    return invoke<TerminalOpened>('terminal_open', {
+      cols,
+      rows,
+      onOutput: channel,
+    });
+  },
+  terminalAck: (id, bytes) => invoke('terminal_ack', { id, bytes }),
+  terminalWrite: (id, data, binary) =>
+    invoke('terminal_write', { id, data, binary }),
+  terminalResize: (id, cols, rows) =>
+    invoke('terminal_resize', { id, cols, rows }),
+  terminalClose: (id) => invoke('terminal_close', { id }),
+  clipboardText: () => invoke('clipboard_text'),
   syntaxSample: (relPath) => invoke('syntax_sample', { relPath }),
   async syntaxGenerate(relPath, askId, onEvent) {
     const channel = new Channel<AskEvent>();

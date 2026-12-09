@@ -57,7 +57,8 @@
     | 'image'
     | 'build'
     | 'outline'
-    | 'references';
+    | 'references'
+    | 'plus';
 
   let { name, size = 14 }: { name: Name; size?: number } = $props();
 
@@ -77,6 +78,8 @@
     settings:
       'M2 4h6.5 M11.5 4H14 M10 2.5a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3z M2 8h2 M7 8h7 M5.5 6.5a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3z M2 12h6.5 M11.5 12H14 M10 10.5a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3z',
     close: 'M3.5 3.5l9 9 M12.5 3.5l-9 9',
+    // A plus sign: add one more, such as another terminal.
+    plus: 'M8 3v10 M3 8h10',
     external: 'M9.5 2.5h4v4 M13.5 2.5 7.5 8.5 M11.5 9.5v4h-9v-9h4',
     target: 'M13 8A5 5 0 1 1 3 8a5 5 0 0 1 10 0z M8 1v3 M8 12v3 M1 8h3 M12 8h3',
     'folder-open': 'M1.5 12.5v-9H6l1.5 1.5h6v2 M1.5 12.5l2-5.5h11l-2 5.5z',

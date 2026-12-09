@@ -41,6 +41,20 @@ export function tabSizeOf(setting: number | undefined): number {
   return setting != null && TAB_SIZES.includes(setting) ? setting : 4;
 }
 
+// The column after which the source view and the diff view draw the margin
+// line, for the setting `marginColumn` with the value `setting`. 0 means
+// that no line is drawn: the setting is 0, is missing, or is not a whole
+// number above 0.
+//
+// App.svelte gives this number to the style sheet as `--margin-column`
+// and, when it is not 0, gives the app the class `with-margin`. The rule
+// for `.with-margin` in app-extra.css draws the line.
+export function marginColumnOf(setting: number | undefined): number {
+  return setting != null && Number.isInteger(setting) && setting > 0
+    ? setting
+    : 0;
+}
+
 // How a line ends.
 //   - 'lf': with a line feed, as on macOS and Linux.
 //   - 'crlf': with a carriage return and a line feed, as on Windows.

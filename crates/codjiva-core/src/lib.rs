@@ -35,6 +35,7 @@ pub mod suggest;
 pub mod syntax;
 pub mod syntax_agent;
 pub mod table;
+pub mod terminal;
 pub mod threads;
 pub mod timing;
 pub mod util;
