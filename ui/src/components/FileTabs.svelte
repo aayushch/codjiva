@@ -2,7 +2,6 @@
   import { tick, untrack } from 'svelte';
   import { cubicOut } from 'svelte/easing';
   import { PIPELINE_PREFIX } from '$lib/artifacts';
-  import type { CaretPlace } from '$lib/caret-place';
   import { isChangeTab, shortHash } from '$lib/changes';
   import { api } from '$lib/ipc';
   import { app, type MenuItem } from '$lib/state/app.svelte';
@@ -71,19 +70,6 @@
       titles,
     ),
   );
-  // Where the caret is in the file on screen, or null while the source
-  // view draws no caret in that file (see `app.caret`).
-  const caret = $derived(
-    app.caret && app.caret.path === app.selected ? app.caret : null,
-  );
-  // What the place of the caret says in full, for its tooltip.
-  const caretTitle = (at: CaretPlace) =>
-    `The caret is in line ${at.line}, column ${at.column}.` +
-    (at.byte == null
-      ? ''
-      : ` ${at.byte} ${at.byte === 1 ? 'byte' : 'bytes'} of the file are` +
-        ' in front of it.');
-
   // The paths that a running job is about.
   const busy = $derived(
     new Set(
@@ -253,97 +239,83 @@
   }
 </script>
 
-<!-- `.file-tabs-row` holds the tabs and, at its right end, the place of the
-     caret. The place of the caret always takes the same width, also while
-     it is empty, so the tabs never move when a caret appears. -->
-<div class="file-tabs-row">
-  <!-- The row does not take keyboard focus. Each tab in it does. The row
+<!-- The row does not take keyboard focus. Each tab in it does. The row
      listens only for the pointer leaving it. -->
-  <!-- svelte-ignore a11y_interactive_supports_focus -->
-  <div
-    class="file-tabs"
-    role="tablist"
-    aria-label="Open files"
-    bind:this={strip}
-    onwheel={(event) => {
-      if (strip && event.deltaY && !event.deltaX)
-        strip.scrollLeft += event.deltaY;
-    }}
-    onpointerleave={release}
-  >
-    {#each app.openFiles as file, i (file.path)}
-      {@const label = labels[i]}
-      {@const on = file.path === app.selected}
-      <div
-        class="file-tab"
-        class:on
-        class:change={isChangeTab(file.path)}
-        class:kept
-        style:width={kept ? `${kept.width}px` : null}
-        animate:slide
-        role="tab"
-        tabindex="0"
-        aria-selected={on}
-        title={titleOf(file.path, label.name)}
-        onclick={() => app.showOpenFile(file.path)}
-        onauxclick={(event) => {
-          if (event.button !== 1) return;
-          event.preventDefault();
-          closeByPointer(file.path, event.currentTarget);
-        }}
-        onkeydown={(event) => {
-          if (event.target !== event.currentTarget) return;
-          if (event.key !== 'Enter' && event.key !== ' ') return;
-          event.preventDefault();
-          app.showOpenFile(file.path);
-        }}
-        oncontextmenu={(event) => app.openMenu(event, menuFor(file.path))}
+<!-- svelte-ignore a11y_interactive_supports_focus -->
+<div
+  class="file-tabs"
+  role="tablist"
+  aria-label="Open files"
+  bind:this={strip}
+  onwheel={(event) => {
+    if (strip && event.deltaY && !event.deltaX)
+      strip.scrollLeft += event.deltaY;
+  }}
+  onpointerleave={release}
+>
+  {#each app.openFiles as file, i (file.path)}
+    {@const label = labels[i]}
+    {@const on = file.path === app.selected}
+    <div
+      class="file-tab"
+      class:on
+      class:change={isChangeTab(file.path)}
+      class:kept
+      style:width={kept ? `${kept.width}px` : null}
+      animate:slide
+      role="tab"
+      tabindex="0"
+      aria-selected={on}
+      title={titleOf(file.path, label.name)}
+      onclick={() => app.showOpenFile(file.path)}
+      onauxclick={(event) => {
+        if (event.button !== 1) return;
+        event.preventDefault();
+        closeByPointer(file.path, event.currentTarget);
+      }}
+      onkeydown={(event) => {
+        if (event.target !== event.currentTarget) return;
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        event.preventDefault();
+        app.showOpenFile(file.path);
+      }}
+      oncontextmenu={(event) => app.openMenu(event, menuFor(file.path))}
+    >
+      <button
+        class="file-tab-close"
+        aria-label="Close {label.name}"
+        title="Close"
+        onclick={(event) => {
+          event.stopPropagation();
+          const tab = event.currentTarget.parentElement;
+          if (tab) closeByPointer(file.path, tab);
+        }}><Icon name="close" size={10} /></button
       >
-        <button
-          class="file-tab-close"
-          aria-label="Close {label.name}"
-          title="Close"
-          onclick={(event) => {
-            event.stopPropagation();
-            const tab = event.currentTarget.parentElement;
-            if (tab) closeByPointer(file.path, tab);
-          }}><Icon name="close" size={10} /></button
-        >
-        <Icon name={iconOf(file.path)} size={13} />
-        <span
-          class="name"
-          class:gone={changes.tabs[file.path]?.file.status === 'deleted'}
-          >{label.name}</span
-        >
-        {#if label.where}<span class="where">{label.where}</span>{/if}
-        {#if edits.unsaved.has(file.path)}<span
-            class="unsaved"
-            title="This file has changes that are not saved"
-          ></span>{/if}
-        {#if busy.has(file.path)}<span
-            class="busy"
-            title="A job is running for this file"
-          ></span>{/if}
-        {#if watches.fresh(file.path) > 0}<span
-            class="watch-dot"
-            title="A watch of this file found new lines"
-          ></span>{/if}
-      </div>
-    {/each}
-    {#if kept && kept.tabs > app.openFiles.length}
-      <div
-        class="file-tabs-gap"
-        style:width="{(kept.tabs - app.openFiles.length) * kept.width}px"
-      ></div>
-    {/if}
-  </div>
-  <div class="caret-place" title={caret ? caretTitle(caret) : null}>
-    {#if caret}
-      <span>Ln {caret.line}, Col {caret.column}</span>
-      {#if caret.byte != null}
-        <span class="sep">·</span>
-        <span>Byte {caret.byte}</span>
-      {/if}
-    {/if}
-  </div>
+      <Icon name={iconOf(file.path)} size={13} />
+      <span
+        class="name"
+        class:gone={changes.tabs[file.path]?.file.status === 'deleted'}
+        >{label.name}</span
+      >
+      {#if label.where}<span class="where">{label.where}</span>{/if}
+      {#if edits.unsaved.has(file.path)}<span
+          class="unsaved"
+          title="This file has changes that are not saved"
+        ></span>{/if}
+      {#if busy.has(file.path)}<span
+          class="busy"
+          title="A job is running for this file"
+        ></span>{/if}
+      {#if watches.fresh(file.path) > 0}<span
+          class="watch-dot"
+          title="A watch of this file found new lines"
+        ></span>{/if}
+    </div>
+  {/each}
+  {#if kept && kept.tabs > app.openFiles.length}
+    <div
+      class="file-tabs-gap"
+      style:width="{(kept.tabs - app.openFiles.length) * kept.width}px"
+    ></div>
+  {/if}
 </div>

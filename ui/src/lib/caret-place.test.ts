@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { columnOf, LineStarts, utf8Bytes } from './caret-place';
+import { columnOf, LineStarts, placeText, utf8Bytes } from './caret-place';
 
 const bytesOf = (text: string) => new TextEncoder().encode(text).length;
 
@@ -82,5 +82,17 @@ describe('LineStarts', () => {
     const starts = new LineStarts();
     expect(starts.of(['aa', 'b'], 1, 1)).toBe(3);
     expect(starts.of(['a', 'b'], 1, 1)).toBe(2);
+  });
+});
+
+describe('placeText', () => {
+  it('gives the line, the column and the byte in numbers', () => {
+    expect(placeText({ line: 3, column: 39, byte: 54 })).toBe('3:39 · 54');
+  });
+
+  it('leaves out a column or a byte that is not known', () => {
+    expect(placeText({ line: 3, column: 39, byte: null })).toBe('3:39');
+    expect(placeText({ line: 48213, column: null, byte: 0 })).toBe('48213 · 0');
+    expect(placeText({ line: 7, column: null, byte: null })).toBe('7');
   });
 });

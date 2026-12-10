@@ -546,6 +546,28 @@ check(
     await logButton.click();
     await page.locator('.source[data-reader="chunks"]').waitFor();
     await logLines.filter({ hasText: '3,000 lines' }).waitFor();
+    // The place of the line cursor, in the bottom right corner of the
+    // view. The Vim keys are off here, so the view says nothing until a
+    // line is clicked. Then it gives the number of that line and the byte
+    // of the file at which the line starts.
+    {
+      const corner = page.locator('.source-frame .source-place');
+      const before = await corner.count();
+      const second = await page
+        .locator('.source-line[data-line="2"] .source-text')
+        .boundingBox();
+      await page.mouse.click(second.x + second.width + 30, second.y + 10);
+      await corner.waitFor();
+      const wanted = await page.evaluate(
+        () => `2 · ${window.__logLine(1).length + 1}`,
+      );
+      const said = (await corner.innerText()).trim();
+      check(
+        before === 0 && said === wanted,
+        'the reader for large files gives the line that was clicked and the byte it starts at, in the bottom right corner',
+        `${before} / ${said} / ${wanted}`,
+      );
+    }
     // A button of the toolbar that is on has its icon in the main colour
     // and no background, and the log button is as tall as the Source
     // button beside it and at the same height.
@@ -12809,26 +12831,22 @@ const words = async (locator) =>
     .waitFor({ state: 'detached' });
 }
 
-// ---- the place of the caret, at the right end of the row of file tabs
+// ---- the place of the caret, in the bottom right corner of the source view
 // go.mod is on screen in the source view. Its text is
 // "module example.com/shop", an empty line and "go 1.23".
 {
-  const place = page.locator('.file-tabs-row .caret-place');
-  const said = async () =>
-    (await place.innerText()).replace(/\s+/g, ' ').trim();
-  // Where the first tab and the place of the caret are.
-  const boxes = () =>
-    page.evaluate(() =>
-      ['.file-tab', '.caret-place'].map((selector) => {
-        const box = document.querySelector(selector).getBoundingClientRect();
-        return [box.left, box.width].map(Math.round).join(' ');
-      }),
-    );
-  const emptyBoxes = await boxes();
+  const place = page.locator('.source-frame .source-place');
+  const said = async () => (await place.innerText()).trim();
+  // Where the first file tab is.
+  const tabBox = () =>
+    page.evaluate(() => {
+      const box = document.querySelector('.file-tab').getBoundingClientRect();
+      return [box.left, box.width].map(Math.round).join(' ');
+    });
+  const tabBefore = await tabBox();
   check(
-    (await said()) === '',
-    'the place of the caret says nothing while the source view draws no caret',
-    await said(),
+    (await place.count()) === 0,
+    'the source view gives no place while it draws no caret',
   );
 
   // A click behind the end of the third line puts the caret there: 24
@@ -12839,36 +12857,67 @@ const words = async (locator) =>
     .boundingBox();
   await page.mouse.click(third.x + third.width + 6, third.y + 10);
   await page.locator('.source-field').waitFor();
-  await page.waitForFunction(
-    () => document.querySelector('.caret-place').textContent.trim() !== '',
-  );
+  await place.waitFor();
   const clicked = await said();
-  const filledBoxes = await boxes();
   check(
-    clicked === 'Ln 3, Col 8 · Byte 32',
+    clicked === '3:8 · 32',
     'a click in the code shows the line, the column and the byte of the caret',
     clicked,
   );
+  // The numbers are in the bottom right corner of the view, are smaller
+  // than the code, let the code under them show, and do not take the
+  // pointer. The row of file tabs is as it was.
+  const look = await page.evaluate(() => {
+    const frame = document
+      .querySelector('.source-frame')
+      .getBoundingClientRect();
+    const made = document.querySelector('.source-place');
+    const box = made.getBoundingClientRect();
+    const style = getComputedStyle(made);
+    // The browser gives a colour that is partly see-through as
+    // "rgba(r, g, b, a)" or as "color(srgb r g b / a)".
+    const alpha =
+      /^rgba\(.*,\s*([\d.]+)\)$/.exec(style.backgroundColor) ??
+      /\/\s*([\d.]+)\)$/.exec(style.backgroundColor);
+    return {
+      fromRight: Math.round(frame.right - box.right),
+      fromBottom: Math.round(frame.bottom - box.bottom),
+      pointer: style.pointerEvents,
+      seeThrough: alpha != null && Number(alpha[1]) < 1,
+      smaller:
+        parseFloat(style.fontSize) <
+        parseFloat(
+          getComputedStyle(document.querySelector('.source')).fontSize,
+        ),
+    };
+  });
   check(
-    emptyBoxes.join() === filledBoxes.join(),
-    'the tabs and the place of the caret keep their places and widths when a caret appears',
-    `${emptyBoxes.join()} / ${filledBoxes.join()}`,
+    look.fromRight >= 0 &&
+      look.fromRight <= 30 &&
+      look.fromBottom >= 0 &&
+      look.fromBottom <= 24 &&
+      look.pointer === 'none' &&
+      look.seeThrough &&
+      look.smaller &&
+      (await tabBox()) === tabBefore,
+    'the place of the caret is small and see-through in the bottom right corner of the source view, takes no pointer, and leaves the file tabs as they are',
+    JSON.stringify(look),
   );
 
   // A typed character of two bytes moves the caret by one column and by
   // two bytes. Taking it back moves the caret back.
   await page.keyboard.type('\u00e9');
   await page.waitForFunction(() =>
-    document.querySelector('.caret-place').textContent.includes('Col 9'),
+    document.querySelector('.source-place').textContent.includes('3:9'),
   );
   const typed = await said();
   await page.keyboard.press(`${mod}+z`);
   await page.waitForFunction(() =>
-    document.querySelector('.caret-place').textContent.includes('Col 8'),
+    document.querySelector('.source-place').textContent.includes('3:8'),
   );
   const takenBack = await said();
   check(
-    typed === 'Ln 3, Col 9 · Byte 34' && takenBack === 'Ln 3, Col 8 · Byte 32',
+    typed === '3:9 · 34' && takenBack === '3:8 · 32',
     'typing moves the place of the caret, by the bytes of what was typed',
     `${typed} / ${takenBack}`,
   );
@@ -12878,21 +12927,20 @@ const words = async (locator) =>
   await page.keyboard.press('ArrowUp');
   await page.keyboard.press('Home');
   await page.waitForFunction(() =>
-    document.querySelector('.caret-place').textContent.includes('Ln 1,'),
+    document.querySelector('.source-place').textContent.includes('1:1'),
   );
   check(
-    (await said()) === 'Ln 1, Col 1 · Byte 0',
+    (await said()) === '1:1 · 0',
     'the place of the caret follows the arrow keys',
     await said(),
   );
 
-  // The diff view draws no caret.
+  // The diff view gives no place.
   await page.getByRole('button', { name: 'Changes', exact: true }).click();
   await page.locator('.diff-line').first().waitFor();
   check(
-    (await said()) === '' && (await boxes()).join() === emptyBoxes.join(),
-    'the place of the caret is empty, and as wide as before, while another view is on screen',
-    await said(),
+    (await page.locator('.source-place').count()) === 0,
+    'the diff view gives no place of a caret',
   );
   await page.getByRole('button', { name: 'Changes', exact: true }).click();
   await page.locator('.source-line').first().waitFor();

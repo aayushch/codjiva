@@ -42,6 +42,7 @@
 import type { BlockResult } from './highlight-core';
 import { linesOf, plainLines } from './highlight-core';
 import type { FileChunk, LinesInfo } from './ipc/types';
+import { utf8Bytes } from './caret-place';
 import { endingsOf, type LineEnding } from './whitespace';
 
 // The number of the last search that was started, for `nextSearchTicket`.
@@ -77,6 +78,7 @@ export const PREFETCH_LINES = 2000;
 //     without one can still become longer.
 //   - `tail` is the byte of the file from which the chunk is asked for
 //     when the file has grown (`FileChunk.tail`).
+//   - `start` is the byte of the file at which the chunk starts.
 //   - `version` goes up whenever lines were added to the chunk. Colours
 //     that were made for an older version do not have all its lines.
 //   - `recolour` is true when lines were added to the chunk since it was
@@ -93,10 +95,15 @@ type Chunk = {
   cut: Set<number> | null;
   complete: number;
   tail: number;
+  start: number;
   version: number;
   recolour: boolean;
   adding: boolean;
 };
+
+// The character the core puts in the place of bytes of a file that are not
+// valid UTF-8.
+const NOT_TEXT = '\ufffd';
 
 // How many lines of `text` end with a line feed.
 const completeIn = (text: string) =>
@@ -159,6 +166,19 @@ export class SourceFile {
   private waiting: (() => void)[] = [];
   // How many times `grow` has made the file longer.
   private growth = 0;
+  // What `startOf` counted last, or null before its first count.
+  //   - `chunk` is the chunk it counted in.
+  //   - `place` is the place of a line in that chunk, counted from 0.
+  //   - `bytes` is how many bytes the lines of the chunk in front of that
+  //     line take, with their line feeds.
+  //   - `unsure` is the place of the first line that was counted and holds
+  //     the character NOT_TEXT, or -1 when no counted line holds it.
+  private counted: {
+    chunk: Chunk;
+    place: number;
+    bytes: number;
+    unsure: number;
+  } | null = null;
 
   // `info` is what the core said of the file, and `deps` is how chunks are
   // read and coloured.
@@ -285,6 +305,50 @@ export class SourceFile {
       .catch(() => this.changed());
   }
 
+  // The byte of the file at which line `line` starts. The line is counted
+  // from 1 and the byte from 0. The answer is null in two cases:
+  //   - The chunk of the line is not in memory.
+  //   - A line of that chunk in front of the line holds the character
+  //     NOT_TEXT. Such a line may stand for bytes that are not valid
+  //     UTF-8, and its text then does not say how many bytes it has.
+  //
+  // The byte is the byte the chunk starts at (`Chunk.start`) and the bytes
+  // of the lines of the chunk in front of the line, each with its line
+  // feed. Adding those up takes longer the further down in the chunk the
+  // line is, up to the whole text of one chunk. So `counted` remembers the
+  // line that was asked about last. The next answer for a line of the same
+  // chunk is counted from there, over the lines between the two. It is
+  // counted from the first line of the chunk when the line is nearer to
+  // that line than to the remembered one.
+  //
+  // What was counted for a chunk stays right while the chunk is in memory.
+  // Every line in front of another line ends with a line feed. A file that
+  // keeps its stamp is only added to at its end (see `grow`), so a line
+  // that ends with a line feed keeps its bytes.
+  startOf(line: number): number | null {
+    const found = this.at(line - 1);
+    if (!found) return null;
+    const [chunk, to] = found;
+    let counted = this.counted;
+    if (!counted || counted.chunk !== chunk || to < counted.place - to) {
+      counted = { chunk, place: 0, bytes: 0, unsure: -1 };
+      this.counted = counted;
+    }
+    while (counted.place < to) {
+      const text = chunk.text[counted.place];
+      if (counted.unsure < 0 && text.includes(NOT_TEXT))
+        counted.unsure = counted.place;
+      counted.bytes += utf8Bytes(text) + 1;
+      counted.place++;
+    }
+    while (counted.place > to) {
+      counted.place--;
+      counted.bytes -= utf8Bytes(chunk.text[counted.place]) + 1;
+    }
+    if (counted.unsure >= 0 && counted.unsure < to) return null;
+    return chunk.start + counted.bytes;
+  }
+
   // How the line with the index `index` ends, or null while its chunk is
   // not in memory.
   endingOf(index: number): LineEnding | null {
@@ -376,6 +440,7 @@ export class SourceFile {
           cut: answer.cut.length ? new Set(answer.cut) : null,
           complete: completeIn(answer.text),
           tail: answer.tail,
+          start: answer.start,
           version: 0,
           recolour: false,
           adding: false,

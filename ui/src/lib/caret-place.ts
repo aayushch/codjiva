@@ -1,21 +1,36 @@
-// Where the caret of the source view is in its file: the line, the column
-// and the byte. SourceView.svelte works it out with the functions of this
-// file and puts it in `app.caret`. FileTabs.svelte shows it at the right
-// end of the row of file tabs.
+// Where the caret of a view of a file is in that file: the line, the
+// column and the byte. SourceView.svelte and LargeSourceView.svelte work it
+// out, with the functions of this file, and CaretPlace.svelte shows it in
+// the bottom right corner of the view.
 
-// The place of the caret in the file at `path`.
-//   - `line` is the line of the caret, counted from 1.
+// The place of the caret, or of the line cursor in a view that has no
+// caret.
+//   - `line` is its line, counted from 1.
 //   - `column` is the column the caret is drawn in, counted from 1 (see
-//     `columnOf`).
-//   - `byte` is how many bytes of the file are in front of the caret. It
-//     is null for a file whose bytes are not all valid UTF-8, because the
+//     `columnOf`). It is null in a view whose cursor is on a whole line.
+//   - `byte` is how many bytes of the file are in front of the caret, or
+//     in front of the line when `column` is null. It is null when the view
+//     cannot tell, as for a file whose bytes are not all valid UTF-8: the
 //     text on screen does not say how many bytes such a file has.
 export type CaretPlace = {
-  path: string;
   line: number;
-  column: number;
+  column: number | null;
   byte: number | null;
 };
+
+// What CaretPlace.svelte shows for `place`. It has numbers only, so that
+// it stays short.
+//   - The line comes first.
+//   - When there is a column, it follows the line after a colon.
+//   - When there is a byte, it follows after a middle dot.
+// A caret in line 3 and column 39 with 54 bytes in front of it gives
+// "3:39 · 54".
+export function placeText(place: CaretPlace): string {
+  let text = String(place.line);
+  if (place.column != null) text += `:${place.column}`;
+  if (place.byte != null) text += ` · ${place.byte}`;
+  return text;
+}
 
 // True for the first half of a character that a JavaScript string holds
 // as two units, such as an emoji, when the second half follows it before

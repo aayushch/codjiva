@@ -368,6 +368,105 @@ describe('a SourceFile whose file is added to', () => {
   });
 });
 
+describe('SourceFile.startOf', () => {
+  const bytesOf = (text: string) => new TextEncoder().encode(text).length;
+  // A file that is not coloured and has one chunk for each text of
+  // `texts`, with the places of its chunks counted in bytes.
+  function textFile(texts: string[]) {
+    const firstLines: number[] = [];
+    const starts: number[] = [];
+    let [lines, bytes] = [0, 0];
+    for (const text of texts) {
+      firstLines.push(lines);
+      starts.push(bytes);
+      lines += text.split('\n').length - (text.endsWith('\n') ? 1 : 0);
+      bytes += bytesOf(text);
+    }
+    const info = {
+      relPath: 'a.log',
+      highlighter: '',
+      bytes,
+      lines,
+      stamp: 'a',
+      chunks: firstLines,
+    };
+    return new SourceFile(info, {
+      async chunk(_path, chunk) {
+        const end = starts[chunk] + bytesOf(texts[chunk]);
+        return {
+          stamp: 'a',
+          chunk,
+          text: texts[chunk],
+          cut: [],
+          start: starts[chunk],
+          end,
+          tail: end,
+        };
+      },
+      open: () => 0,
+      colour: async () => null,
+      close: () => {},
+    });
+  }
+
+  it('gives the byte at which a line starts', async () => {
+    const file = textFile(['one\nné\r\n日本\n', 'a😀b\nlast']);
+    await file.want(0, 5);
+    // "one\n" has 4 bytes, "né\r\n" has 5, and the third line has 7.
+    expect(file.startOf(1)).toBe(0);
+    expect(file.startOf(2)).toBe(4);
+    expect(file.startOf(3)).toBe(9);
+    // The fourth line is the first line of the second chunk.
+    expect(file.startOf(4)).toBe(16);
+    expect(file.startOf(5)).toBe(16 + 7);
+  });
+
+  it('gives the same byte whatever line was asked about before', async () => {
+    const { file } = fileOf(25_000, 10_000);
+    await file.want(0, 25_000);
+    // The line with the index i is `line i` with a line feed.
+    const placeOf = (line: number) => {
+      let place = 0;
+      for (let at = 0; at < line - 1; at++) place += `line ${at}\n`.length;
+      return place;
+    };
+    for (const line of [9_000, 9_001, 8_990, 3, 9_999, 10_001, 24_000, 1])
+      expect(file.startOf(line)).toBe(placeOf(line));
+  });
+
+  it('gives nothing while the chunk of the line is not in memory', async () => {
+    const { file } = fileOf(25_000, 10_000);
+    await file.want(24_000, 24_100);
+    expect(file.startOf(5)).toBeNull();
+    expect(file.startOf(24_001)).not.toBeNull();
+  });
+
+  it('gives nothing behind a line that may hold bytes that are not text', async () => {
+    const file = textFile(['fine\nbad � here\nafter\n', 'next\nmore\n']);
+    await file.want(0, 5);
+    expect(file.startOf(3)).toBeNull();
+    // The line itself and the lines in front of it start where they do.
+    expect(file.startOf(2)).toBe(5);
+    expect(file.startOf(1)).toBe(0);
+    expect(file.startOf(3)).toBeNull();
+    // The next chunk is counted from its own start.
+    expect(file.startOf(4)).toBe(5 + 13 + 6);
+    expect(file.startOf(5)).toBe(5 + 13 + 6 + 5);
+  });
+
+  it('keeps counting right after lines were added to the chunk', async () => {
+    const { file, grow } = fileOf(15, 10);
+    await file.want(10, 15);
+    const before = file.startOf(15);
+    file.grow(grow(3));
+    await vi.waitFor(() => expect(file.htmlOf(17)).toBe('line 17'));
+    expect(file.startOf(15)).toBe(before);
+    expect(file.startOf(18)).toBe(
+      before! + 'line 14\nline 15\nline 16\n'.length,
+    );
+  });
+});
+
 describe('SourceFiles', () => {
   it('keeps the files used last and closes the others', () => {
     const files = new SourceFiles(2);

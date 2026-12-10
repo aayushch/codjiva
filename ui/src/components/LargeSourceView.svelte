@@ -52,6 +52,7 @@
   import { logView } from '$lib/state/log-view.svelte';
   import { watches } from '$lib/state/watches.svelte';
   import { tick, untrack } from 'svelte';
+  import CaretPlace from './CaretPlace.svelte';
   import Icon from './Icon.svelte';
   import LogFilterView from './LogFilterView.svelte';
   import WrapProbe from './WrapProbe.svelte';
@@ -244,6 +245,11 @@
   let frame: HTMLDivElement | undefined = $state();
   // The element that holds the lines in the page.
   let rows: HTMLDivElement | undefined = $state();
+  // How wide the scroll bar is that `viewport` draws beside the lines, and
+  // how tall the one is that it draws below them, in pixels. Both are 0
+  // where the scroll bars are drawn over the lines, as on macOS.
+  let barWidth = $state(0);
+  let barHeight = $state(0);
   // The file on screen with the chunks of it that are in memory, or
   // null while no file is on screen.
   let file = $state.raw<SourceFile | null>(null);
@@ -664,6 +670,8 @@
     nativeTop = native;
     height = viewport.clientHeight;
     viewWidth = viewport.clientWidth;
+    barWidth = viewport.offsetWidth - viewport.clientWidth;
+    barHeight = viewport.offsetHeight - viewport.clientHeight;
     app.sourceTop = Math.floor(scrolled / lineHeight) + 1;
     // With wrapped lines, which lines are in view is known only after the
     // lines are laid out. The effect below `anchor` moves the line cursor
@@ -1535,6 +1543,7 @@
     if (loading || !viewport) return;
     const [toTop, toLine] = untrack(() => [top, line]);
     cursor = toLine ?? toTop ?? 1;
+    placed = toLine != null;
     if (toTop != null) scrollTo((toTop - 1) * lineHeight);
     else if (toLine == null) scrollTo(0);
     else untrack(() => scrollLineToThird(toLine));
@@ -2068,6 +2077,7 @@
     );
     if (clicked) {
       cursor = Number(clicked.dataset.line);
+      placed = true;
       askBlame(cursor, event);
     }
     const name = nameAt(event.clientX, event.clientY);
@@ -2327,6 +2337,7 @@
     if (!match || !viewport) return;
     if (from) findFrom = match.line;
     cursor = match.line;
+    placed = true;
     const view = viewport;
     if (!lineInView(match.line)) scrollLineToThird(match.line);
     // The line may be in a chunk that is still being read.
@@ -2415,6 +2426,26 @@
   // kept up to date while the Vim keys are off too, so that it is on a
   // sensible line when they are turned on.
   let cursor = $state(1);
+  // True when the line of `cursor` is one the user chose: a click on a
+  // line, a jump to a line, or a place the search went to put `cursor`
+  // there. False when `cursor` was put on the first line in view because a
+  // file was put on screen without a line to go to.
+  let placed = $state(false);
+  // Where the line cursor is in the file: its line, and the byte of the
+  // file at which that line starts (`SourceFile.startOf`). The byte is null
+  // while it is not known. CaretPlace.svelte shows the place in the bottom
+  // right corner of the view.
+  //   - With the Vim keys on, the line cursor is drawn, and its place is
+  //     always given.
+  //   - With the Vim keys off, no line cursor is drawn. The place is given
+  //     once the user has chosen a line (`placed`), and is null before.
+  const place = $derived.by(() => {
+    void drawn;
+    if (!file || loading || problem || !count) return null;
+    if (!vim && !placed) return null;
+    const line = Math.min(Math.max(1, cursor), count);
+    return { line, column: null, byte: file.startOf(line) };
+  });
   // The Vim keys typed so far that are not a whole command yet.
   let vimPending = NO_KEYS;
 
@@ -3311,6 +3342,9 @@
       </div>
     {/if}
   </div>
+  {#if place}
+    <CaretPlace {place} right={stripRoom + barWidth} bottom={barHeight} />
+  {/if}
   {#if !problem && !loading}
     <!-- The ticks are drawn on `.source-tick-margin`, a strip at the
          right edge of `frame` that is as tall as `frame` and `tickStrip`

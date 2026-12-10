@@ -37,7 +37,6 @@ import {
 } from '$lib/ipc';
 import { FILE_KINDS, isView, PIPELINE_PREFIX, showsFilm } from '$lib/artifacts';
 import { listedPins, retexted, toggled, withoutLine } from '$lib/bookmarks';
-import type { CaretPlace } from '$lib/caret-place';
 import {
   bestCounterpart,
   counterpartNames,
@@ -348,10 +347,6 @@ class AppState {
   // instead.
   selected = $state<string | null>(null);
   fileInfo = $state<FileInfo | null>(null);
-  // Where the caret of the source view is in its file, or null while the
-  // source view draws no caret. SourceView.svelte sets it, and
-  // FileTabs.svelte shows it at the right end of the row of file tabs.
-  caret = $state.raw<CaretPlace | null>(null);
   folderInfo = $state<FolderInfo | null>(null);
   selectedIsFolder = $derived(!!this.selected?.endsWith('/'));
   tab = $state<ViewTab>('visual');

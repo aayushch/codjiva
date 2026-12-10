@@ -41,6 +41,7 @@
   import { discuss } from '$lib/state/discuss.svelte';
   import { edits, type EditFile } from '$lib/state/edits.svelte';
   import { tick, untrack } from 'svelte';
+  import CaretPlace from './CaretPlace.svelte';
   import Icon from './Icon.svelte';
 
   // The source viewer shows the text of a file and lets the user change it
@@ -270,6 +271,9 @@
   // macOS. The ticks are placed this far from the right edge of `frame`,
   // so that they are beside the scroll bar and not under it.
   let barWidth = $state(0);
+  // How tall the scroll bar is that the view draws below the code, in
+  // pixels. It is 0 where the scroll bar is drawn over the code.
+  let barHeight = $state(0);
   // The path of the file whose lines are in `lines`, and the entry of
   // `sourceCache` those lines were made from. Both are null while no file is
   // on screen. `coloured` is true when `lines` holds the coloured lines of
@@ -421,6 +425,7 @@
     scrollTop = scrolled;
     height = viewport.clientHeight;
     barWidth = viewport.offsetWidth - viewport.clientWidth;
+    barHeight = viewport.offsetHeight - viewport.clientHeight;
     app.sourceTop = Math.floor(scrolled / lineHeight) + 1;
     untrack(keepCursorInView);
   }
@@ -1598,10 +1603,9 @@
   // Works out at which byte of the file a line of the text on screen
   // starts.
   const lineStarts = new LineStarts();
-  // Tells the app where the caret is in the file. The row of file tabs
-  // shows its line, its column and its byte (FileTabs.svelte).
-  //
-  // `app.caret` is null while this view draws no caret.
+  // Where the caret is in the file, or null while this view draws no
+  // caret. CaretPlace.svelte shows it in the bottom right corner of the
+  // view.
   //   - With the Vim keys on, the view always draws a caret.
   //   - With them off, it draws one while the user types (`typing`).
   //
@@ -1615,14 +1619,10 @@
   //   - A file that cannot be changed was read with bytes that are not
   //     valid UTF-8. Its text does not say how many bytes it has, so no
   //     byte is given.
-  $effect(() => {
-    const path = relPath;
+  const place = $derived.by(() => {
     void [lines, textRev, edit?.rev, edit?.lineBreak];
     const count = lineCount;
-    if (!(vim || typing) || loading || problem || !count) {
-      app.caret = null;
-      return;
-    }
+    if (!(vim || typing) || loading || problem || !count) return null;
     const all = code();
     const line = Math.min(Math.max(1, cursor), count);
     const shownText = lineText(line);
@@ -1635,15 +1635,11 @@
         lineStarts.of(all, line - 1, made ? made.lineBreak.length : 1) +
         utf8Bytes(all[line - 1], 0, marksBefore(line) + at);
     }
-    app.caret = {
-      path,
+    return {
       line,
       column: columnOf(shownText, at, tabSizeOf(app.settings?.tabSize)),
       byte,
     };
-  });
-  $effect(() => () => {
-    app.caret = null;
   });
 
   // Tells the user why a key that changes the text did nothing.
@@ -2908,6 +2904,9 @@
       </div>
     {/if}
   </div>
+  {#if place}
+    <CaretPlace {place} right={barWidth} bottom={barHeight} />
+  {/if}
   {#if !problem && !loading && (bookmarks.length || pins.length || findTicks.length || useTicks.length)}
     <!-- The ticks are at the right edge of `frame`, outside the element
            that scrolls, so nothing in the code moves them. A press on a
