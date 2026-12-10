@@ -590,7 +590,7 @@ dependencies = [
 
 [[package]]
 name = "codjiva-app"
-version = "5.1.1"
+version = "5.1.2"
 dependencies = [
  "async-trait",
  "block2",
@@ -616,7 +616,7 @@ dependencies = [
 
 [[package]]
 name = "codjiva-build"
-version = "5.1.1"
+version = "5.1.2"
 dependencies = [
  "base64 0.22.1",
  "jsonschema",
@@ -627,7 +627,7 @@ dependencies = [
 
 [[package]]
 name = "codjiva-core"
-version = "5.1.1"
+version = "5.1.2"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -658,7 +658,7 @@ dependencies = [
 
 [[package]]
 name = "codjiva-nav"
-version = "5.1.1"
+version = "5.1.2"
 dependencies = [
  "globset",
  "ignore",
