@@ -5,6 +5,7 @@
   import { globList, hitParts, hitsByFile, searchSummary } from '$lib/search';
   import { app } from '$lib/state/app.svelte';
   import { search } from '$lib/state/search.svelte';
+  import Icon from './Icon.svelte';
 
   // The Search tab of the sidebar. It finds text in the files of the
   // workspace. From top to bottom it has a box for the text with four
@@ -34,7 +35,9 @@
   // The list. A click on a match shows it in the source view, with the
   // found text marked. The match that the source view is at is drawn as
   // chosen. The matches of one file can be closed by a click on the heading
-  // of the file, so that only the heading is left.
+  // of the file, so that only the heading is left. The button at the right
+  // of the sentence about the search does that for every file at once. It
+  // is shown while the list has at least one file.
   //
   // The box takes the keyboard focus when this tab appears, and whenever
   // `search.focusAsked` changes, which the key for "Find in files" does.
@@ -74,12 +77,38 @@
 
   const files = $derived(hitsByFile(search.hits));
 
-  // The files whose matches the user closed, by their path. Another text in
-  // the box opens every file again.
-  let closed = $state<Record<string, boolean>>({});
+  // Which files have their matches closed.
+  //   - `allClosed` is what the button at the right of the sentence about
+  //     the search last asked for: true after it closed every file, false
+  //     after it opened every file.
+  //   - `closedByFile` holds a file's path once the user has clicked that
+  //     file's heading since then. The value is true if the click closed
+  //     the file and false if it opened it.
+  // A file that is not in `closedByFile` follows `allClosed`. A search adds
+  // files to the list while it runs, and such a file is closed if the user
+  // has already closed every file.
+  let allClosed = $state(false);
+  let closedByFile = $state<Record<string, boolean>>({});
+  const isClosed = (path: string) => closedByFile[path] ?? allClosed;
+  const everyClosed = $derived(
+    files.length > 0 && files.every((file) => isClosed(file.path)),
+  );
+
+  function toggleFile(path: string) {
+    closedByFile[path] = !isClosed(path);
+  }
+
+  // Opens every file if all of them are closed. Otherwise closes every file.
+  function toggleAll() {
+    allClosed = !everyClosed;
+    closedByFile = {};
+  }
+
+  // Another text in the box opens every file again.
   $effect(() => {
     void search.query;
-    closed = {};
+    allClosed = false;
+    closedByFile = {};
   });
 
   // The sentence between the box and the list.
@@ -187,25 +216,38 @@
       />
     </div>
   {/if}
-  <p class="search-note" class:problem={!!search.problem} aria-live="polite">
-    {note}
-  </p>
+  <div class="search-head">
+    <p class="search-note" class:problem={!!search.problem} aria-live="polite">
+      {note}
+    </p>
+    {#if files.length}
+      {@const label = everyClosed ? 'Expand all files' : 'Collapse all files'}
+      <button
+        class="tb-btn tip-end"
+        data-tip={label}
+        aria-label={label}
+        onclick={toggleAll}
+        ><Icon name={everyClosed ? 'expand' : 'collapse'} /></button
+      >
+    {/if}
+  </div>
   <div class="search-results">
     {#each files as file (file.path)}
       {@const where = splitPath(file.path)}
+      {@const closed = isClosed(file.path)}
       <button
         class="nav-file"
         title={file.path}
-        aria-expanded={!closed[file.path]}
-        onclick={() => (closed[file.path] = !closed[file.path])}
+        aria-expanded={!closed}
+        onclick={() => toggleFile(file.path)}
       >
-        <span class="chev">{closed[file.path] ? '▸' : '▾'}</span>
+        <span class="chev">{closed ? '▸' : '▾'}</span>
         <span class="name">{where.name}</span>
         <span class="muted">{where.folder}</span>
         <span class="grow"></span>
         <span class="muted">{file.hits.length}</span>
       </button>
-      {#if !closed[file.path]}
+      {#if !closed}
         {#each file.hits as hit (`${hit.line}:${hit.column}`)}
           {@const parts = hitParts(hit)}
           <button

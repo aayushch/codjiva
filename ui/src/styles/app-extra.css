@@ -6238,7 +6238,8 @@ button.diff-hash:hover {
 /* ---------- finding text in the files (SearchPanel.svelte) ----------
    The Search tab of the sidebar: the box with its four buttons, the two
    fields for the files to include and exclude, one sentence about the
-   search, and the matches. Only the matches scroll. */
+   search with the button that closes or opens every file, and the matches.
+   Only the matches scroll. */
 .search-panel {
   flex: 1;
   min-height: 0;
@@ -6288,9 +6289,27 @@ button.diff-hash:hover {
   padding: 0 8px;
   font-size: calc(12px * var(--ui-scale));
 }
-.search-note {
+/* The sentence about the search, and at its right the button that closes or
+   opens every file of the list. The button is shown only while the list has
+   a file. The row is at least as tall as the button also while the button
+   is not shown, so the list does not move down when the button appears. The
+   right edge of the button is below the right edge of the last button
+   beside the box. */
+.search-head {
   flex: none;
-  margin: 8px 12px 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 24px;
+  margin: 4px 8px 0 12px;
+}
+.search-head .tb-btn {
+  flex: none;
+}
+.search-note {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
   font-size: calc(12px * var(--ui-scale));
   color: var(--muted);
 }

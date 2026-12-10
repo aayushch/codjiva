@@ -11945,6 +11945,34 @@ const words = async (locator) =>
   );
   await groups.first().click();
 
+  // The button at the right of the sentence about the search closes every
+  // file, and opens every file when all of them are closed.
+  const allGroups = page.locator('.search-head .tb-btn');
+  await allGroups.click();
+  check(
+    (await hits.count()) === 0 &&
+      (await groups.count()) === 2 &&
+      (await allGroups.getAttribute('aria-label')) === 'Expand all files',
+    'the button beside the sentence about the search closes every file and leaves the headings',
+    `${await hits.count()} rows`,
+  );
+  await shot('22a-search-closed');
+  await groups.nth(1).click();
+  check(
+    (await hits.count()) === 2 &&
+      (await allGroups.getAttribute('aria-label')) === 'Collapse all files',
+    'a file of the results can be opened alone after every file was closed',
+    `${await hits.count()} rows`,
+  );
+  await allGroups.click();
+  await allGroups.click();
+  check(
+    (await hits.count()) === 9 &&
+      (await allGroups.getAttribute('aria-label')) === 'Collapse all files',
+    'the button opens every file of the results when all of them are closed',
+    `${await hits.count()} rows`,
+  );
+
   // The three options.
   await box.fill('Batch');
   await option('Match case').click();
