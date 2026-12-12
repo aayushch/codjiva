@@ -3,6 +3,7 @@ import type { NavReference } from './ipc';
 import {
   byFile,
   hasPrototypes,
+  importAt,
   lineAsked,
   previewParts,
   splitPath,
@@ -105,5 +106,42 @@ describe('lineAsked', () => {
   it('reads nothing from text that is not a line number', () => {
     for (const text of ['', '0', '12a', '-3', '1.5', 'x'])
       expect(lineAsked(text, 100), text).toBeNull();
+  });
+});
+
+describe('importAt', () => {
+  it('finds the path of an include in quotes and in angle brackets', () => {
+    const quoted = '#include "base/Machine.h"';
+    expect(importAt(quoted, 12)).toEqual({
+      specifier: 'base/Machine.h',
+      start: 10,
+      end: 24,
+    });
+    expect(importAt('  #  include <plant/Valve.h>', 20)?.specifier).toBe(
+      'plant/Valve.h',
+    );
+  });
+
+  it('finds the path on its quotes and not outside them', () => {
+    const line = '#include "Gauge.h" // the dial';
+    expect(importAt(line, 9)?.specifier).toBe('Gauge.h');
+    expect(importAt(line, 17)?.specifier).toBe('Gauge.h');
+    expect(importAt(line, 3)).toBeNull();
+    expect(importAt(line, 22)).toBeNull();
+  });
+
+  it('finds the imports of other languages', () => {
+    expect(importAt("import { again } from './retry';", 25)?.specifier).toBe(
+      './retry',
+    );
+    expect(importAt("const fs = require('../lib/disk')", 22)?.specifier).toBe(
+      '../lib/disk',
+    );
+    expect(importAt('@import "theme.css";', 10)?.specifier).toBe('theme.css');
+  });
+
+  it('finds nothing in text in quotes that is not an import', () => {
+    expect(importAt('const name = "base/Machine.h";', 16)).toBeNull();
+    expect(importAt('print("#include")', 9)).toBeNull();
   });
 });

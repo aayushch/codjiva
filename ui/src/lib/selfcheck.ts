@@ -14,6 +14,7 @@ import { nextSearchTicket } from './source-file';
 import { app } from './state/app.svelte';
 import { diffs } from './state/diffs.svelte';
 import { edits } from './state/edits.svelte';
+import { lsp } from './state/lsp.svelte';
 import { terminals } from './state/terminals.svelte';
 
 // A skipped check could not be carried out in this environment. It does not
@@ -874,6 +875,8 @@ async function gitTour(
 //   - The diff view must show lines that were added or removed, for what is
 //     not committed.
 //   - In two columns it must have a column for each version.
+//   - The parts of the changed lines that differ must be marked, and a
+//     name of the committed version must be looked up (`diffLinesTour`).
 //   - "Older" must then show the newest commit of the file, named by the
 //     start of its hash.
 // A workspace that is not inside a git repository, or that has no modified
@@ -908,6 +911,7 @@ async function diffTour(
   record('the changes are shown in two columns', !!columns);
   await sleep(300);
   await shot('09b-diff-split');
+  await diffLinesTour(record, skip, shot);
   app.diffSplit = split;
   if (!diffs.hasOlder)
     skip('Older shows the commit before', 'the file has no commit');
@@ -927,6 +931,96 @@ async function diffTour(
     await shot('09c-diff-commit');
   }
   app.toggleDiff();
+}
+
+// Checks what the diff view shows inside its lines, while it has the
+// changes that are not committed on screen in two columns.
+//   - The parts of the changed lines that differ must be marked in the
+//     page, when the core finds any. The report says how long the core
+//     took to compare the two versions with those parts.
+//   - A name of the old version, which is the file as the last commit has
+//     it, must become the selected name, and its uses must be marked in
+//     the left column. The tour takes the first name it finds on the old
+//     lines of the first change and on the three lines around them. The
+//     report says how long the lookup and the search for references took.
+// A file that has no committed version skips both checks.
+async function diffLinesTour(
+  record: (name: string, ok: boolean, detail?: string) => void,
+  skip: (name: string, detail: string) => void,
+  shot: (name: string) => Promise<void>,
+) {
+  const wordsName = 'the parts of changed lines that differ are marked';
+  const nameName = 'a name of the committed version is looked up';
+  const sides = diffs.sides;
+  const old = sides?.old ?? null;
+  if (!sides || !old) {
+    skip(wordsName, 'the file has no committed version');
+    skip(nameName, 'the file has no committed version');
+    return;
+  }
+  const wordsWere = app.diffWords;
+  app.diffWords = true;
+  const started = performance.now();
+  const diff = await api.gitFileDiff(old, sides.new, false, true);
+  const compared = Math.round(performance.now() - started);
+  const oldParts = (diff.words?.old.length ?? 0) / 3;
+  const newParts = (diff.words?.new.length ?? 0) / 3;
+  const summary =
+    `${diff.hunks.length} runs of changed lines, ${oldParts} old parts, ` +
+    `${newParts} new parts, compared in ${compared} ms`;
+  if (oldParts + newParts === 0) skip(wordsName, summary);
+  else {
+    const marked = await until(
+      () => document.querySelector('.diff-line .diff-word'),
+      4000,
+    );
+    record(wordsName, !!marked, summary);
+  }
+  await shot('09d-diff-words');
+  app.diffWords = wordsWere;
+
+  // The first name on the old lines around the first change.
+  const first = diff.hunks[0];
+  const oldLines = diff.oldText.split('\n');
+  let found: { line: number; column: number; lookup: NavLookup } | null = null;
+  let lookedUp = 0;
+  if (first) {
+    const from = Math.max(1, first.oldStart - 3);
+    const to = Math.min(oldLines.length, first.oldStart + first.oldLines + 3);
+    for (let line = from; line <= to && !found; line++) {
+      for (const match of oldLines[line - 1].matchAll(/[A-Za-z_]\w{2,}/g)) {
+        const asked = performance.now();
+        const lookup = await api.navLookupVersion(old, line, match.index);
+        lookedUp = Math.round(performance.now() - asked);
+        if (!lookup) continue;
+        found = { line, column: match.index, lookup };
+        break;
+      }
+    }
+  }
+  if (!found) return skip(nameName, 'no name on the lines of the first change');
+  await app.findReferencesIn(old, found.line, found.column);
+  const searching = performance.now();
+  const symbol = await until(() => {
+    const now = app.symbol;
+    return now?.search === 'done' ? now : null;
+  }, 20000);
+  const searched = Math.round(performance.now() - searching);
+  const use = await until(
+    () => document.querySelector('.diff-pane[data-column="old"] .diff-use'),
+    4000,
+  );
+  const listed = !!document.querySelector('.inspector .symbol-panel');
+  record(
+    nameName,
+    !!symbol && !!use && listed,
+    `${found.lookup.name} on line ${found.line} of ${old.path}: ` +
+      `basis ${found.lookup.basis}, ` +
+      `${found.lookup.definitions.length} definitions in ${lookedUp} ms, ` +
+      `${symbol?.references.length ?? 0} references in ${searched} ms`,
+  );
+  await shot('09e-diff-name');
+  app.clearSymbol();
 }
 
 // Tries code navigation in the source view that is on screen.
@@ -1625,6 +1719,7 @@ type SelfCheckConfig = {
   edit: boolean;
   storm: boolean;
   terminal: boolean;
+  lsp: string | null;
 };
 
 // Measures how long the app takes to answer, from the moment it is
@@ -1805,6 +1900,301 @@ async function stormTour(
     );
     edits.close(large);
   }
+}
+
+// The tour of the language server (`config.lsp`), for a workspace whose
+// language has a language server installed on this computer. `file` is a
+// source file of that workspace, and `probe` has been measuring since
+// before the folder was opened.
+//
+// What the tour does, in this order.
+//   - It shows the source of `file` and waits until the app has found a
+//     server for it, the server has read the project and it has been
+//     ready for a second.
+//   - It looks for a name the file declares and uses on a later line. At
+//     that use it asks the server what the name is and what can be typed
+//     after its first two letters, and has the core look the name up and
+//     search for its references, which asks the server first.
+//   - With `storm` true, it has a command add a line to every file of
+//     the workspace that has the ending of `file`, and waits until the
+//     source view shows that line in `file`. It records how long the
+//     window took to answer while the files changed. This changes the
+//     files.
+//   - It types TYPED_MISTAKE at the end of the last line, one character
+//     at a time, as a user does, and waits until the server reports
+//     something on that line and the view underlines it. After the step
+//     before, this also shows that the server has the text the file has
+//     on disk now.
+//   - It drops the typed text without saving, so that the app can quit.
+// The details of the checks say how long each step took. The last check
+// is how long the window took to answer in all that time. The limit for
+// that is the one of `stormTour`.
+const TYPED_MISTAKE = ' notDefinedAnywhere';
+// The line the tour adds to every file when `storm` is true: a comment in
+// the language of the file.
+const ADDED_BY_TOUR = 'added by the self-check';
+async function lspTour(
+  file: string,
+  probe: ReturnType<typeof answerProbe>,
+  record: (name: string, ok: boolean, detail?: string) => void,
+  shot: (name: string) => Promise<void>,
+  storm: boolean,
+) {
+  const since = (began: number) =>
+    `${Math.round(performance.now() - began)} ms`;
+  await app.selectFile(file);
+  await app.setTab('source');
+  const shown = await until(() =>
+    document.querySelector<HTMLElement>('.source-line[data-line="1"]'),
+  );
+  if (!shown) return record('the source of the file is shown', false, file);
+
+  const began = performance.now();
+  const found = await until(() => {
+    const server = lsp.serverOf(file);
+    return server && server.phase !== 'detecting' ? server : null;
+  }, 60000);
+  const installed = !!found && found.phase !== 'missing';
+  let foundDetail = 'the app did not finish looking';
+  if (found)
+    foundDetail = `${found.label}: ${found.server ?? 'none'} ${found.version ?? ''}, after ${since(began)}`;
+  record('a language server is found for the file', installed, foundDetail);
+  if (!installed) return;
+  const ready = await until(
+    () => lsp.serverOf(file)?.phase === 'ready',
+    180000,
+  );
+  const state = lsp.serverOf(file);
+  record(
+    'the server has read the project',
+    !!ready,
+    `${state?.phase} ${state?.detail ?? ''}, ${since(began)} after the file was shown`,
+  );
+  if (!ready) return;
+  // A server can start more work right after it has read the project,
+  // such as building its index, and says that it is not ready while that
+  // runs. The core asks a server where a name is defined only while it
+  // is ready. So the tour goes on when the server has been ready for a
+  // whole second.
+  let readySince = performance.now();
+  await until(() => {
+    if (lsp.serverOf(file)?.phase !== 'ready') readySince = performance.now();
+    return performance.now() - readySince > 1000;
+  }, 120000);
+  record(
+    'the server stays ready',
+    lsp.serverOf(file)?.phase === 'ready',
+    `${since(began)} after the file was shown`,
+  );
+
+  // A name the file declares and uses again on a later line.
+  const content = await api.fileRead(file);
+  const lines = content.text.split('\n');
+  // The words that stand in front of a declared name in the languages
+  // that have a language server.
+  const starts =
+    'func|fn|def|function|class|struct|type|const|let|var|int|void';
+  const declared = new RegExp(`\\b(?:${starts})\\s+([A-Za-z_]\\w{3,})`);
+  let use: { name: string; line: number; column: number } | null = null;
+  for (let at = 0; at < lines.length && !use; at++) {
+    const name = lines[at].match(declared)?.[1];
+    if (!name) continue;
+    const word = new RegExp(`\\b${name}\\b`);
+    for (let later = at + 1; later < lines.length; later++) {
+      const column = lines[later].search(word);
+      if (column < 0) continue;
+      use = { name, line: later + 1, column };
+      break;
+    }
+  }
+  if (!use) {
+    record(
+      'the file declares a name and uses it on a later line',
+      false,
+      `${lines.length} lines`,
+    );
+  } else {
+    const where = `${use.name} at ${use.line}:${use.column}`;
+    let asked = performance.now();
+    const hover = await lsp.hover(file, use.line, use.column).catch(() => null);
+    record(
+      'the server says what a name is',
+      !!hover?.text,
+      `${where}, ${since(asked)}: ${hover?.text.slice(0, 100).replace(/\s+/g, ' ') ?? 'nothing'}`,
+    );
+    asked = performance.now();
+    const fits = await lsp
+      .completion(file, use.line, use.column + 2, use.name.slice(0, 2), null)
+      .catch(() => null);
+    record(
+      'the server says what can be typed after the first letters of a name',
+      !!fits?.items.length,
+      `${fits?.items.length ?? 0} entries, ${since(asked)}: ${fits?.items
+        .slice(0, 4)
+        .map((item) => item.label)
+        .join(', ')}`,
+    );
+    asked = performance.now();
+    const lookup = await api
+      .navLookup(file, use.line, use.column)
+      .catch(() => null);
+    record(
+      'a lookup of the name is answered by the server',
+      lookup?.basis === 'server' || lookup?.basis === 'scope',
+      `${where}, ${since(asked)}: basis ${lookup?.basis}, ${lookup?.definitions.length ?? 0} definitions`,
+    );
+    // The reports of the search can arrive a moment after the command
+    // itself has answered.
+    asked = performance.now();
+    let done: { total: number; server: boolean } | null = null;
+    await api
+      .navReferences(file, use.line, use.column, (event) => {
+        if (event.type === 'done') done = event;
+      })
+      .catch(() => {});
+    const outcome = await until(() => done, 5000);
+    let referencesDetail = 'the search did not end';
+    if (outcome) {
+      const from = outcome.server ? 'the server' : 'the search of the app';
+      referencesDetail = `${outcome.total} references, from ${from}, ${since(asked)}`;
+    }
+    record(
+      'the references of the name are found',
+      !!outcome && outcome.total > 0,
+      referencesDetail,
+    );
+  }
+
+  if (storm) {
+    probe.read();
+    const ending = file.slice(file.lastIndexOf('.') + 1);
+    const comment = `${ending === 'py' ? '#' : '//'} ${ADDED_BY_TOUR}`;
+    const lastText = () => {
+      const all = document.querySelectorAll('.source-line .source-text');
+      return all[all.length - 1]?.textContent ?? '';
+    };
+    const stormBegan = performance.now();
+    const output = await api.logCommandStart(
+      `find . -type f -name '*.${ending}' -not -path './.*' ` +
+        `-not -path '*/node_modules/*' -not -path './target/*' | ` +
+        `while read f; do echo '${comment}' >> "$f"; done`,
+      '',
+    );
+    // The command has ended when the core says it is not running.
+    let ended = false;
+    while (!ended && performance.now() - stormBegan < 120000) {
+      await sleep(200);
+      ended = !(await api.logCommandStatus(output))?.running;
+    }
+    const changed = since(stormBegan);
+    const drawn = await until(() => lastText() === comment, 30000);
+    record(
+      'the source view shows the file as it is on disk after every file changed',
+      ended && !!drawn,
+      `the files had changed after ${changed}, the view showed the new line after ${since(stormBegan)}`,
+    );
+    // The reports of the changes keep arriving for a moment after the
+    // last file was written, and the server reads the files again.
+    await sleep(15000);
+    const during = probe.read();
+    record(
+      'the app keeps answering while every file changes and the language server is running',
+      during.answer < STORM_ANSWER_LIMIT && during.pause < STORM_ANSWER_LIMIT,
+      `longest answer ${during.answer} ms, longest pause of the page ${during.pause} ms, ` +
+        `the page was shown ${during.shown}% of the time, server: ${lsp.serverOf(file)?.phase}`,
+    );
+  }
+
+  // Typing, as a user does: a click behind the end of the last line, then
+  // one `input` event of the text field for each character. The last
+  // line of the file is in the page when the file is short. A longer file
+  // is typed into at the last line that is in the page.
+  // With `storm` true, the last line is the comment the tour added, and
+  // text typed into a comment is no mistake. The line above it is typed
+  // into then.
+  const rows = document.querySelectorAll<HTMLElement>('.source-line');
+  let fromEnd = 1;
+  if (storm) fromEnd = 2;
+  const row = rows[rows.length - fromEnd];
+  const number = Number(row?.dataset.line);
+  const code = row?.querySelector('.source-text');
+  if (!row || !code) return record('a line of the file is in the page', false);
+  const before = lsp.marksIn(file, number, number).length;
+  const box = code.getBoundingClientRect();
+  const at = {
+    bubbles: true,
+    cancelable: true,
+    button: 0,
+    detail: 1,
+    clientX: box.right + 6,
+    clientY: box.top + box.height / 2,
+  };
+  window.getSelection()?.removeAllRanges();
+  for (const kind of ['mousedown', 'mouseup', 'click'])
+    row.dispatchEvent(new MouseEvent(kind, at));
+  const field = await until(
+    () => document.querySelector<HTMLTextAreaElement>('.source-field'),
+    5000,
+  );
+  if (!field) return record('a click in the code starts typing', false);
+  let slowestKey = 0;
+  for (const character of TYPED_MISTAKE) {
+    field.value += character;
+    field.setSelectionRange(field.value.length, field.value.length);
+    const keyBegan = performance.now();
+    field.dispatchEvent(
+      new InputEvent('input', {
+        bubbles: true,
+        inputType: 'insertText',
+        data: character,
+      }),
+    );
+    slowestKey = Math.max(slowestKey, performance.now() - keyBegan);
+    await sleep(40);
+  }
+  const typed = performance.now();
+  // The server may report the letters typed so far while the tour is
+  // still typing. The check waits for a report about the whole word.
+  const reported = await until(() => {
+    const marks = lsp
+      .marksIn(file, number, number)
+      .filter((mark) => mark.line === number);
+    return marks.length > before ? marks : null;
+  }, 30000);
+  let reportedDetail = `nothing on line ${number} within 30 s`;
+  if (reported) {
+    const first = reported[0];
+    reportedDetail = `line ${number}, ${since(typed)} after the last key: ${first.severity}: ${first.message.slice(0, 120)}`;
+  }
+  record(
+    'the server reports the typed mistake on its line',
+    !!reported,
+    reportedDetail,
+  );
+  await sleep(300);
+  const underlined = [
+    'lsp-error',
+    'lsp-warning',
+    'lsp-info',
+    'lsp-hint',
+  ].filter((name) => CSS.highlights.has(name));
+  record(
+    'the view underlines what the server reported',
+    !reported || underlined.length > 0,
+    `${underlined.join(', ') || 'no mark'}; the slowest key took ${Math.round(slowestKey)} ms`,
+  );
+  await shot('60-lsp-mistake');
+
+  // The typed text is dropped, so that the app can quit without asking.
+  edits.close(file);
+  await sleep(500);
+  const measured = await probe.stop();
+  record(
+    'the app keeps answering while the language server works',
+    measured.answer < STORM_ANSWER_LIMIT && measured.pause < STORM_ANSWER_LIMIT,
+    `longest answer ${measured.answer} ms, longest pause of the page ${measured.pause} ms, ` +
+      `the page was shown ${measured.shown}% of the time`,
+  );
 }
 
 // How many lines the tour of the terminal has a command print to measure
@@ -2028,6 +2418,11 @@ async function runSelfCheck(config: SelfCheckConfig): Promise<void> {
       await until(() => document.visibilityState === 'visible', 10000);
       await app.openWorkspace(config.workspace);
       await terminalTour(record, shot);
+    } else if (config.workspace && config.lsp) {
+      await until(() => document.visibilityState === 'visible', 10000);
+      const probe = answerProbe();
+      await app.openWorkspace(config.workspace);
+      await lspTour(config.lsp, probe, record, shot, config.storm);
     } else if (config.workspace && config.storm) {
       // The pauses of the page are measured only while the page is shown,
       // so the folder is opened once the window is on screen.

@@ -38,6 +38,16 @@
 # and reports how long the window took to answer meanwhile. It leaves `sleep 987654` running in a
 # terminal when the app quits, and fails if that program is still there afterwards.
 #
+# LSP names a source file of the workspace whose language has a language server installed on
+# this computer, such as gopls for a Go file. The tour then checks the language server with
+# that file, in place of the tour of the app's views: it waits until the server has read the
+# project, types a mistake at the end of the first line and waits for the server to report
+# it, asks what a name is and what can be typed, and looks a name up. It reports how long each
+# took and how long the window paused meanwhile. The typed text is not saved. The server can
+# write its own files into the workspace, so use a folder you do not care about. With STORM=1
+# as well, the tour also adds a line to every file of the workspace that has the same ending,
+# while the server is running, and reports how long the window paused. This changes the files.
+#
 # SETTINGS names a settings file for the run to start with, for example to pick a model.
 # NO_BUILD=1 runs the app as it was last built.
 set -euo pipefail
@@ -74,6 +84,9 @@ if [ -n "${STORM:-}" ]; then
 fi
 if [ -n "${TERMINAL:-}" ]; then
   export CODJIVA_SELFCHECK_TERMINAL="$TERMINAL"
+fi
+if [ -n "${LSP:-}" ]; then
+  export CODJIVA_SELFCHECK_LSP="$LSP"
 fi
 if [ -n "${REPLAY:-}" ]; then
   export CODJIVA_REPLAY_DIR="$(cd "$REPLAY" && pwd)"

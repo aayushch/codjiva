@@ -281,6 +281,94 @@ export class Editor<Buffer extends LineBuffer = EditBuffer> {
     });
   }
 
+  // Makes the changes of a completion the user chose (see `LspCompletion`
+  // in ipc/types.ts). On the line of the caret, the characters from
+  // `column` up to `endColumn` are replaced with `text`, and the caret
+  // goes to the end of `text`. Each entry of `extra` is one more change
+  // somewhere else in the text, such as the line that imports what was
+  // completed. The lines of `extra` are counted from 1.
+  //
+  // All of it is one step of undo. Without the Vim keys, what the user
+  // typed in front of the completion is a step of its own, so one undo
+  // brings back the typed letters.
+  //
+  // The changes are made from the last place in the text to the first.
+  // A change then never moves a place where a change is still to be
+  // made. A change in front of the caret moves the caret with its text.
+  // An entry of `extra` that names a line the text does not have is left
+  // out.
+  complete(
+    column: number,
+    endColumn: number,
+    text: string,
+    extra: readonly {
+      line: number;
+      column: number;
+      endLine: number;
+      endColumn: number;
+      text: string;
+    }[],
+  ) {
+    if (!this.vim) this.buffer.finish(this.pos);
+    this.buffer.start(this.pos);
+    const caretLine = this.pos.line;
+    const changes = extra.map((one) => ({
+      line: one.line - 1,
+      column: one.column,
+      endLine: one.endLine - 1,
+      endColumn: one.endColumn,
+      text: one.text,
+      main: false,
+    }));
+    changes.push({
+      line: caretLine,
+      column,
+      endLine: caretLine,
+      endColumn,
+      text,
+      main: true,
+    });
+    changes.sort((a, b) => b.line - a.line || b.column - a.column);
+    // Where the caret goes. It is set by the change on the line of the
+    // caret, and every change made after that one, which is in front of
+    // it in the text, moves it.
+    let caret: Pos | null = null;
+    for (const change of changes) {
+      const known =
+        change.line >= 0 &&
+        change.line <= change.endLine &&
+        change.endLine < this.lines.length;
+      if (!known) continue;
+      const before = this.lines[change.line].slice(0, change.column);
+      const after = this.lines[change.endLine].slice(change.endColumn);
+      const pieces = change.text.split(/\r?\n/);
+      const last = pieces.length - 1;
+      // The column after the last character of `change.text` in the
+      // line it ends on.
+      let textEnd = pieces[last].length;
+      if (last === 0) textEnd += before.length;
+      pieces[0] = before + pieces[0];
+      pieces[last] += after;
+      this.buffer.replace(
+        change.line,
+        change.endLine - change.line + 1,
+        pieces,
+      );
+      if (change.main) {
+        caret = { line: change.line + last, col: textEnd };
+        continue;
+      }
+      if (!caret || change.endLine > caret.line) continue;
+      // The caret was on the last line of this change, behind the
+      // characters it replaced: it keeps its distance from them.
+      if (change.endLine === caret.line)
+        caret.col = textEnd + caret.col - change.endColumn;
+      caret.line += last - (change.endLine - change.line);
+    }
+    if (caret) this.place(caret);
+    if (!this.vim) this.buffer.finish(this.pos);
+  }
+
   // The Tab key: puts in `step`, which is a tab character or the spaces
   // of one level of indentation (see `tabStep` in SourceView.svelte).
   // Spaces are added up to the next column that is a multiple of their

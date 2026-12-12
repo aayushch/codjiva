@@ -27,6 +27,16 @@
 //!   - `text`: the file's language has no parser here. Definitions are found
 //!     with a regular expression and uses by searching for the word.
 //!
+//! An earlier version of a file. [`lookup_in`] and [`references_in`] answer
+//! the same questions about a name in a text that is not on disk, such as
+//! the version of a file that a commit has. The index knows only the files
+//! on disk, so the definitions and references they find elsewhere are
+//! places in the workspace as it is now.
+//!
+//! A fourth level, `server`, is not found by this crate. The app can ask a
+//! language server of the user's, which knows the types, and [`narrowed`]
+//! and [`references_at`] put its places into the answers of this crate.
+//!
 //! Nothing here runs code of the workspace, starts another program, writes a
 //! file or uses the network.
 //!
@@ -41,18 +51,21 @@ mod lookup;
 mod plain;
 mod refs;
 mod search;
+mod server;
 mod syntax;
 mod text;
 
 pub use grammar::{family_of, has_grammar};
+pub use index::Parsed;
 pub use index::{
     definitions_of, extents_of, Extent, Index, IndexedDef, OutlineEntry,
     SymbolHit,
 };
-pub use lookup::{lookup, Basis, Group, Lookup, Span, Target};
-pub use refs::{references, Reference, RefsEvent};
+pub use lookup::{lookup, lookup_in, Basis, Group, Lookup, Span, Target};
+pub use refs::{references, references_in, Reference, RefsEvent};
 pub use search::{
     file_filter, search_text, text_pattern, BadGlob, FileFilter, TextEvent,
     TextHit, TextPattern, TextQuery, MAX_TEXT_HITS,
 };
+pub use server::{narrowed, references_at, Place};
 pub use syntax::{Kind, Role};

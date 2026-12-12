@@ -43,20 +43,28 @@ pub struct Reference {
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum RefsEvent {
-    /// More references, in the order they should be listed.
+    /// More references, in the order they should be listed. `server` is
+    /// true when they are places a language server gave, as for `Done`.
     #[serde(rename_all = "camelCase")]
-    Found { references: Vec<Reference> },
+    Found {
+        references: Vec<Reference>,
+        server: bool,
+    },
     /// The search has ended. `total` is the number of references reported
     /// and `files` the number of files they are in. `exact` is true when
     /// the name is local to a function, so the list is all of its uses and
     /// nothing else. `truncated` is true when the search stopped at
-    /// [`MAX_REFERENCES`] and there may be more.
+    /// [`MAX_REFERENCES`] and there may be more. `server` is true when the
+    /// references are the places a language server gave (see
+    /// [`crate::references_at`]), and false when this crate searched for
+    /// them.
     #[serde(rename_all = "camelCase")]
     Done {
         total: usize,
         files: usize,
         exact: bool,
         truncated: bool,
+        server: bool,
     },
 }
 
@@ -113,18 +121,66 @@ pub fn references(
     cancel: &AtomicBool,
     report: &mut dyn FnMut(RefsEvent),
 ) {
+    let Some(parsed) = index.parsed(path) else {
+        return report(RefsEvent::Done {
+            total: 0,
+            files: 0,
+            exact: false,
+            truncated: false,
+            server: false,
+        });
+    };
+    search(index, path, &parsed, true, line, column, cancel, report)
+}
+
+/// The same as [`references`], for a name in a text that is not the file
+/// on disk: an earlier version of the file at `path`, as a commit has it.
+/// `parsed` is that text, read by [`Parsed::new`].
+///
+/// The references are of two kinds.
+///   - For a parameter or a local variable, they are places in `parsed`,
+///     and the last report has `exact` true.
+///   - For any other name, they are places in the files of the workspace
+///     as they are on disk now, the file at `path` among them when it
+///     exists. No reference is a place in `parsed` then.
+pub fn references_in(
+    index: &Index,
+    path: &str,
+    parsed: &Parsed,
+    line: u32,
+    column: u32,
+    cancel: &AtomicBool,
+    report: &mut dyn FnMut(RefsEvent),
+) {
+    search(index, path, parsed, false, line, column, cancel, report)
+}
+
+/// Does the work of [`references`] and [`references_in`]. `parsed` is the
+/// text the name was clicked in. `on_disk` is true when that text is the
+/// file at `path` as it is on disk, so that the file is not read again.
+#[allow(clippy::too_many_arguments)]
+fn search(
+    index: &Index,
+    path: &str,
+    parsed: &Parsed,
+    on_disk: bool,
+    line: u32,
+    column: u32,
+    cancel: &AtomicBool,
+    report: &mut dyn FnMut(RefsEvent),
+) {
     let done = |total, files, exact, truncated| RefsEvent::Done {
         total,
         files,
         exact,
         truncated,
+        server: false,
     };
-    let (Some(family), Some(parsed)) = (family_of(path), index.parsed(path))
-    else {
+    let Some(family) = family_of(path) else {
         return report(done(0, 0, false, false));
     };
     let text = parsed.text();
-    let name = match pointed_at(&parsed, line, column) {
+    let name = match pointed_at(parsed, line, column) {
         Pointed::Nothing => return report(done(0, 0, false, false)),
         Pointed::Word(range) => text[range].to_string(),
         Pointed::Name(Named {
@@ -160,7 +216,10 @@ pub fn references(
                     })
                     .collect();
                 let total = found.len();
-                report(RefsEvent::Found { references: found });
+                report(RefsEvent::Found {
+                    references: found,
+                    server: false,
+                });
                 return report(done(total, 1, true, false));
             }
             name
@@ -192,8 +251,8 @@ pub fn references(
                 .map(|file| {
                     // The file on screen is parsed already. Every other
                     // file is parsed only if it holds the word at all.
-                    if file.as_str() == path {
-                        return in_file(file, &parsed, &name);
+                    if on_disk && file.as_str() == path {
+                        return in_file(file, parsed, &name);
                     }
                     read_text(&index.root().join(file))
                         .filter(|text| finder.is_in(text.as_bytes()))
@@ -217,7 +276,10 @@ pub fn references(
         references.truncate(room);
         total += references.len();
         if !references.is_empty() {
-            report(RefsEvent::Found { references });
+            report(RefsEvent::Found {
+                references,
+                server: false,
+            });
         }
         if truncated || total >= MAX_REFERENCES {
             return report(done(total, files_with, false, true));

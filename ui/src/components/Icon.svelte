@@ -46,6 +46,7 @@
     | 'pilcrow'
     | 'log'
     | 'ignore-space'
+    | 'changed-words'
     | 'branch'
     | 'files'
     | 'search-text'
@@ -147,6 +148,9 @@
     // The sign for a space (an open box) with a line through it: ignore
     // changes to spaces.
     'ignore-space': 'M2.5 8v3.5h11V8 M4.5 2.5l7 7',
+    // Two lines of text, with a box around a part of the second one:
+    // highlight the part of a changed line that differs.
+    'changed-words': 'M2.5 4.5h11 M2.5 10.5h3 M8 8h5.5v5H8z',
     // Two pages, one behind the other, each with a folded corner: the files
     // of the folder.
     files: 'M6 4.5h4.5l3 3v7H6z M10.5 4.5v3h3 M6 11.5H2.5v-10H7l2 2',

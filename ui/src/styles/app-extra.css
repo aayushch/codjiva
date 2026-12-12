@@ -1220,7 +1220,9 @@ html.dragging-handle iframe {
 
 /* The tick of a part of the file that holds a line the syntax paints as
    an error or a warning. These ticks have a lane of their own, left of
-   the lane of the uses of the selected name. */
+   the lane of the uses of the selected name. SourceView.svelte draws the
+   ticks of the errors and warnings of a language server in the same lane
+   and with the same colours. */
 .source-tick.level {
   right: 48px;
   width: 5px;
@@ -1953,6 +1955,134 @@ button.log-command:hover {
 ::highlight(nav-link) {
   color: var(--accent);
   text-decoration: underline;
+}
+/* What the language server of a file found in the code (the diagnostics
+   of SourceView.svelte). An error and a warning have a wavy line under
+   them in the colours a log paints errors and warnings with. A note has
+   a wavy line in the accent colour, and a hint a dotted line. */
+::highlight(lsp-error) {
+  text-decoration: underline wavy var(--lp-error);
+}
+::highlight(lsp-warning) {
+  text-decoration: underline wavy var(--lp-warn);
+}
+::highlight(lsp-info) {
+  text-decoration: underline wavy var(--accent);
+}
+::highlight(lsp-hint) {
+  text-decoration: underline dotted var(--muted);
+}
+/* The card of the language server (LspCard.svelte). It is placed in the
+   window by the component, and is as wide as its text needs, up to the
+   width SourceView.svelte keeps free for it (`CARD_WIDTH`). A long text
+   scrolls inside the card. Its text can be selected. */
+.lsp-card {
+  position: fixed;
+  z-index: 20;
+  max-width: 560px;
+  max-height: 320px;
+  overflow: auto;
+  padding: 8px 12px;
+  border: 1px solid var(--shell-border);
+  border-radius: 8px;
+  background: var(--shell-bar);
+  box-shadow: 0 6px 18px var(--drop);
+  font-size: calc(12px * var(--ui-scale));
+  line-height: 1.5;
+  color: var(--ink);
+  user-select: text;
+  -webkit-user-select: text;
+}
+/* One error, warning, note or hint in the card. The bar at its left edge
+   has the colour of the line under the code. */
+.lsp-card-mark {
+  padding-left: 8px;
+  border-left: 3px solid var(--muted);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.lsp-card-mark + .lsp-card-mark {
+  margin-top: 6px;
+}
+.lsp-card-mark.error {
+  border-left-color: var(--lp-error);
+}
+.lsp-card-mark.warning {
+  border-left-color: var(--lp-warn);
+}
+.lsp-card-mark.info {
+  border-left-color: var(--accent);
+}
+.lsp-card-origin {
+  margin-left: 6px;
+  color: var(--muted);
+}
+.lsp-card-rule {
+  margin: 8px -12px;
+  border-top: 1px solid var(--shell-border);
+}
+.lsp-card-code,
+.lsp-card-text {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.lsp-card-code {
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: var(--source-font-size, 13px);
+  color: var(--second);
+}
+.lsp-card-code + .lsp-card-text,
+.lsp-card-text + .lsp-card-text,
+.lsp-card-text + .lsp-card-code,
+.lsp-card-code + .lsp-card-code {
+  margin-top: 6px;
+}
+/* The list of what can be typed at the caret (CompletionList.svelte). It
+   is placed in the window by the component. It is at most 200 pixels
+   tall, which SourceView.svelte knows as `COMPLETION_HEIGHT`, and scrolls
+   when it has more entries than fit. */
+.completion-list {
+  position: fixed;
+  z-index: 20;
+  min-width: 220px;
+  max-width: 520px;
+  max-height: 200px;
+  overflow-y: auto;
+  padding: 4px;
+  border: 1px solid var(--shell-border);
+  border-radius: 6px;
+  background: var(--shell-bar);
+  box-shadow: 0 6px 18px var(--drop);
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: calc(12px * var(--ui-scale));
+  color: var(--ink);
+}
+/* One entry: what is typed on the left, and its type or its kind on the
+   right, cut short when the two do not fit. */
+.completion-item {
+  display: flex;
+  align-items: baseline;
+  gap: 16px;
+  padding: 2px 8px;
+  border-radius: 4px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.completion-item.on {
+  background: color-mix(in srgb, var(--main) 24%, transparent);
+  color: var(--second);
+}
+.completion-label {
+  flex: none;
+}
+.completion-detail {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: right;
+  color: var(--muted);
 }
 .source.linking {
   cursor: pointer;
@@ -5784,6 +5914,24 @@ button.diff-hash:hover {
 }
 .diff-line.removed {
   background: color-mix(in srgb, var(--git-deleted) 19%, transparent);
+}
+/* The parts of a changed line that differ between the two versions, while
+   "Highlight changed words" is on. They have a stronger green or red than
+   the row they are in, which keeps its own colour around them. A part that
+   runs across the colours of the code is several elements that touch, so
+   the corners are square and no gap shows between them. */
+.diff-line.added .diff-word {
+  background: color-mix(in srgb, var(--git-added) 34%, transparent);
+}
+.diff-line.removed .diff-word {
+  background: color-mix(in srgb, var(--git-deleted) 36%, transparent);
+}
+/* The uses of the name that was selected in the diff view, in the colour
+   the source view gives the uses of a selected name
+   (`::highlight(nav-use)`). */
+.diff-use {
+  background-color: color-mix(in srgb, var(--second) 22%, transparent);
+  border-radius: 2px;
 }
 /* A row of a two-column view whose line is only in the other column. */
 .diff-line.blank {

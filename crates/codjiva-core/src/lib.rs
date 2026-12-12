@@ -22,6 +22,7 @@ pub mod lines;
 pub mod log_info;
 pub mod log_watch;
 pub mod logs;
+pub mod lsp;
 pub mod names;
 pub mod poll;
 pub mod prompts;
@@ -40,6 +41,7 @@ pub mod threads;
 pub mod timing;
 pub mod util;
 pub mod watch;
+pub mod word_diff;
 pub mod workspace;
 
 /// Code navigation: where a name is defined and where it is used. It is a

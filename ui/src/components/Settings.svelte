@@ -4,6 +4,7 @@
   import { SHORTCUT_GROUPS } from '$lib/shortcuts';
   import { TAB_SIZES, tabSizeOf } from '$lib/whitespace';
   import { app, codeFontSize, TEXT_SIZES } from '$lib/state/app.svelte';
+  import { lsp } from '$lib/state/lsp.svelte';
   import { updater } from '$lib/state/updater.svelte';
   import ApiProviders from './ApiProviders.svelte';
   import LogSyntaxSettings from './LogSyntaxSettings.svelte';
@@ -35,6 +36,12 @@
       'Source code',
       'How the source view writes the files you change, and how files ' +
         'open in your own editor.',
+    ],
+    [
+      'servers',
+      'Language servers',
+      'Errors, types and completion in the source view come from the ' +
+        'language servers installed on this computer.',
     ],
     [
       'logs',
@@ -104,6 +111,18 @@
     ['spaces', 'Spaces'],
     ['tabs', 'Tabs'],
   ];
+  // What the Language servers section says at the end of a row, for each
+  // phase of a server (see `LspServer` in lib/ipc/types.ts). A server that
+  // is installed and not running has nothing there.
+  const SERVER_PHASES = {
+    detecting: 'Looking…',
+    missing: 'Not installed',
+    found: '',
+    starting: 'Starting…',
+    loading: 'Reading the project…',
+    ready: 'Running',
+    failed: 'Failed',
+  };
   const themes: [Settings['theme'], string][] = [
     ['system', 'Match the system'],
     ['light', 'Light'],
@@ -586,6 +605,45 @@
               <code>{'{line}'}</code> by the line number.
             </div>
           </div>
+        {:else if section === 'servers'}
+          <!-- One row for each family of languages: its name, the server
+               that was found for it with its version, and how far that
+               server is. The path of the program, and why a server
+               failed or is not used for a file, are the label of the "ⓘ"
+               at the end of the row. -->
+          {#each lsp.servers as server (server.family)}
+            {@const about = [server.path, server.detail]
+              .filter(Boolean)
+              .join('\n\n')}
+            <div class="agent" class:off={server.phase === 'missing'}>
+              <span class="agent-pick server-row">
+                <span class="agent-name">{server.label}</span>
+                {#if server.server}<span class="agent-version"
+                    >{server.server} · {server.version ??
+                      'version unknown'}</span
+                  >{/if}
+              </span>
+              {#if SERVER_PHASES[server.phase]}<span class="agent-missing"
+                  >{SERVER_PHASES[server.phase]}</span
+                >{/if}
+              {#if about}<span
+                  class="agent-about tip-end"
+                  class:tip-up={aboutAbove}
+                  role="img"
+                  data-tip={about}
+                  aria-label="About the server for {server.label}: {about}"
+                  onmouseenter={placeAbout}>ⓘ</span
+                >{/if}
+            </div>
+          {:else}
+            <p class="server-note">
+              Open a folder to see its language servers.
+            </p>
+          {/each}
+          <p class="server-note">
+            Codjiva does not install language servers. Install one yourself, and
+            it is found when the folder is opened.
+          </p>
         {:else if section === 'logs'}
           <LogSyntaxSettings />
         {:else if section === 'appearance'}
@@ -842,6 +900,17 @@
   .agent.off .agent-pick {
     opacity: 0.6;
     cursor: default;
+  }
+  /* A row of the Language servers section has nothing to choose. */
+  .server-row {
+    cursor: default;
+  }
+  /* The sentences under the rows of the Language servers section. */
+  .server-note {
+    margin: 10px 0 0;
+    font-size: calc(11px * var(--ui-scale));
+    line-height: 1.5;
+    color: var(--muted);
   }
   .agent-name {
     flex: none;

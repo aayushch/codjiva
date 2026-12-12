@@ -38,6 +38,9 @@ pub enum Basis {
     Scope,
     Name,
     Text,
+    /// A language server said where the name is defined (see
+    /// [`crate::narrowed`]).
+    Server,
 }
 
 /// How close a definition is to the place the name was clicked. A closer
@@ -798,12 +801,31 @@ pub fn lookup(
     column: u32,
     prefer_declaration: bool,
 ) -> Option<Lookup> {
-    let family = family_of(path)?;
     let parsed = index.parsed(path)?;
+    lookup_in(index, path, &parsed, line, column, prefer_declaration)
+}
+
+/// The same as [`lookup`], for a text that is not the file on disk: an
+/// earlier version of the file at `path`, as a commit has it. `parsed` is
+/// that text, read by [`Parsed::new`].
+///
+/// The places in the answer are of two kinds. `occurrences`, and the
+/// definition of a name with the basis `scope`, are places in `parsed`.
+/// Every other definition is a place in a file of the workspace as it is
+/// on disk now, because the index knows only those files.
+pub fn lookup_in(
+    index: &Index,
+    path: &str,
+    parsed: &Parsed,
+    line: u32,
+    column: u32,
+    prefer_declaration: bool,
+) -> Option<Lookup> {
+    let family = family_of(path)?;
     let text = parsed.text();
     let lines = Lines::new(text);
     let origin = Origin::new(index, path, text);
-    match pointed_at(&parsed, line, column) {
+    match pointed_at(parsed, line, column) {
         Pointed::Nothing => None,
         Pointed::Name(Named {
             syntax,

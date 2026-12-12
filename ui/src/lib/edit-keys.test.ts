@@ -480,3 +480,70 @@ describe('exCommand', () => {
     expect(exCommand('set nu')).toBeNull();
   });
 });
+
+describe('a completion the user chose', () => {
+  it('replaces the typed letters and puts the caret after it', () => {
+    const editor = editorOf('a\n  x.fo| + 1\nb', false);
+    editor.complete(4, 6, 'format', []);
+    expect(shown(editor)).toBe('a\n  x.format| + 1\nb');
+  });
+  it('makes a change above the caret and keeps the caret in its text', () => {
+    const editor = editorOf('package a\n\nfunc f() {\n  sor|\n}', false);
+    editor.complete(2, 5, 'sort.Ints', [
+      {
+        line: 2,
+        column: 0,
+        endLine: 2,
+        endColumn: 0,
+        text: 'import "sort"\n\n',
+      },
+    ]);
+    expect(shown(editor)).toBe(
+      'package a\nimport "sort"\n\n\nfunc f() {\n  sort.Ints|\n}',
+    );
+  });
+  it('makes a change on the line of the caret, in front of it', () => {
+    const editor = editorOf('x = pri|', false);
+    editor.complete(4, 7, 'print', [
+      { line: 1, column: 0, endLine: 1, endColumn: 1, text: 'value' },
+    ]);
+    expect(shown(editor)).toBe('value = print|');
+  });
+  it('makes a change below the caret without moving the caret', () => {
+    const editor = editorOf('us|\nend', false);
+    editor.complete(0, 2, 'use', [
+      { line: 2, column: 3, endLine: 2, endColumn: 3, text: '\nlast' },
+    ]);
+    expect(shown(editor)).toBe('use|\nend\nlast');
+  });
+  it('leaves out a change for a line the text does not have', () => {
+    const editor = editorOf('ab|', false);
+    editor.complete(0, 2, 'abc', [
+      { line: 9, column: 0, endLine: 9, endColumn: 0, text: 'x' },
+    ]);
+    expect(shown(editor)).toBe('abc|');
+  });
+  it('is one step of undo, after the step of the typed letters', () => {
+    const editor = editorOf('one\n|\nend', false);
+    editor.setLine('s', 1);
+    editor.setLine('so', 2);
+    editor.complete(0, 2, 'sort', [
+      { line: 1, column: 0, endLine: 1, endColumn: 0, text: 'import\n' },
+    ]);
+    expect(shown(editor)).toBe('import\none\nsort|\nend');
+    editor.undo();
+    expect(shown(editor)).toBe('one\nso|\nend');
+    editor.undo();
+    expect(shown(editor)).toBe('one\n|\nend');
+  });
+  it('is part of the step of the insert mode with the Vim keys', () => {
+    const editor = editorOf('|', true);
+    press(editor, 'i');
+    editor.setLine('fo', 2);
+    editor.complete(0, 2, 'format', []);
+    press(editor, 'Esc');
+    expect(shown(editor)).toBe('forma|t');
+    press(editor, 'u');
+    expect(shown(editor)).toBe('|');
+  });
+});

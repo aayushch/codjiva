@@ -46,6 +46,7 @@ import {
 import { coloursFile } from '$lib/highlight-core';
 import type { SourceFile } from '$lib/source-file';
 import { LargeEdit } from './large-edit.svelte';
+import { lsp } from './lsp.svelte';
 
 const escaped = (text: string) =>
   text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -207,6 +208,16 @@ export class EditFile {
   // Takes a change of the lines.
   private take(at: number, removed: number, added: number) {
     const lines = this.buffer.lines;
+    // The language server of the file is told of the change (see
+    // lsp.svelte.ts).
+    lsp.edited(
+      this.path,
+      this.buffer,
+      this.buffer.form.finalNewline,
+      at,
+      removed,
+      added,
+    );
     const now = lines.slice(at, at + added);
     if (!this.changed) {
       // `startHtml` has the lines as they were before this change.
@@ -331,6 +342,7 @@ export class EditFile {
       this.origins = this.nextOrigins;
       this.diskChanged = false;
       this.rev++;
+      lsp.saved(this.path);
       return { how: 'saved' };
     } catch (error) {
       if ((error as AppError)?.code === 'changed_on_disk')
@@ -430,6 +442,7 @@ export class Edits {
     const file = this.files.get(path) ?? this.larges.get(path);
     if (!file) return;
     file.end();
+    lsp.dropped(path);
     this.files.delete(path);
     this.larges.delete(path);
     this.unsaved.delete(path);

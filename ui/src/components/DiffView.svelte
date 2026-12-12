@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte';
-  import { api, type GitFileDiff } from '$lib/ipc';
+  import { api, type GitFileDiff, type GitSide } from '$lib/ipc';
   import {
     blocksOf,
     changeDetail,
@@ -19,8 +19,15 @@
   import { agoOf } from '$lib/blame';
   import { changeNote, shortHash, type ChangeTab } from '$lib/changes';
   import { highlightLines, linesOf, plainLines } from '$lib/highlight';
+  import { markColumns, partsOfLine, type Columns } from '$lib/mark-html';
+  import { hasPrototypes, importAt, wordAt } from '$lib/nav';
   import { endingsOf, markLine, tabSizeOf } from '$lib/whitespace';
-  import { app, CODE_FONT_DEFAULT, codeFontSize } from '$lib/state/app.svelte';
+  import {
+    app,
+    CODE_FONT_DEFAULT,
+    codeFontSize,
+    type MenuItem,
+  } from '$lib/state/app.svelte';
   import { diffs } from '$lib/state/diffs.svelte';
   import Icon from './Icon.svelte';
 
@@ -81,9 +88,36 @@
   //     the new version on the right;
   //   - a button that turns "Ignore whitespace" on and off. While it is on,
   //     git compares the two versions with `-w`, so a line whose only
-  //     changes are in its spaces, tabs or line ending counts as unchanged.
-  // The switches and the button are kept in the settings with the layout of
-  // the panels.
+  //     changes are in its spaces, tabs or line ending counts as unchanged;
+  //   - a button that turns "Highlight changed words" on and off (see
+  //     "Changed words" below).
+  // The switches and the two buttons are kept in the settings with the
+  // layout of the panels.
+  //
+  // Changed words. A changed line is drawn on a red or a green background
+  // from its first character to its last. While `app.diffWords` is on, the
+  // parts of the line that differ between the two versions have a stronger
+  // red or green, so that a reader sees what was changed in a line that is
+  // mostly the same. The core works the parts out when it compares the two
+  // versions (`GitFileDiff.words`). A run of changed lines that has lines
+  // in one version only has no such parts, and neither has a run whose
+  // two versions are very different.
+  //
+  // Names. A click on a name in the code selects it, as in the text of a
+  // file: its uses in the same version are marked, and the panel on the
+  // right lists where it is defined and where it is used
+  // (ChangeTalk.svelte). A click with Command held on macOS, or Control
+  // elsewhere, goes to its definition. A right click offers both, and
+  // "Go to file" on the path of an import. F12 goes to the definition of
+  // the selected name and Shift with F12 lists its references.
+  //
+  // The name is looked up in the version it was clicked in, which is the
+  // old version for a click in the left column or on a removed line, and
+  // the new version otherwise (`app.selectSymbolIn`). A version in a
+  // commit can differ from the file on disk. The uses of a parameter or a
+  // local variable are found in that version. Every other definition and
+  // use is found in the files of the workspace as they are on disk now. A
+  // language server is not asked.
   //
   // Whitespace marks. While `app.showWhitespace` is on, each space and tab
   // in the code has a mark. While `app.showLineEndings` is on, each line has
@@ -189,12 +223,13 @@
       return;
     }
     const [old, next] = JSON.parse(wanted);
-    // Turning "Ignore whitespace" on or off reads the same two versions
-    // again, so the view stays where it is.
+    // Turning "Ignore whitespace" or "Highlight changed words" on or off
+    // reads the same two versions again, so the view stays where it is.
     const ignore = app.diffIgnoreWhitespace;
+    const withWords = app.diffWords;
     let cancelled = false;
     api
-      .gitFileDiff(old, next, ignore)
+      .gitFileDiff(old, next, ignore, withWords)
       .then((found) => {
         if (cancelled) return;
         const other = diffOf !== wanted;
@@ -217,6 +252,22 @@
   // True while the versions on screen are not the ones of `change`, because
   // the new ones are still being read.
   const reading = $derived(sides != null && diffOf !== sides);
+
+  // The two versions whose text is on screen, or null while there is
+  // none: before the first versions were read, and while other versions
+  // are being read.
+  const shownSides = $derived.by(() => {
+    if (!pair || !diff || reading) return null;
+    return { old: pair.old, new: pair.new };
+  });
+  // The app is told which versions are on screen, so that it can show a
+  // place of one of them here (see `app.diffReveal`), and is told when
+  // this view leaves the screen.
+  $effect(() => {
+    const shown = shownSides;
+    untrack(() => app.setDiffSides(shown));
+  });
+  $effect(() => () => app.setDiffSides(null));
 
   // The lines of both versions as HTML. Working out the colours of a large
   // file takes seconds, so the lines are shown before the colours are known.
@@ -544,11 +595,34 @@
     goToRow(at);
   }
 
+  // The keys of the view.
+  //   - Escape removes the bar of the selected lines, and leaves no name
+  //     selected when the name was selected in this view.
+  //   - F7 goes to the next change, and Shift with F7 to the previous one.
+  //   - F12 goes to the definition of the name that was selected in this
+  //     view, and Shift with F12 opens the list of its references.
   function onKey(event: KeyboardEvent) {
-    if (event.key === 'Escape') picked = null;
-    if (event.key !== 'F7' || app.dialog) return;
+    const symbol = app.symbol;
+    const version = symbol?.version ?? null;
+    const typing = (event.target as Element | null)?.closest(
+      'input, textarea, [contenteditable]',
+    );
+    if (event.key === 'Escape') {
+      picked = null;
+      if (version && !typing && !app.menu && !app.dialog) app.clearSymbol();
+      return;
+    }
+    if (app.dialog) return;
+    if (event.key === 'F7') {
+      event.preventDefault();
+      goToChange(!event.shiftKey);
+      return;
+    }
+    if (event.key !== 'F12' || !symbol || !version || typing) return;
     event.preventDefault();
-    goToChange(!event.shiftKey);
+    const { line, column } = symbol.lookup;
+    if (event.shiftKey) app.findReferencesIn(version, line, column);
+    else app.goToDefinitionIn(version, line, column);
   }
 
   function setLayout(split: boolean) {
@@ -557,6 +631,10 @@
   }
   function setIgnoreWhitespace(ignore: boolean) {
     app.diffIgnoreWhitespace = ignore;
+    void app.saveLayout();
+  }
+  function setWords(marked: boolean) {
+    app.diffWords = marked;
     void app.saveLayout();
   }
   function setWhole(whole: boolean) {
@@ -577,15 +655,298 @@
   // that are turned on. A row with no code in the column, and a row whose
   // line is empty, has a single space, so that it keeps its height and is
   // part of copied text.
+  //
+  // Two kinds of parts of the code are wrapped in a <span> first.
+  //   - On a changed row, the parts that differ between the two versions
+  //     have the class `diff-word`, while `app.diffWords` is on.
+  //   - The uses of the selected name have the class `diff-use`.
   function htmlOf(row: DiffRow & { kind: 'line' }, column: Column) {
-    const fromNew = column === 'new' || (column === 'both' && row.next != null);
+    const fromNew = showsNew(row, column);
     const line = fromNew ? row.next : row.old;
     if (line == null) return ' ';
-    const html = (fromNew ? newHtml : oldHtml)[line - 1] ?? '';
+    let html = (fromNew ? newHtml : oldHtml)[line - 1] ?? '';
+    if (row.change && words) {
+      const flat = fromNew ? words.new : words.old;
+      html = markColumns(html, partsOfLine(flat, line), 'diff-word');
+    }
+    const uses = usesOn(fromNew, line);
+    if (uses) html = markColumns(html, uses, 'diff-use');
     const ending = app.showLineEndings
       ? ((fromNew ? newEnds : oldEnds)[line - 1] ?? null)
       : null;
     return markLine(html, app.showWhitespace, ending);
+  }
+
+  // True when the code a row has in a column is a line of the new
+  // version, and false when it is a line of the old version.
+  //   - The left column of two holds the old version and the right column
+  //     the new version.
+  //   - In one column, a row holds its line of the new version when it
+  //     has one. Only a removed line has none.
+  function showsNew(row: DiffRow & { kind: 'line' }, column: Column) {
+    if (column === 'new') return true;
+    if (column === 'old') return false;
+    return row.next != null;
+  }
+
+  // The parts of the changed lines that differ, or null while they are
+  // not drawn: "Highlight changed words" is off, or the versions were
+  // read without them.
+  const words = $derived.by(() => {
+    if (!app.diffWords) return null;
+    return diff?.words ?? null;
+  });
+
+  // True when `a` and `b` name the same version of the same file.
+  const sameSide = (a: GitSide | null | undefined, b: GitSide | null) =>
+    !!a && !!b && a.commit === b.commit && a.path === b.path;
+
+  // Which of the two versions on screen the selected name was selected
+  // in: 'old', 'new', or null when no name is selected or it was selected
+  // somewhere else.
+  const symbolSide = $derived.by((): 'old' | 'new' | null => {
+    const version = app.symbol?.version ?? null;
+    if (!version || !shownSides) return null;
+    if (sameSide(shownSides.new, version)) return 'new';
+    if (sameSide(shownSides.old, version)) return 'old';
+    return null;
+  });
+  // The uses of the selected name in the version it was selected in, by
+  // line. The uses of one line are in the order of the line. Empty while
+  // `symbolSide` is null.
+  const usesByLine = $derived.by(() => {
+    const byLine = new Map<number, Columns[]>();
+    const symbol = app.symbol;
+    if (!symbol || !symbolSide) return byLine;
+    for (const use of symbol.lookup.occurrences) {
+      const part = { start: use.column, end: use.endColumn };
+      const onLine = byLine.get(use.line);
+      if (onLine) onLine.push(part);
+      else byLine.set(use.line, [part]);
+    }
+    for (const onLine of byLine.values())
+      onLine.sort((a, b) => a.start - b.start);
+    return byLine;
+  });
+  // The uses of the selected name on a line of the new version (`fromNew`
+  // true) or of the old version, or undefined when there is none.
+  function usesOn(fromNew: boolean, line: number): Columns[] | undefined {
+    const side = fromNew ? 'new' : 'old';
+    if (symbolSide !== side) return undefined;
+    return usesByLine.get(line);
+  }
+
+  // ---- Names in the code
+
+  const onMac = $derived(app.info?.platform === 'macos');
+  // True when the key that turns a click into "go to definition" is held.
+  const followKey = (event: MouseEvent | KeyboardEvent) =>
+    onMac ? event.metaKey : event.ctrlKey;
+
+  // The kinds of coloured code that are never a name to follow (see the
+  // same list in SourceView.svelte).
+  const NOT_A_NAME = '.tk-comment, .tk-string, .tk-operator';
+
+  // A press and a release of the pointer count as a click when the
+  // pointer moved at most this many pixels between them.
+  const CLICK_SLACK = 3;
+  // Where the main button of the pointer was pressed in the code, or null.
+  let pressedAt: { x: number; y: number } | null = null;
+
+  // The text node of `holder` that holds the character at `column` of the
+  // holder's text, and where in that node the character is. Null when the
+  // text is shorter.
+  function charAt(holder: Element, column: number): [Text, number] | null {
+    const walker = document.createTreeWalker(holder, NodeFilter.SHOW_TEXT);
+    let before = 0;
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const length = (node as Text).data.length;
+      if (column < before + length) return [node as Text, column - before];
+      before += length;
+    }
+    return null;
+  }
+
+  // What is under the point (x, y) of the window, when that point is over
+  // the code of a row, or null.
+  //   - `side` is the version the row's code belongs to in its column, and
+  //     `line` the number of the line in that version.
+  //   - `text` is the text of the line and `column` the column under the
+  //     point.
+  //   - `holder` is the element that holds the code.
+  function codeAt(x: number, y: number) {
+    let node: Node | null = null;
+    let offset = 0;
+    if (document.caretPositionFromPoint) {
+      const caret = document.caretPositionFromPoint(x, y);
+      node = caret?.offsetNode ?? null;
+      offset = caret?.offset ?? 0;
+    } else if (document.caretRangeFromPoint) {
+      const caret = document.caretRangeFromPoint(x, y);
+      node = caret?.startContainer ?? null;
+      offset = caret?.startOffset ?? 0;
+    }
+    const element = node instanceof Element ? node : node?.parentElement;
+    const holder = element?.closest('.source-text');
+    const rowElement = holder?.closest<HTMLElement>('.diff-line');
+    const pane = rowElement?.closest<HTMLElement>('.diff-pane');
+    if (!node || !holder || !rowElement || !pane || !shownSides) return null;
+    const row = rows[Number(rowElement.dataset.row)];
+    if (row?.kind !== 'line') return null;
+    const fromNew = showsNew(row, pane.dataset.column as Column);
+    const side = fromNew ? shownSides.new : shownSides.old;
+    const line = fromNew ? row.next : row.old;
+    if (!side || line == null) return null;
+    // The column is the length of the line's text in front of the point.
+    const before = new Range();
+    before.setStart(holder, 0);
+    before.setEnd(node, offset);
+    return {
+      side,
+      line,
+      text: holder.textContent ?? '',
+      column: before.toString().length,
+      holder,
+    };
+  }
+
+  // The name under the point (x, y) of the window, or null when the point
+  // is not over a name. A word in a comment, text in quotes and a number
+  // are not names. The empty space after the end of a line is not part of
+  // the line's last word.
+  function nameAt(x: number, y: number) {
+    const code = codeAt(x, y);
+    if (!code) return null;
+    const word = wordAt(code.text, code.column);
+    if (!word) return null;
+    const first = charAt(code.holder, word.start);
+    const last = charAt(code.holder, word.end - 1);
+    if (!first || !last) return null;
+    if (first[0].parentElement?.closest(NOT_A_NAME)) return null;
+    const range = new Range();
+    range.setStart(first[0], first[1]);
+    range.setEnd(last[0], last[1] + 1);
+    const box = range.getBoundingClientRect();
+    if (x < box.left - 1 || x > box.right + 1) return null;
+    return { side: code.side, line: code.line, column: word.start };
+  }
+
+  // Handles a click in the code: a press and a release of the main button
+  // at one place, with no text selected.
+  //   - On a name, the name becomes the selected name. With the key for
+  //     "go to definition" held, the view goes to its definition, and
+  //     with Alt held too, to its declaration.
+  //   - Anywhere else in the code, no name stays selected.
+  function onCodeClick(event: MouseEvent) {
+    const press = pressedAt;
+    pressedAt = null;
+    if (!press) return;
+    const moved =
+      Math.abs(event.clientX - press.x) > CLICK_SLACK ||
+      Math.abs(event.clientY - press.y) > CLICK_SLACK;
+    const inCode = !!(event.target as Element | null)?.closest('.diff-line');
+    if (moved || !inCode) return;
+    const name = nameAt(event.clientX, event.clientY);
+    if (!name) return app.clearSymbol();
+    if (followKey(event))
+      app.goToDefinitionIn(name.side, name.line, name.column, event.altKey);
+    else app.selectSymbolIn(name.side, name.line, name.column);
+  }
+
+  // Opens the menu of a right click in the code. On a name it has "Go to
+  // definition", "Go to declaration" for C and C++, and "Find
+  // references". On the path of an import it has "Go to file". Anywhere
+  // else the webview's own menu is left to open.
+  function onMenu(event: MouseEvent) {
+    const { clientX: x, clientY: y } = event;
+    const items: MenuItem[] = [];
+    const code = codeAt(x, y);
+    const imported = code ? importAt(code.text, code.column) : null;
+    if (code && imported) {
+      const from = code.side.path;
+      items.push({
+        label: 'Go to file',
+        action: () => void app.goToImport(from, imported.specifier, x, y),
+      });
+    }
+    const name = imported ? null : nameAt(x, y);
+    if (name) {
+      const { side, line, column } = name;
+      items.push({
+        label: 'Go to definition',
+        action: () => void app.goToDefinitionIn(side, line, column),
+      });
+      if (hasPrototypes(side.path))
+        items.push({
+          label: 'Go to declaration',
+          action: () => void app.goToDefinitionIn(side, line, column, true),
+        });
+      items.push({
+        label: 'Find references',
+        action: () => void app.findReferencesIn(side, line, column),
+      });
+    }
+    if (!items.length) return;
+    const selected = window.getSelection()?.toString();
+    if (selected) {
+      items.push('separator');
+      items.push({
+        label: 'Copy',
+        action: () => navigator.clipboard.writeText(selected),
+      });
+    }
+    app.openMenu(event, items);
+  }
+
+  // Scrolls to a line of one of the two versions when the app asks for it
+  // (`app.diffReveal`), and highlights its row for a moment. The app asks
+  // when the user opens a place of the selected name that is in a version
+  // on screen here. `revealed` is the number of the last request that was
+  // handled. It starts at the number of the request that was there before
+  // this view came on screen, which is not for this view.
+  let revealed = untrack(() => app.diffReveal?.n ?? 0);
+  $effect(() => {
+    const ask = app.diffReveal;
+    const shown = shownSides;
+    if (!ask || ask.n === revealed || !shown) return;
+    const inNew = sameSide(shown.new, ask.version);
+    const inOld = sameSide(shown.old, ask.version);
+    if (!inNew && !inOld) return;
+    revealed = ask.n;
+    untrack(() => void showLine(inNew, ask.line));
+  });
+
+  // The position in `rows` of the row that shows line `line` of the new
+  // version (`fromNew` true) or of the old version, or -1 when no row
+  // shows it, which is so while the line is folded away.
+  function rowOfLine(fromNew: boolean, line: number): number {
+    return rows.findIndex((row) => {
+      if (row.kind !== 'line') return false;
+      return (fromNew ? row.next : row.old) === line;
+    });
+  }
+
+  // Scrolls to line `line` of the new version (`fromNew` true) or of the
+  // old version, and highlights its row for a moment. A line that is
+  // folded away is shown first, with the other lines of its fold.
+  async function showLine(fromNew: boolean, line: number) {
+    let at = rowOfLine(fromNew, line);
+    if (at < 0) {
+      const block = blocks.findIndex((one) => {
+        if (one.kind !== 'same') return false;
+        const from = fromNew ? one.next : one.old;
+        return line >= from && line < from + one.lines;
+      });
+      if (block < 0) return;
+      opened = new Set([...opened, block]);
+      await tick();
+      at = rowOfLine(fromNew, line);
+    }
+    if (at < 0) return;
+    scrollTo(topFor(at));
+    clearTimeout(flashTimer);
+    flash = { first: at, last: at, turn: flash?.turn === 'a' ? 'b' : 'a' };
+    flashTimer = setTimeout(() => (flash = null), FLASH_MS);
   }
   const now = () => Math.floor(Date.now() / 1000);
 
@@ -610,10 +971,18 @@
   // is selected now, the bar that offers to discuss its lines appears at
   // the pointer. A selection that ends in front of the first character of a
   // row covers nothing of that row, so the row is not counted.
+  //
+  // If no text is selected, the press and the release were a click, which
+  // `onCodeClick` handles.
   function onSelected(event: MouseEvent) {
     const selection = window.getSelection();
-    if (!selection || selection.isCollapsed || !selection.rangeCount || !diff)
-      return void (picked = null);
+    const nothingSelected = !selection || selection.isCollapsed;
+    if (nothingSelected) {
+      picked = null;
+      return onCodeClick(event);
+    }
+    pressedAt = null;
+    if (!selection.rangeCount || !diff) return void (picked = null);
     const range = selection.getRangeAt(0);
     const start = rowOf(range.startContainer);
     let end = rowOf(range.endContainer);
@@ -826,6 +1195,17 @@
           onclick={() => goToChange(true)}><Icon name="down" /></button
         >
       {/if}
+      <div class="diff-switch" role="group" aria-label="Changed words">
+        <button
+          class="tip-end"
+          class:on={app.diffWords}
+          aria-pressed={app.diffWords}
+          aria-label="Highlight changed words"
+          data-tip="Highlight changed words"
+          onclick={() => setWords(!app.diffWords)}
+          ><Icon name="changed-words" /></button
+        >
+      </div>
       <div class="diff-switch" role="group" aria-label="Whitespace">
         <button
           class="tip-end"
@@ -899,8 +1279,11 @@
         class:reading
         onmousedown={(event) => {
           selecting = event.button === 0;
-          if (event.button === 0) picked = null;
+          if (event.button !== 0) return;
+          picked = null;
+          pressedAt = { x: event.clientX, y: event.clientY };
         }}
+        oncontextmenu={onMenu}
       >
         <div
           class="diff-scroll"

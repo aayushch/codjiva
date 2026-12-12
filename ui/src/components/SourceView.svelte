@@ -6,6 +6,7 @@
     type NavSpan,
     type Scope,
   } from '$lib/ipc';
+  import type { LspCompletion, LspDiagnostic } from '$lib/ipc/types';
   import { agoOf, blameLabel, dateOf, whoOf } from '$lib/blame';
   import { nextBookmark, reanchored } from '$lib/bookmarks';
   import {
@@ -17,6 +18,7 @@
   import { FILE_KINDS } from '$lib/artifacts';
   import { asMade, sameScope, scopeTitle, type FileScope } from '$lib/discuss';
   import { linesOf, plainLines } from '$lib/highlight';
+  import { columnsIn, hoverBlocks, prefixAt, type HoverBlock } from '$lib/lsp';
   import { inspect, inspectLabel } from '$lib/inspect';
   import { largeFiles } from '$lib/large-files.svelte';
   import { sourceCache, type KeptSource } from '$lib/source-cache';
@@ -27,7 +29,7 @@
     type LineEnding,
   } from '$lib/whitespace';
   import { columnOf, LineStarts, utf8Bytes } from '$lib/caret-place';
-  import { hasPrototypes, wordAt } from '$lib/nav';
+  import { hasPrototypes, importAt, wordAt } from '$lib/nav';
   import { NO_KEYS, vimKey, type VimCommand } from '$lib/vim';
   import type { Editor } from '$lib/edit-keys';
   import { shiftedLine } from '$lib/edit-origin';
@@ -40,9 +42,12 @@
   } from '$lib/state/app.svelte';
   import { discuss } from '$lib/state/discuss.svelte';
   import { edits, type EditFile } from '$lib/state/edits.svelte';
+  import { fileSource, lsp } from '$lib/state/lsp.svelte';
   import { tick, untrack } from 'svelte';
   import CaretPlace from './CaretPlace.svelte';
+  import CompletionList from './CompletionList.svelte';
   import Icon from './Icon.svelte';
+  import LspCard from './LspCard.svelte';
 
   // The source viewer shows the text of a file and lets the user change it
   // (see "Changing the file" below). Lines are `lineHeight` pixels tall and
@@ -199,6 +204,20 @@
   // opening the file again shows the file from disk too. The bar lies over
   // the first lines of the code, so it can be hidden. It is shown again
   // when a save is not made.
+  //
+  // The language server of the file. When the user has a language server
+  // for the language of the file, such as gopls for Go, the view uses it
+  // (see lib/state/lsp.svelte.ts for which files a server is told about
+  // and how it is told of a change).
+  //   - The errors and warnings of the server are underlined in the code
+  //     with a wavy line, and each has a tick at the right edge of the
+  //     view (`diagnostics`, `diagnosticTicks`).
+  //   - When the pointer rests on code, a card shows the errors and
+  //     warnings at that place and what the server says about the name
+  //     there, such as its type (`overCode`).
+  //   - While the user types a name, a list shows what can be typed
+  //     there (`wantCompletion`).
+  // A file without a language server has none of these.
   //
   // The props:
   //   - `relPath` is the file to show.
@@ -461,6 +480,9 @@
       if (now !== marks) app.setBookmarks(path, now);
       app.setPins(path, reanchored(app.pinsOf(path), text));
       shown = file;
+      // The language server of the file is told the text that is on
+      // screen now.
+      lsp.show(path, fileSource(file.text), file.text.endsWith('\n'));
     }
     coloured = html === file.html;
     problem = null;
@@ -478,16 +500,23 @@
   //   - A file without such changes is forgotten there. If it was changed
   //     and saved, `sourceCache` is given the saved text, so that the file
   //     is not shown with its older text when the user comes back.
+  //   - The language server of the file is told that the file is no
+  //     longer on screen (`lsp.hide`).
   function leave() {
     const path = shownPath;
     typing = false;
     col = 0;
     vimPending = NO_KEYS;
     const made = path ? edits.of(path) : null;
-    if (!path || !made) return;
+    closeCompletion();
+    hideCard();
+    if (!path) return;
+    if (!made) return lsp.hide(path, false);
     made.editor.escape();
     made.buffer.finish(made.editor.pos);
     made.sync();
+    // The language server keeps a file with changes that are not saved.
+    lsp.hide(path, made.dirty);
     if (made.dirty) return;
     if (made.changed && shown)
       sourceCache.keep(cacheKey(path), {
@@ -588,6 +617,14 @@
         widest = { fontSize: 0, width: 0 };
         shownPath = path;
         loading = false;
+        // The language server of the file is told the changed text. It
+        // is told without this effect watching what the call reads, so
+        // that the file is not read again when a server changes its
+        // state.
+        untrack(() => {
+          const made = edits.of(path);
+          if (made) lsp.show(path, made.buffer, made.buffer.form.finalNewline);
+        });
       } else {
         loading = true;
         problem = null;
@@ -690,6 +727,7 @@
         const made = edits.of(path);
         if (made?.changed) return void (made.diskChanged = made.dirty);
         sourceCache.delete(key);
+        lsp.hide(path, false);
         text = [];
         endings = [];
         lines = [];
@@ -1367,18 +1405,39 @@
     return { ...place, line };
   }
 
+  // The import whose path is under the pointer of `event`, or null when
+  // the pointer is not on the path of an import (see `importAt`). The
+  // path is read from the text on screen, so it is also found on a line
+  // that was changed since the file was saved.
+  function importUnder(event: MouseEvent) {
+    const row = (event.target as Element).closest<HTMLElement>('.source-line');
+    if (!row) return null;
+    const text = lineText(Number(row.dataset.line));
+    return importAt(text, columnAt(row, event));
+  }
+
   function onMenu(event: MouseEvent) {
     const name = nameAt(event.clientX, event.clientY);
+    const imported = importUnder(event);
     const scope = picked?.scope;
     const selected = window.getSelection()?.toString();
     // True when the selected text can be read as something else, such as
     // a Unix time as a date (see lib/inspect.ts).
     const readable = !!selected && inspect(selected).length > 0;
-    // Anywhere but on a name, on selected lines or on such a text, the
-    // webview's own menu is left to open.
-    if (!name && !scope && !readable) return;
+    // Anywhere but on a name, on the path of an import, on selected lines
+    // or on such a text, the webview's own menu is left to open.
+    if (!name && !imported && !scope && !readable) return;
     hover = null;
     const items: MenuItem[] = [];
+    if (imported) {
+      // The file the import names is opened (see `app.goToImport`).
+      const { clientX, clientY } = event;
+      items.push({
+        label: 'Go to file',
+        action: () =>
+          void app.goToImport(relPath, imported.specifier, clientX, clientY),
+      });
+    }
     if (name) {
       // `line` is the line on screen, and `place` is the name in the
       // saved file, or null on a line that was changed since the save.
@@ -1760,8 +1819,9 @@
   //   - A bookmark and a pin move with their line. The ones on a removed
   //     line are removed.
   //   - The highlighted line of the last jump moves with its line.
-  //   - The bar for selected lines and the underline of a name are
-  //     removed, because the code they belong to may have changed.
+  //   - The bar for selected lines, the underline of a name and the card
+  //     of the language server are removed, because the code they belong
+  //     to may have changed.
   function onEdited(at: number, removed: number, added: number) {
     const path = relPath;
     const moved = (line: number) => shiftedLine(line, at, removed, added);
@@ -1803,6 +1863,7 @@
     }
     discuss.clearSelection();
     hover = null;
+    hideCard();
   }
 
   // Runs `work` once Svelte has made every pending change to the page.
@@ -1973,6 +2034,7 @@
   // Ends typing: with the Vim keys the editor goes back to the normal
   // mode, and without them the text field is removed.
   function stopTyping() {
+    closeCompletion();
     const made = edit;
     if (vim && made?.editor.mode === 'insert') {
       tellEditor(made.editor);
@@ -2065,11 +2127,18 @@
     return true;
   }
 
-  // The keys of the text field. Escape leaves the insert mode of the Vim
-  // keys. `editKey` handles the keys that do more than change the text of
-  // the line, and every other key is left to the text field.
+  // The keys of the text field. While the list of what can be typed is
+  // open, its keys come first (`completionKey`). Escape leaves the insert
+  // mode of the Vim keys. `editKey` handles the keys that do more than
+  // change the text of the line, and every other key is left to the text
+  // field.
   function onFieldKey(event: KeyboardEvent) {
     if (event.isComposing || !field) return;
+    if (completionKey(event)) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
     if (event.key === 'Escape' && vim) {
       event.preventDefault();
       event.stopPropagation();
@@ -2087,7 +2156,14 @@
   // The text field changed its text: the line of the caret becomes that
   // text. A text with a line break in it, which the field can get from a
   // text that is dropped on it, becomes several lines.
-  function onFieldInput() {
+  //
+  // The language server is then asked what can be typed at the caret.
+  //   - After a character was typed, it is always asked.
+  //   - After any other change, such as Backspace, it is asked only while
+  //     the list is open, so that the list shows what fits the text now.
+  //   - It is not asked while a character is being composed from several
+  //     keys.
+  function onFieldInput(event: Event) {
     const input = field;
     if (!input) return;
     const value = input.value;
@@ -2097,6 +2173,11 @@
       editor.setLine(value.slice(at).replace(/[\r\n]/g, ''), 0);
       editor.insertText(value.slice(0, at));
     });
+    const typed = event as InputEvent;
+    if (typed.isComposing) return;
+    const character = typed.inputType === 'insertText' ? typed.data : null;
+    if (character) wantCompletion(character);
+    else if (completion) wantCompletion(null);
   }
 
   // Before the text field changes its text.
@@ -2558,6 +2639,528 @@
     else app.goToDefinition(from.path, from.line, from.column);
   }
 
+  // ---- The language server of the file (see lib/state/lsp.svelte.ts)
+
+  // The errors, warnings and notes of the language server that cover a
+  // line in the page, as they are in the text on screen. Only the lines
+  // in the page are looked at, so this costs the same in a file with ten
+  // thousand diagnostics as in a file with ten.
+  const diagnostics = $derived.by(() => {
+    if (loading || problem) return [];
+    return lsp.marksIn(relPath, first + 1, last);
+  });
+
+  // The characters of the lines in the page that `diagnostics` cover, as
+  // the spans `mark` draws, for each severity. A diagnostic that goes
+  // over several lines gives one span for each of its lines in the page.
+  // The columns of a diagnostic are columns of `lineText`, and a span has
+  // the columns of the line in the page, which has one character more in
+  // front of the first line of a file with a byte order mark
+  // (`marksBefore`).
+  const diagnosticSpans = $derived.by(() => {
+    const spans: Record<LspDiagnostic['severity'], NavSpan[]> = {
+      error: [],
+      warning: [],
+      info: [],
+      hint: [],
+    };
+    for (const item of diagnostics) {
+      const from = Math.max(item.line, first + 1);
+      const to = Math.min(item.endLine, last);
+      for (let number = from; number <= to; number++) {
+        const columns = columnsIn(item, number, lineText(number).length);
+        if (!columns) continue;
+        const shift = marksBefore(number);
+        spans[item.severity].push({
+          line: number,
+          column: columns.column + shift,
+          endColumn: columns.endColumn + shift,
+        });
+      }
+    }
+    return spans;
+  });
+
+  // The ticks for the errors and warnings of the language server, at the
+  // right edge of the view, in a lane of their own. Lines whose ticks
+  // would be at the same height share one tick, which goes to the first
+  // of them and is the tick of an error when one of them has an error.
+  // Notes and hints have no tick.
+  //
+  // This goes through every diagnostic of the file, of which the core
+  // keeps a bounded number (`DIAGNOSTICS_KEPT` in the module `lsp` of
+  // codjiva-core). It runs when a list of diagnostics arrives and when
+  // the number of lines or the height of the view changes, and not while
+  // the user types within a line.
+  const diagnosticTicks = $derived.by(() => {
+    if (loading || problem) return [];
+    const byTop = new Map<
+      number,
+      { line: number; top: number; what: 'error' | 'warning' }
+    >();
+    for (const item of lsp.marks(relPath)) {
+      const what = item.severity;
+      if (what !== 'error' && what !== 'warning') continue;
+      const top = tickTop(item.line);
+      const shared = byTop.get(top);
+      if (!shared) byTop.set(top, { line: item.line, top, what });
+      else if (what === 'error') shared.what = 'error';
+    }
+    return [...byTop.values()];
+  });
+
+  // The card of the language server (LspCard.svelte), which opens when
+  // the pointer has rested on code for CARD_DELAY milliseconds. Null
+  // while it is closed.
+  //   - `marks` are the diagnostics at the place of the pointer.
+  //   - `blocks` are what the server says about the name there. They are
+  //     empty until the server has answered, and stay empty when it says
+  //     nothing.
+  // The card opens only when it has something to show.
+  let card = $state.raw<{
+    x: number;
+    y: number;
+    above: boolean;
+    marks: LspDiagnostic[];
+    blocks: HoverBlock[];
+  } | null>(null);
+  // The place the card is open for, or is about to open for: the line
+  // and the column of the first character of the word under the pointer,
+  // or of the character under the pointer when it is not in a word. Null
+  // when no card is wanted.
+  let cardKey: string | null = null;
+  let cardOpening: ReturnType<typeof setTimeout> | undefined;
+  let cardClosing: ReturnType<typeof setTimeout> | undefined;
+  // The same wait as for the card about the last change of a line
+  // (`BLAME_CARD_DELAY`), so that both cards open alike.
+  const CARD_DELAY = BLAME_CARD_DELAY;
+  const CARD_WIDTH = 560;
+
+  // The character of the code under the point (x, y) of the window: its
+  // line, and its column in the text of the line in the page. Null when
+  // the point is not over a character of the code, as in the empty space
+  // after the end of a line.
+  function charUnder(
+    x: number,
+    y: number,
+  ): { line: number; column: number } | null {
+    let node: Node | null = null;
+    let offset = 0;
+    if (document.caretPositionFromPoint) {
+      const caret = document.caretPositionFromPoint(x, y);
+      node = caret?.offsetNode ?? null;
+      offset = caret?.offset ?? 0;
+    } else if (document.caretRangeFromPoint) {
+      const caret = document.caretRangeFromPoint(x, y);
+      node = caret?.startContainer ?? null;
+      offset = caret?.startOffset ?? 0;
+    }
+    const element = node instanceof Element ? node : node?.parentElement;
+    const holder = element?.closest('.source-text');
+    const row = holder?.parentElement;
+    if (!node || !holder || !row || !viewport?.contains(holder)) return null;
+    const number = Number(row.dataset.line);
+    const before = new Range();
+    before.setStart(holder, 0);
+    before.setEnd(node, offset);
+    // The browser gives the place between two characters that is nearest
+    // to the point. The point is over the character in front of that
+    // place or over the one after it.
+    const between = before.toString().length;
+    for (const column of [between - 1, between]) {
+      if (column < 0) continue;
+      const box = rangeOf({
+        line: number,
+        column,
+        endColumn: column + 1,
+      })?.getBoundingClientRect();
+      const inside =
+        !!box &&
+        x >= box.left &&
+        x <= box.right &&
+        y >= box.top &&
+        y <= box.bottom;
+      if (inside) return { line: number, column };
+    }
+    return null;
+  }
+
+  // Called while the pointer moves over the code with no button down.
+  //   - Over the word the card is open for, or is about to open for,
+  //     nothing changes.
+  //   - Over another word or character, the card closes, and a card for
+  //     that place opens when the pointer has rested there for CARD_DELAY
+  //     milliseconds.
+  //   - Over no character, a card that is open closes a moment later
+  //     (`hideCardSoon`), so that the pointer can go from the code to the
+  //     card.
+  // No card opens while the key for "go to definition" is held, and none
+  // while a menu or a dialog is open.
+  function overCode(event: MouseEvent) {
+    if (followKey(event) || app.menu || app.dialog) return hideCard();
+    const under = charUnder(event.clientX, event.clientY);
+    if (!under) {
+      clearTimeout(cardOpening);
+      if (card) hideCardSoon();
+      else cardKey = null;
+      return;
+    }
+    const { line: number, column } = under;
+    const word = wordAt(code()[number - 1] ?? '', column);
+    // `wordAt` also gives the word that ends in front of the character.
+    const inWord = !!word && column >= word.start && column < word.end;
+    let start = column;
+    let end = column + 1;
+    if (word && inWord) [start, end] = [word.start, word.end];
+    const key = `${number}:${start}`;
+    if (key === cardKey) return void clearTimeout(cardClosing);
+    hideCard();
+    cardKey = key;
+    cardOpening = setTimeout(
+      () => openCard(key, number, start, end, inWord),
+      CARD_DELAY,
+    );
+  }
+
+  // Opens the card for the characters from `start` up to `end` of line
+  // `number`, which are columns of the line in the page. `isName` is true
+  // when the characters are a word.
+  //   - With diagnostics at those characters, the card opens with them at
+  //     once.
+  //   - For a word that is not in a comment or in text in quotes, the
+  //     language server is asked what the name is. Its answer is added to
+  //     the card, or opens the card, when it is there.
+  // The card opens below the characters. It opens above them when they
+  // are in the lower half of the window, so that the card stays in the
+  // window.
+  function openCard(
+    key: string,
+    number: number,
+    start: number,
+    end: number,
+    isName: boolean,
+  ) {
+    if (key !== cardKey) return;
+    const holder = textOf(number);
+    const box = rangeOf({
+      line: number,
+      column: start,
+      endColumn: end,
+    })?.getBoundingClientRect();
+    if (!holder || !box) return;
+    const shift = marksBefore(number);
+    const length = lineText(number).length;
+    const marks = diagnostics.filter((item) => {
+      const columns = columnsIn(item, number, length);
+      return (
+        !!columns &&
+        columns.column < end - shift &&
+        columns.endColumn > start - shift
+      );
+    });
+    const above = box.top > window.innerHeight / 2;
+    const at = {
+      x: Math.max(8, Math.min(box.left, window.innerWidth - CARD_WIDTH - 8)),
+      y: above ? window.innerHeight - box.top : box.bottom,
+      above,
+    };
+    if (marks.length) card = { ...at, marks, blocks: [] };
+    const inCode = !charAt(holder, start)?.[0].parentElement?.closest(
+      NOT_A_NAME,
+    );
+    if (!isName || !inCode || !lsp.canHover(relPath)) return;
+    hoverWant = {
+      key,
+      path: relPath,
+      line: number,
+      column: start - shift,
+      at,
+      marks,
+    };
+    void runHover();
+  }
+
+  // What the language server is asked about a name next, or null. One
+  // question is with the server at a time (`hoverBusy`). A question that
+  // is asked meanwhile takes the place of the one that waits here, and
+  // is sent when the answer to the running one is there.
+  let hoverWant: {
+    key: string;
+    path: string;
+    line: number;
+    column: number;
+    at: { x: number; y: number; above: boolean };
+    marks: LspDiagnostic[];
+  } | null = null;
+  let hoverBusy = false;
+  async function runHover() {
+    if (hoverBusy) return;
+    hoverBusy = true;
+    try {
+      while (hoverWant) {
+        const want = hoverWant;
+        const answer = await lsp
+          .hover(want.path, want.line, want.column)
+          .catch(() => null);
+        // Another place was asked for meanwhile, or the card was closed.
+        if (hoverWant !== want) continue;
+        hoverWant = null;
+        if (!answer || cardKey !== want.key || relPath !== want.path) continue;
+        const blocks = hoverBlocks(answer.text, answer.markdown);
+        if (blocks.length) card = { ...want.at, marks: want.marks, blocks };
+      }
+    } finally {
+      hoverBusy = false;
+    }
+  }
+
+  // Closes the card, and lets none open that was about to.
+  function hideCard() {
+    clearTimeout(cardOpening);
+    clearTimeout(cardClosing);
+    cardKey = null;
+    hoverWant = null;
+    card = null;
+  }
+
+  // Closes the card a moment after the pointer left the code or the
+  // card, so that the pointer can cross from one to the other.
+  function hideCardSoon() {
+    clearTimeout(cardClosing);
+    cardClosing = setTimeout(hideCard, 200);
+  }
+
+  // The list of what can be typed at the caret (CompletionList.svelte),
+  // as the language server last answered. Null while there is none.
+  //   - `line` is the line of the caret, and `start` the column where the
+  //     name the user is typing starts.
+  //   - `asked` is the column the caret was at when the server was asked,
+  //     and `prefix` what was typed of the name then.
+  //   - `items` are the entries of the server, and `index` is the
+  //     position, in `completionItems`, of the entry that is marked.
+  let completion = $state.raw<{
+    line: number;
+    start: number;
+    asked: number;
+    prefix: string;
+    items: LspCompletion[];
+    index: number;
+  } | null>(null);
+  // Where the list is drawn (see the props of CompletionList.svelte), or
+  // null while it is not drawn.
+  let completionAt = $state.raw<{
+    x: number;
+    y: number;
+    above: boolean;
+  } | null>(null);
+  // How tall the list is at most, in pixels (`.completion-list` in the
+  // style sheet). A list that has less room than this below the line of
+  // the caret is drawn above it.
+  const COMPLETION_HEIGHT = 200;
+
+  // The entries of `completion` that fit what is typed now. The list is
+  // empty, and so not drawn, when the caret has left the name: it is on
+  // another line, in front of the start of the name, or a character that
+  // is not part of a name is between the start and the caret.
+  //
+  // The user can type on while the server is asked again. Until its next
+  // answer is there, the entries of the last answer that start with what
+  // is typed now are shown, so that the list never shows an entry that no
+  // longer fits.
+  const completionItems = $derived.by(() => {
+    const now = completion;
+    void [textRev, edit?.rev];
+    if (!now || !typing || cursor !== now.line || col < now.start) return [];
+    const typed = lineText(cursor).slice(now.start, col);
+    if (/[^\w$]/.test(typed)) return [];
+    if (typed === now.prefix) return now.items;
+    const start = typed.toLowerCase();
+    return now.items.filter((item) =>
+      item.label.toLowerCase().startsWith(start),
+    );
+  });
+
+  // What the language server is asked next about what can be typed, or
+  // null. One question is with the server at a time (`completionBusy`).
+  // A question that is asked meanwhile takes the place of the one that
+  // waits here, and is sent when the answer to the running one is there.
+  // So the server is never asked twice at once, however fast the user
+  // types.
+  let completionWant: {
+    path: string;
+    line: number;
+    column: number;
+    prefix: string;
+    trigger: string | null;
+  } | null = null;
+  let completionBusy = false;
+
+  // Asks the language server what can be typed at the caret. `typed` is
+  // the character the user typed last, or null after another change.
+  //   - The server is asked while the caret is after the letters of a
+  //     name, and directly after a character the server names for this
+  //     (`lsp.triggers`), such as the dot in `x.`.
+  //   - Anywhere else the list is closed. That is so after a space, and
+  //     while a number is typed.
+  function wantCompletion(typed: string | null) {
+    const path = relPath;
+    if (!typing || !lsp.canComplete(path)) return closeCompletion();
+    const text = lineText(cursor);
+    const at = Math.min(col, text.length);
+    const prefix = prefixAt(text, at);
+    let trigger: string | null = null;
+    if (typed && lsp.triggers(path).includes(typed)) trigger = typed;
+    const inName = prefix !== '' && !/^\d/.test(prefix);
+    if (!inName && !trigger) return closeCompletion();
+    completionWant = { path, line: cursor, column: at, prefix, trigger };
+    void runCompletion();
+  }
+
+  async function runCompletion() {
+    if (completionBusy) return;
+    completionBusy = true;
+    try {
+      while (completionWant) {
+        const want = completionWant;
+        const answer = await lsp
+          .completion(
+            want.path,
+            want.line,
+            want.column,
+            want.prefix,
+            want.trigger,
+          )
+          .catch(() => null);
+        // The text changed meanwhile, or the list was closed.
+        if (completionWant !== want) continue;
+        completionWant = null;
+        if (!answer?.items.length || relPath !== want.path) {
+          completion = null;
+          continue;
+        }
+        completion = {
+          line: want.line,
+          start: want.column - want.prefix.length,
+          asked: want.column,
+          prefix: want.prefix,
+          items: answer.items,
+          index: 0,
+        };
+      }
+    } finally {
+      completionBusy = false;
+    }
+  }
+
+  // Closes the list, and drops a question that waits to be asked.
+  function closeCompletion() {
+    completionWant = null;
+    completion = null;
+  }
+
+  // The keys of the list of what can be typed, while it is drawn.
+  // Returns false for a key the list has nothing to do with.
+  //   - The arrow keys up and down mark the entry above and below. From
+  //     the last entry the mark goes to the first, and the other way
+  //     round.
+  //   - Enter and Tab choose the marked entry. When the marked entry is
+  //     what the user has typed already, choosing it would change
+  //     nothing. The list is then closed and false is returned, so that
+  //     Enter starts a new line and Tab puts in the indentation.
+  //   - Escape closes the list. With the Vim keys on it returns false, so
+  //     that the same press also leaves the insert mode.
+  function completionKey(event: KeyboardEvent): boolean {
+    const now = completion;
+    const items = completionItems;
+    if (!now || !items.length) return false;
+    if (event.metaKey || event.ctrlKey || event.altKey) return false;
+    const index = Math.min(now.index, items.length - 1);
+    const key = event.key;
+    if (key === 'ArrowDown')
+      completion = { ...now, index: (index + 1) % items.length };
+    else if (key === 'ArrowUp')
+      completion = { ...now, index: (index + items.length - 1) % items.length };
+    else if (key === 'Enter' || (key === 'Tab' && !event.shiftKey)) {
+      const item = items[index];
+      const typed = lineText(cursor).slice(item.column, replacedEnd(item, now));
+      const changesNothing = typed === item.insert && !item.extra.length;
+      if (changesNothing) {
+        closeCompletion();
+        return false;
+      }
+      chooseCompletion(item);
+    } else if (key === 'Escape') {
+      closeCompletion();
+      return !vim;
+    } else return false;
+    return true;
+  }
+
+  // The column after the last character the entry `item` replaces in the
+  // line of the caret. The entry names that column as it was when the
+  // server was asked, with the caret at column `asked.asked`. What the
+  // user has typed or removed at the caret since then is part of the
+  // name, so the column moves with the caret.
+  function replacedEnd(item: LspCompletion, asked: { asked: number }): number {
+    return Math.max(item.column, item.endColumn + col - asked.asked);
+  }
+
+  // Puts the entry `item` of the list into the text and closes the list.
+  function chooseCompletion(item: LspCompletion) {
+    const now = completion;
+    if (!now) return;
+    closeCompletion();
+    const end = replacedEnd(item, now);
+    change((editor) =>
+      editor.complete(item.column, end, item.insert, item.extra),
+    );
+  }
+
+  // Works out where the list is drawn: under the first character of the
+  // name the user is typing, or above it when there is no room below.
+  // With nothing typed of the name yet, as after a dot, the list is
+  // under the character in front of the caret. It is worked out again
+  // when the text, the caret or the scroll position changes.
+  $effect(() => {
+    void [scrollTop, textRev, edit?.rev, col, pageRows];
+    const now = completion;
+    if (!now || !completionItems.length) return void (completionAt = null);
+    afterUpdate(() => {
+      const column = now.start + marksBefore(now.line);
+      const span = { line: now.line, column, endColumn: column + 1 };
+      let box = rangeOf(span)?.getBoundingClientRect();
+      let x = box?.left;
+      if (!box && column > 0) {
+        box = rangeOf({
+          line: now.line,
+          column: column - 1,
+          endColumn: column,
+        })?.getBoundingClientRect();
+        x = box?.right;
+      }
+      if (!box || x === undefined) return void (completionAt = null);
+      const above = box.bottom + COMPLETION_HEIGHT > window.innerHeight;
+      completionAt = {
+        x,
+        y: above ? window.innerHeight - box.top : box.bottom,
+        above,
+      };
+    });
+  });
+
+  // Another file has no card and no list.
+  $effect(() => {
+    void relPath;
+    untrack(() => {
+      hideCard();
+      closeCompletion();
+    });
+  });
+  $effect(() => () => {
+    clearTimeout(cardOpening);
+    clearTimeout(cardClosing);
+  });
+
   // The marks drawn over the code. Each is a named highlight of the page
   // (the CSS Custom Highlight API), which colours ranges of text without
   // changing the elements of the lines. The style sheet gives each name its
@@ -2576,6 +3179,10 @@
   // Where two marks cover the same text, the one with the greater number in
   // MARK_ORDER is drawn, so the place the search is at stands out from the
   // other places.
+  //   - `lsp-error`, `lsp-warning`, `lsp-info` and `lsp-hint`: what the
+  //     language server of the file found (`diagnosticSpans`). The more
+  //     severe one has the greater number, so its line is drawn over the
+  //     line of a less severe one at the same place.
   const MARKS = [
     'nav-use',
     'nav-selected',
@@ -2583,10 +3190,18 @@
     'nav-link',
     'find-match',
     'find-current',
+    'lsp-hint',
+    'lsp-info',
+    'lsp-warning',
+    'lsp-error',
   ];
   const MARK_ORDER: Record<string, number> = {
     'find-match': 1,
     'find-current': 2,
+    'lsp-hint': 3,
+    'lsp-info': 4,
+    'lsp-warning': 5,
+    'lsp-error': 6,
   };
 
   // The uses of the selected name in this file: the places the lookup found
@@ -2632,6 +3247,10 @@
     mark('nav-link', hover ? [hover] : []);
     mark('find-match', matches);
     mark('find-current', matches[findIndex] ? [matches[findIndex]] : []);
+    mark('lsp-hint', diagnosticSpans.hint);
+    mark('lsp-info', diagnosticSpans.info);
+    mark('lsp-warning', diagnosticSpans.warning);
+    mark('lsp-error', diagnosticSpans.error);
   });
   $effect(() => () => {
     if (canMark) for (const name of MARKS) CSS.highlights.delete(name);
@@ -2669,10 +3288,15 @@
     style:--source-font-size="{fontSize}px"
     style:--source-line-height="{lineHeight}px"
     bind:this={viewport}
-    onscroll={measure}
+    onscroll={() => {
+      measure();
+      hideCard();
+    }}
     onmousedown={(event) => {
       pressedAt = { x: event.clientX, y: event.clientY };
       selecting = event.button === 0;
+      hideCard();
+      closeCompletion();
       // The text field gives the keyboard up while the pointer is down,
       // so that a key typed over code that was selected with the pointer
       // does not go into the line of the caret. A click gives it back
@@ -2686,12 +3310,20 @@
     oncontextmenu={onMenu}
     onmousemove={(event) => {
       pointer = { x: event.clientX, y: event.clientY };
-      if (event.buttons) hover = null;
-      else underline(event);
+      if (event.buttons) {
+        hover = null;
+        hideCard();
+        return;
+      }
+      underline(event);
+      overCode(event);
     }}
     onmouseleave={() => {
       pointer = null;
       hover = null;
+      clearTimeout(cardOpening);
+      if (card) hideCardSoon();
+      else cardKey = null;
     }}
   >
     {#if edit?.diskChanged && !edit.noticeHidden}
@@ -2907,15 +3539,34 @@
   {#if place}
     <CaretPlace {place} right={barWidth} bottom={barHeight} />
   {/if}
-  {#if !problem && !loading && (bookmarks.length || pins.length || findTicks.length || useTicks.length)}
+  {#if !problem && !loading && (bookmarks.length || pins.length || findTicks.length || useTicks.length || diagnosticTicks.length)}
     <!-- The ticks are at the right edge of `frame`, outside the element
            that scrolls, so nothing in the code moves them. A press on a
            tick is not a press in the code. The wheel over a tick scrolls
            the code (`onTickWheel`). The ticks of the search are drawn
            first, so that the tick of a bookmark at the same height is on
            top. The ticks of the uses of the selected name are in their own
-           lane and cover neither. -->
+           lane and cover neither, and so are the ticks of the errors and
+           warnings of the language server. -->
     <div class="source-ticks" style:right="{barWidth}px" onwheel={onTickWheel}>
+      {#each diagnosticTicks as tick (tick.top)}
+        <button
+          class="source-tick level"
+          class:error={tick.what === 'error'}
+          style:top="{tick.top}px"
+          aria-label="Go to the {tick.what} on line {tick.line}"
+          onmousedown={(event) => {
+            // A press here is not a press in the code, so the caret
+            // stays where it is.
+            event.stopPropagation();
+            event.preventDefault();
+          }}
+          onclick={(event) => {
+            event.stopPropagation();
+            showLine(tick.line);
+          }}
+        ></button>
+      {/each}
       {#each useTicks as tick (tick.line)}
         <button
           class="source-tick use"
@@ -2981,6 +3632,27 @@
     </div>
   {/if}
 </div>
+{#if card}
+  <LspCard
+    x={card.x}
+    y={card.y}
+    above={card.above}
+    marks={card.marks}
+    blocks={card.blocks}
+    onenter={() => clearTimeout(cardClosing)}
+    onleave={hideCardSoon}
+  />
+{/if}
+{#if completion && completionAt && completionItems.length}
+  <CompletionList
+    items={completionItems}
+    index={Math.min(completion.index, completionItems.length - 1)}
+    x={completionAt.x}
+    y={completionAt.y}
+    above={completionAt.above}
+    onpick={(index) => chooseCompletion(completionItems[index])}
+  />
+{/if}
 {#if blameCard && blame?.found?.committed}
   {@const found = blame.found}
   <!-- svelte-ignore a11y_no_static_element_interactions -->

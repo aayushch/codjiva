@@ -40,12 +40,14 @@ pub async fn git_file_history(
 /// two versions of one entry of `git_file_history`, or of one file of
 /// `git_commit_changes` or `git_uncommitted_changes`. With
 /// `ignore_whitespace`, lines that differ only in spaces, tabs or line
-/// endings count as unchanged.
+/// endings count as unchanged. With `words`, the answer also says which
+/// parts of the changed lines differ.
 #[tauri::command]
 pub async fn git_file_diff(
     old: Option<Side>,
     new: Option<Side>,
     ignore_whitespace: Option<bool>,
+    words: Option<bool>,
     app: AppHandle,
 ) -> Result<FileDiff> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -55,6 +57,7 @@ pub async fn git_file_diff(
             old.as_ref(),
             new.as_ref(),
             ignore_whitespace.unwrap_or(false),
+            words.unwrap_or(false),
         )
     })
     .await

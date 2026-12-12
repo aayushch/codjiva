@@ -13,6 +13,7 @@ import type {
   Changes,
   FileChanged,
   JobEvent,
+  LspReport,
   NavRefsEvent,
   TerminalOpened,
   TextSearchEvent,
@@ -287,25 +288,52 @@ export const tauriApi: Api = {
   gitBlame: (relPath, line) => invoke('git_blame', { relPath, line }),
   gitStatus: () => invoke('git_status'),
   gitFileHistory: (relPath) => invoke('git_file_history', { relPath }),
-  gitFileDiff: (old, next, ignoreWhitespace) =>
-    invoke('git_file_diff', { old, new: next, ignoreWhitespace }),
+  gitFileDiff: (old, next, ignoreWhitespace, words) =>
+    invoke('git_file_diff', { old, new: next, ignoreWhitespace, words }),
   gitCommitChanges: (commit) => invoke('git_commit_changes', { commit }),
   gitUncommittedChanges: () => invoke('git_uncommitted_changes'),
   gitLog: (skip, limit) => invoke('git_log', { skip, limit }),
   gitBranch: () => invoke('git_branch'),
   gitHead: () => invoke('git_head'),
-  navLookup: (relPath, line, column, declaration) =>
-    invoke('nav_lookup', { relPath, line, column, declaration }),
-  async navReferences(relPath, line, column, onEvent) {
+  navLookup: (relPath, line, column, declaration, shown) =>
+    invoke('nav_lookup', { relPath, line, column, declaration, shown }),
+  async navReferences(relPath, line, column, onEvent, shown) {
     const channel = new Channel<NavRefsEvent>();
     channel.onmessage = onEvent;
     await invoke('nav_references', {
       relPath,
       line,
       column,
+      shown,
       onEvent: channel,
     });
   },
+  navLookupVersion: (side, line, column, declaration) =>
+    invoke('nav_lookup_version', { side, line, column, declaration }),
+  async navReferencesVersion(side, line, column, onEvent) {
+    const channel = new Channel<NavRefsEvent>();
+    channel.onmessage = onEvent;
+    await invoke('nav_references_version', {
+      side,
+      line,
+      column,
+      onEvent: channel,
+    });
+  },
+  navImport: (relPath, specifier) =>
+    invoke('nav_import', { relPath, specifier }),
+  lspStatus: () => invoke('lsp_status'),
+  lspOpen: (relPath, text) => invoke('lsp_open', { relPath, text }),
+  lspChange: (relPath, version, changes) =>
+    invoke('lsp_change', { relPath, version, changes }),
+  lspSave: (relPath) => invoke('lsp_save', { relPath }),
+  lspClose: (relPath) => invoke('lsp_close', { relPath }),
+  lspHover: (relPath, line, column) =>
+    invoke('lsp_hover', { relPath, line, column }),
+  lspCompletion: (relPath, line, column, prefix, trigger) =>
+    invoke('lsp_completion', { relPath, line, column, prefix, trigger }),
+  onLspChanged: (handler) =>
+    listen<LspReport>('lsp-changed', (event) => handler(event.payload)),
   navCancel: () => invoke('nav_cancel'),
   navOutline: (relPath) => invoke('nav_outline', { relPath }),
   navSymbols: (query, limit) => invoke('nav_symbols', { query, limit }),

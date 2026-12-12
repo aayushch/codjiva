@@ -13,6 +13,7 @@ import { linesOf } from '../highlight-core';
 import { globList } from '../search';
 import { jsPattern, logsMock, parseSyntax } from './mock-logs';
 import { tableMock } from './mock-table';
+import { lspMock } from './mock-lsp';
 import { terminalMock } from './mock-terminal';
 import type {
   AgentInfo,
@@ -45,6 +46,7 @@ import type {
   GitHunk,
   GitLogEntry,
   GitSide,
+  GitWords,
   GitStatus,
   TextHit,
   FileInfo,
@@ -331,6 +333,7 @@ const DEFAULT_SETTINGS: Settings = {
     diffSplit: false,
     diffWholeFile: false,
     diffIgnoreWhitespace: false,
+    diffWords: true,
     showWhitespace: false,
     showLineEndings: false,
     wrapLogLines: false,
@@ -1082,6 +1085,188 @@ function mockChangedFile(
   };
 }
 
+// The text of one version of a file of the mock workspace: the file
+// itself for the version on disk, and the text the history has for a
+// commit. `HEAD` is the newest commit, and a hash with `^` is the commit
+// before that one. A commit in `window.__mockGitCommits` has the two texts
+// of each of its files, so they are taken from there.
+function mockVersionText(side: GitSide): string {
+  if (side.commit == null) return FILES[side.path] ?? '';
+  const commits = mockHistoryOf(side.path).commits;
+  if (side.commit === 'HEAD') return commits[0]?.text ?? '';
+  const before = side.commit.endsWith('^');
+  const hash = side.commit.replace(/\^$/, '');
+  const described = mockCommitOf(hash)?.files.find(
+    (file) => (before ? (file.from ?? file.path) : file.path) === side.path,
+  );
+  if (described) return (before ? described.oldText : described.newText) ?? '';
+  const at = commits.findIndex((commit) => commit.commit === hash);
+  return commits[at + (before ? 1 : 0)]?.text ?? '';
+}
+const mockVersionLines = (side: GitSide) => mockVersionText(side).split('\n');
+
+// What the mock backend knows about the name at a place of one version of
+// a file, or null when there is no name there. It is a stand-in for
+// `nav_lookup_version` of the desktop app.
+//   - A name that the version gives a value with `:=` counts as a local
+//     variable when the version is one in a commit. The answer then has
+//     the basis `scope`, and its one definition is the line with `:=` in
+//     that version.
+//   - Every other name has the basis `name`, and its definitions are the
+//     ones in the files of the mock workspace as they are now.
+// The uses in the same file are always places in the version.
+function mockLookupIn(
+  side: GitSide,
+  line: number,
+  column: number,
+): NavLookup | null {
+  const lines = mockVersionLines(side);
+  const text = lines[line - 1] ?? '';
+  let start = column;
+  let end = column;
+  while (start > 0 && /\w/.test(text[start - 1])) start--;
+  while (end < text.length && /\w/.test(text[end])) end++;
+  if (start === end || /\d/.test(text[start])) return null;
+  const name = text.slice(start, end);
+  const word = new RegExp(`(?<![\\w$])${name}(?![\\w$])`, 'g');
+  const occurrences = lines.flatMap((one, row) =>
+    Array.from(one.matchAll(word), (match) => ({
+      line: row + 1,
+      column: match.index,
+      endColumn: match.index + name.length,
+    })),
+  );
+  const assigned = new RegExp(`(?<![\\w$])${name}\\s*:=`);
+  const madeAt = lines.findIndex((one) => assigned.test(one));
+  const local = side.commit != null && madeAt >= 0;
+  let definitions = definitionsIn(side.path, name);
+  if (local) {
+    const at = lines[madeAt].search(assigned);
+    definitions = [
+      {
+        path: side.path,
+        line: madeAt + 1,
+        column: at,
+        endColumn: at + name.length,
+        kind: 'variable',
+        container: null,
+        declaration: false,
+        group: 'scope',
+        text: lines[madeAt],
+      },
+    ];
+  }
+  const here = definitions.filter((one) => one.path === side.path).length;
+  return {
+    name,
+    line,
+    column: start,
+    endColumn: end,
+    basis: local ? 'scope' : 'name',
+    role: 'use',
+    occurrences,
+    definitions,
+    likely: here || definitions.length,
+    typeName: null,
+    types: [],
+    certain: definitions.length === 1,
+    indexing: false,
+  };
+}
+
+// The parts of the changed lines that differ between two texts, as
+// `GitWords` describes them. It is a stand-in for word_diff.rs of the
+// core and follows its main rules.
+//   - A run of changed lines with lines in one version only has no parts.
+//   - Each line is cut into words, runs of white space and single other
+//     characters. The pieces of the old lines are compared with the pieces
+//     of the new lines by a table of the longest common run, which is
+//     enough for the short files of the mock workspace.
+//   - A run whose two versions share no word has no parts.
+//   - With `ignoreWhitespace`, white space is not compared.
+function mockWords(
+  oldText: string,
+  newText: string,
+  hunks: GitHunk[],
+  ignoreWhitespace: boolean,
+): GitWords {
+  type Piece = { line: number; start: number; end: number; text: string };
+  const linesOf = (text: string) => text.replace(/\n$/, '').split('\n');
+  const piecesOf = (lines: string[], first: number, count: number) => {
+    const pieces: Piece[] = [];
+    for (let at = 0; at < count; at++) {
+      const line = (lines[first - 1 + at] ?? '').replace(/\r$/, '');
+      for (const match of line.matchAll(/[\p{L}\p{N}_]+|\s+|[^]/gu))
+        pieces.push({
+          line: first + at,
+          start: match.index,
+          end: match.index + match[0].length,
+          text: match[0],
+        });
+    }
+    return pieces;
+  };
+  const isSpace = (piece: Piece) => /^\s/.test(piece.text);
+  const isWord = (piece: Piece) => /^[\p{L}\p{N}_]/u.test(piece.text);
+  const words: GitWords = { old: [], new: [] };
+  const oldLines = linesOf(oldText);
+  const newLines = linesOf(newText);
+  for (const hunk of hunks) {
+    if (!hunk.oldLines || !hunk.newLines) continue;
+    const all = [
+      piecesOf(oldLines, hunk.oldStart, hunk.oldLines),
+      piecesOf(newLines, hunk.newStart, hunk.newLines),
+    ];
+    const [a, b] = all.map((pieces) =>
+      pieces.filter((piece) => !ignoreWhitespace || !isSpace(piece)),
+    );
+    const longest = Array.from({ length: a.length + 1 }, () =>
+      new Array<number>(b.length + 1).fill(0),
+    );
+    for (let i = a.length - 1; i >= 0; i--)
+      for (let j = b.length - 1; j >= 0; j--)
+        longest[i][j] =
+          a[i].text === b[j].text
+            ? longest[i + 1][j + 1] + 1
+            : Math.max(longest[i + 1][j], longest[i][j + 1]);
+    const same = [new Set<Piece>(), new Set<Piece>()];
+    let sharesWord = false;
+    let i = 0;
+    let j = 0;
+    while (i < a.length && j < b.length) {
+      if (a[i].text === b[j].text) {
+        same[0].add(a[i]);
+        same[1].add(b[j]);
+        if (isWord(a[i])) sharesWord = true;
+        i++;
+        j++;
+      } else if (longest[i + 1][j] >= longest[i][j + 1]) i++;
+      else j++;
+    }
+    if (!sharesWord) continue;
+    [words.old, words.new].forEach((out, side) => {
+      let open: Piece | null = null;
+      const close = () => {
+        if (open) out.push(open.line, open.start, open.end);
+        open = null;
+      };
+      for (const piece of all[side]) {
+        const skipped = ignoreWhitespace && isSpace(piece);
+        const sameLine = open?.line === piece.line;
+        if (skipped && sameLine) continue;
+        if (skipped || same[side].has(piece)) close();
+        else if (open && sameLine) open.end = piece.end;
+        else {
+          close();
+          open = { ...piece };
+        }
+      }
+      close();
+    });
+  }
+  return words;
+}
+
 // The runs of lines that differ between two texts, in the form git gives
 // them. The lines the texts share at their start and at their end are set
 // aside first. The lines between are compared with a table of the longest
@@ -1292,6 +1477,7 @@ export const mockApi: Api = {
   ...logs,
   ...tableMock({ file: logFile, syntax: logs.syntaxNow }),
   ...terminalMock(),
+  ...lspMock,
   // The mock has no gzip. A mock file whose name ends with `.gz` holds
   // plain text, and "unpacking" it copies that text.
   async logUnpack(relPath) {
@@ -1614,35 +1800,24 @@ export const mockApi: Api = {
       });
     return { changes, more: false };
   },
-  async gitFileDiff(old, next, ignoreWhitespace) {
+  // `window.__mockDiffCalls` counts the calls, so that the end-to-end
+  // test can tell whether the versions were read again.
+  async gitFileDiff(old, next, ignoreWhitespace, words) {
+    (window as any).__mockDiffCalls =
+      ((window as any).__mockDiffCalls ?? 0) + 1;
     await sleep((window as any).__mockDiffDelay ?? 0);
-    // The text of a version: the file itself for the version on disk, and
-    // the text the history has for a commit. `HEAD` is the newest commit,
-    // and a hash with `^` is the commit before that one.
-    // A commit in `window.__mockGitCommits` has the two texts of each of
-    // its files, so they are taken from there.
-    const textOf = (side: GitSide) => {
-      if (side.commit == null) return FILES[side.path] ?? '';
-      const commits = mockHistoryOf(side.path).commits;
-      if (side.commit === 'HEAD') return commits[0]?.text ?? '';
-      const before = side.commit.endsWith('^');
-      const hash = side.commit.replace(/\^$/, '');
-      const described = mockCommitOf(hash)?.files.find(
-        (file) => (before ? (file.from ?? file.path) : file.path) === side.path,
-      );
-      if (described)
-        return (before ? described.oldText : described.newText) ?? '';
-      const at = commits.findIndex((commit) => commit.commit === hash);
-      return commits[at + (before ? 1 : 0)]?.text ?? '';
-    };
-    const oldText = old ? textOf(old) : '';
-    const newText = next ? textOf(next) : '';
+    const oldText = old ? mockVersionText(old) : '';
+    const newText = next ? mockVersionText(next) : '';
+    const hunks = mockHunks(oldText, newText, ignoreWhitespace);
+    let parts: GitWords | null = null;
+    if (words) parts = mockWords(oldText, newText, hunks, !!ignoreWhitespace);
     return {
       oldText,
       newText,
-      hunks: mockHunks(oldText, newText, ignoreWhitespace),
+      hunks,
       binary: false,
       tooLarge: false,
+      words: parts,
     };
   },
   // The files of a commit of the mock workspace.
@@ -1789,10 +1964,31 @@ export const mockApi: Api = {
       body: 'The batch holds at most 64 orders.\nA full batch is flushed first.',
     };
   },
-  async navLookup(relPath, line, column): Promise<NavLookup | null> {
+  // With `window.__mockNavServer` set, the answer is as it is when a
+  // language server named the definition: the basis is `server`, and
+  // only the first definition is given. A server has the text on screen,
+  // so the definitions in the clicked file are then as many lines
+  // further down as `shown` is below `line`. `window.__mockNavShown` is
+  // the `shown` of the last call.
+  async navLookup(
+    relPath,
+    line,
+    column,
+    _declaration,
+    shown,
+  ): Promise<NavLookup | null> {
+    (window as any).__mockNavShown = shown ?? null;
     const word = wordIn(relPath, line, column);
     if (!word) return null;
-    const definitions = definitionsIn(relPath, word.name);
+    const byServer = !!(window as any).__mockNavServer;
+    let definitions = definitionsIn(relPath, word.name);
+    if (byServer) {
+      const down = (shown?.line ?? line) - line;
+      definitions = definitions.slice(0, 1).map((one) => {
+        if (one.path !== relPath) return one;
+        return { ...one, line: one.line + down };
+      });
+    }
     // The definitions in the clicked file are the likely ones when there
     // are any. Otherwise all are equally likely.
     const here = definitions.filter((one) => one.path === relPath).length;
@@ -1806,7 +2002,7 @@ export const mockApi: Api = {
       line,
       column: word.column,
       endColumn: word.endColumn,
-      basis: 'name',
+      basis: byServer ? 'server' : 'name',
       role: 'use',
       occurrences: usesIn(relPath, word.name),
       definitions,
@@ -1817,7 +2013,10 @@ export const mockApi: Api = {
       indexing: false,
     };
   },
+  // With `window.__mockNavServer` set, the references are reported as
+  // the ones a language server named.
   async navReferences(relPath, line, column, onEvent) {
+    const server = !!(window as any).__mockNavServer;
     const word = wordIn(relPath, line, column);
     const paths = [
       relPath,
@@ -1829,14 +2028,78 @@ export const mockApi: Api = {
     const references = found.flat();
     // The answer comes a moment later, as it does from the core.
     await new Promise((resolve) => setTimeout(resolve, 30));
-    if (references.length) onEvent({ type: 'found', references });
+    if (references.length) onEvent({ type: 'found', references, server });
     onEvent({
       type: 'done',
       total: references.length,
       files: found.filter((of) => of.length).length,
       exact: false,
       truncated: false,
+      server,
     });
+  },
+  // A name in one version of a file, as the diff view asks for it. The
+  // answer never has the basis `server`. See `mockLookupIn` for the name
+  // that counts as a local variable.
+  async navLookupVersion(side, line, column): Promise<NavLookup | null> {
+    return mockLookupIn(side, line, column);
+  },
+  async navReferencesVersion(side, line, column, onEvent) {
+    const lookup = mockLookupIn(side, line, column);
+    const local = lookup?.basis === 'scope';
+    let found: NavReference[][] = [];
+    if (lookup && local) {
+      found = [
+        lookup.occurrences.map((span) => ({
+          ...span,
+          path: side.path,
+          role: 'use' as const,
+          text: mockVersionLines(side)[span.line - 1] ?? '',
+        })),
+      ];
+    } else if (lookup) {
+      const paths = [
+        side.path,
+        ...Object.keys(FILES).filter(
+          (path) =>
+            path !== side.path && endingOf(path) === endingOf(side.path),
+        ),
+      ];
+      found = paths.map((path) => usesIn(path, lookup.name));
+    }
+    const references = found.flat();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    if (references.length)
+      onEvent({ type: 'found', references, server: false });
+    onEvent({
+      type: 'done',
+      total: references.length,
+      files: found.filter((of) => of.length).length,
+      exact: local,
+      truncated: false,
+      server: false,
+    });
+  },
+  // The files of the mock workspace that an import names. `./` and `../`
+  // at the start of the import are left out first.
+  //   - A file with that path in the folder of the file that imports is
+  //     the only answer when there is one.
+  //   - Otherwise the answer is every file whose path ends with the
+  //     import as it is written, with or without the ending of the file.
+  // The file that imports is never in the answer.
+  async navImport(relPath, specifier) {
+    const clean = specifier.replace(/^(?:\.\.?\/)+/, '');
+    if (!clean) return [];
+    const folder = relPath.split('/').slice(0, -1).join('/');
+    const beside = folder ? `${folder}/${clean}` : clean;
+    if (beside in FILES && beside !== relPath) return [beside];
+    const stem = (path: string) => path.replace(/\.[^./]+$/, '');
+    const fits = (path: string, end: string) =>
+      path === end || path.endsWith(`/${end}`);
+    return Object.keys(FILES).filter(
+      (path) =>
+        path !== relPath && (fits(path, clean) || fits(stem(path), clean)),
+    );
   },
   async navCancel() {},
   // The outline of a file of the mock workspace, for a file whose ending

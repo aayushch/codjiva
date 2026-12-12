@@ -3,7 +3,9 @@
 //! place, and compares where the answer leads.
 
 use codjiva_nav::{
-    lookup, references, Basis, Group, Index, Lookup, Reference, RefsEvent, Role,
+    lookup, lookup_in, narrowed, references, references_at, references_in,
+    Basis, Group, Index, Kind, Lookup, Parsed, Place, Reference, RefsEvent,
+    Role,
 };
 use ignore::WalkBuilder;
 use std::fs;
@@ -87,7 +89,7 @@ impl Workspace {
             column,
             &AtomicBool::new(false),
             &mut |event| match event {
-                RefsEvent::Found { references } => found.extend(references),
+                RefsEvent::Found { references, .. } => found.extend(references),
                 done => last = Some(done),
             },
         );
@@ -245,7 +247,8 @@ fn go_references_name_the_definition_and_every_call() {
             total: 2,
             files: 2,
             exact: false,
-            truncated: false
+            truncated: false,
+            server: false,
         }
     ));
 
@@ -561,4 +564,232 @@ fn other_languages_follow_what_a_class_derives_from() {
         assert_eq!(found.definitions[0].group, Group::Inherited, "{file}");
         leads_to(Some(found), place);
     }
+}
+
+/// The place of the first character of `code` in `file`, as a language
+/// server names a place: with the column after the last character of
+/// `name`.
+fn server_place(ws: &Workspace, file: &str, code: &str, name: &str) -> Place {
+    let (line, column) = ws.place(file, code);
+    Place {
+        path: file.to_string(),
+        line,
+        column,
+        end_column: column + name.encode_utf16().count() as u32,
+    }
+}
+
+#[test]
+fn the_places_of_a_language_server_narrow_the_definitions() {
+    let ws = Workspace::fixture("go-orders");
+    let handler = "internal/orders/handler.go";
+    let store = "internal/orders/store.go";
+    // Without a language server, the method of the interface and the one
+    // implementation are both listed (see
+    // `go_two_equally_likely_definitions_are_both_listed`).
+    let found = ws.at(handler, "WriteBatch").unwrap();
+    assert_eq!(found.definitions.len(), 2);
+    let kind = found.definitions[0].kind;
+
+    // A language server names the method of the interface only.
+    let place = Place {
+        path: store.to_string(),
+        line: 31,
+        column: 1,
+        end_column: 11,
+    };
+    let one = narrowed(
+        &ws.index,
+        handler,
+        found.clone(),
+        std::slice::from_ref(&place),
+    );
+    assert_eq!(one.basis, Basis::Server);
+    assert!(one.certain);
+    assert_eq!(one.likely, 1);
+    assert_eq!(places(&one), vec!["internal/orders/store.go:31"]);
+    // The place was among the definitions, and keeps what was known of it.
+    assert_eq!(one.definitions[0].kind, kind);
+    assert_eq!(one.definitions[0].group, found.definitions[0].group);
+
+    // A place that was not among the definitions is read from its file.
+    let other = server_place(&ws, handler, "Submit(o Order)", "Submit");
+    let two = narrowed(&ws.index, handler, found.clone(), &[place, other]);
+    assert!(!two.certain);
+    assert_eq!(two.likely, 2);
+    assert_eq!(
+        places(&two),
+        vec![
+            "internal/orders/store.go:31",
+            "internal/orders/handler.go:119"
+        ]
+    );
+    assert_eq!(two.definitions[1].kind, Kind::Method);
+    assert_eq!(two.definitions[1].group, Group::File);
+    assert!(two.definitions[1].text.contains("Submit(o Order)"));
+
+    // No place inside the workspace leaves no definition, and a place in
+    // a file that does not exist is left out.
+    let none = narrowed(&ws.index, handler, found.clone(), &[]);
+    assert_eq!(none.basis, Basis::Server);
+    assert!(none.definitions.is_empty() && !none.certain);
+    let missing = Place {
+        path: "internal/orders/gone.go".to_string(),
+        line: 3,
+        column: 0,
+        end_column: 4,
+    };
+    let gone = narrowed(&ws.index, handler, found, &[missing]);
+    assert!(gone.definitions.is_empty());
+}
+
+#[test]
+fn the_places_of_a_language_server_are_reported_as_references() {
+    let ws = Workspace::fixture("go-orders");
+    let handler = "internal/orders/handler.go";
+    let main = "cmd/intake/main.go";
+    let call = server_place(&ws, main, "Submit(o)", "Submit");
+    let definition = server_place(&ws, handler, "Submit(o Order)", "Submit");
+    let missing = Place {
+        path: "internal/orders/gone.go".to_string(),
+        line: 3,
+        column: 0,
+        end_column: 6,
+    };
+    let mut found = Vec::new();
+    let mut last = None;
+    references_at(
+        &ws.index,
+        handler,
+        // The same place twice is reported once.
+        vec![call.clone(), missing, definition, call],
+        &AtomicBool::new(false),
+        &mut |event| match event {
+            RefsEvent::Found { references, .. } => found.extend(references),
+            done => last = Some(done),
+        },
+    );
+    let listed: Vec<(String, Role)> = found
+        .iter()
+        .map(|one| (format!("{}:{}", one.path, one.line), one.role))
+        .collect();
+    // The file the name was clicked in is first.
+    assert_eq!(
+        listed,
+        vec![
+            (
+                "internal/orders/handler.go:119".to_string(),
+                Role::Definition
+            ),
+            ("cmd/intake/main.go:64".to_string(), Role::Call),
+        ]
+    );
+    assert!(found[1].text.contains("handler.Submit(o)"));
+    assert_eq!(found[1].end_column - found[1].column, 6);
+    assert!(matches!(
+        last,
+        Some(RefsEvent::Done {
+            total: 2,
+            files: 2,
+            exact: false,
+            truncated: false,
+            server: true,
+        })
+    ));
+}
+
+/// A Go workspace of two files, and the text an earlier commit had for
+/// `cmd/main.go`. The earlier text has one more line above `main` and a
+/// local variable that the file on disk no longer has.
+const GO_COUNT: &[(&str, &str)] = &[
+    (
+        "lib/meter.go",
+        "package lib\n\nfunc Count(batch int) int {\n\treturn batch\n}\n",
+    ),
+    (
+        "cmd/main.go",
+        "package main\n\nimport \"x/lib\"\n\nfunc main() \
+         {\n\tlib.Count(3)\n}\n",
+    ),
+];
+const GO_COUNT_EARLIER: &str = "package main\n\nimport \"x/lib\"\n\n// \
+                                Starts the count.\nfunc main() {\n\ttotal \
+                                := lib.Count(1)\n\tprintln(total)\n}\n";
+
+/// The line, counted from 1, and the column of the first character of
+/// `code` in `text`.
+fn place_in(text: &str, code: &str) -> (u32, u32) {
+    let at = text.find(code).expect("the text holds the code");
+    let line_start = text[..at].rfind('\n').map_or(0, |i| i + 1);
+    (
+        text[..at].matches('\n').count() as u32 + 1,
+        text[line_start..at].encode_utf16().count() as u32,
+    )
+}
+
+#[test]
+fn a_name_in_an_earlier_version_of_a_file_is_looked_up_in_that_text() {
+    let (_dir, ws) = workspace_of(GO_COUNT);
+    let main = "cmd/main.go";
+    let earlier = Parsed::new(main, GO_COUNT_EARLIER.to_string());
+
+    // `Count` is on line 7 of the earlier text and on line 6 on disk. Its
+    // definition is a place in the workspace as it is now.
+    let (line, column) = place_in(GO_COUNT_EARLIER, "Count(1)");
+    let found = lookup_in(&ws.index, main, &earlier, line, column, false)
+        .expect("there is a name at that place");
+    assert_eq!((found.name.as_str(), found.line), ("Count", 7));
+    assert_eq!(places(&found), vec!["lib/meter.go:3"]);
+    assert_eq!(found.basis, Basis::Name);
+
+    // `total` exists only in the earlier text. Its definition and its
+    // uses are places in that text.
+    let (line, column) = place_in(GO_COUNT_EARLIER, "total)");
+    let found = lookup_in(&ws.index, main, &earlier, line, column, false)
+        .expect("there is a name at that place");
+    assert_eq!(found.basis, Basis::Scope);
+    assert_eq!(places(&found), vec!["cmd/main.go:7"]);
+    let lines: Vec<u32> =
+        found.occurrences.iter().map(|one| one.line).collect();
+    assert_eq!(lines, vec![7, 8]);
+}
+
+#[test]
+fn the_references_of_a_name_in_an_earlier_version_are_searched_on_disk() {
+    let (_dir, ws) = workspace_of(GO_COUNT);
+    let main = "cmd/main.go";
+    let earlier = Parsed::new(main, GO_COUNT_EARLIER.to_string());
+    let search = |code: &str| {
+        let (line, column) = place_in(GO_COUNT_EARLIER, code);
+        let mut found = Vec::new();
+        let mut last = None;
+        references_in(
+            &ws.index,
+            main,
+            &earlier,
+            line,
+            column,
+            &AtomicBool::new(false),
+            &mut |event| match event {
+                RefsEvent::Found { references, .. } => found.extend(references),
+                done => last = Some(done),
+            },
+        );
+        let listed: Vec<String> = found
+            .iter()
+            .map(|one| format!("{}:{}", one.path, one.line))
+            .collect();
+        (listed, last.expect("the search reports that it ended"))
+    };
+
+    // The call in `cmd/main.go` is listed at line 6, where it is on disk,
+    // and not at line 7, where it is in the earlier text.
+    let (listed, last) = search("Count(1)");
+    assert_eq!(listed, vec!["cmd/main.go:6", "lib/meter.go:3"]);
+    assert!(matches!(last, RefsEvent::Done { exact: false, .. }));
+
+    // The uses of a local variable are places in the earlier text.
+    let (listed, last) = search("total)");
+    assert_eq!(listed, vec!["cmd/main.go:7", "cmd/main.go:8"]);
+    assert!(matches!(last, RefsEvent::Done { exact: true, .. }));
 }

@@ -115,7 +115,7 @@ fn main() {
             let cancel = AtomicBool::new(false);
             references(&index, file, line, column, &cancel, &mut |event| {
                 match event {
-                    RefsEvent::Found { references } => {
+                    RefsEvent::Found { references, .. } => {
                         for one in references {
                             println!(
                                 "  {:?}  {}:{}:{}  {}",
@@ -132,6 +132,7 @@ fn main() {
                         files,
                         exact,
                         truncated,
+                        ..
                     } => println!(
                         "{total} references in {files} files{}{} ({:?})",
                         if exact { ", exact" } else { "" },

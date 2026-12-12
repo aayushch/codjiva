@@ -11,6 +11,7 @@ mod git_diff;
 mod git_status;
 mod jobs;
 mod logs;
+mod lsp;
 mod nav;
 mod protocol;
 mod selfcheck;
@@ -67,6 +68,10 @@ pub struct AppState {
     syntax_watcher: Mutex<Option<DirWatcher>>,
     jobs: jobs::JobState,
     nav: nav::NavState,
+    /// The language servers of the open workspace (see `lsp.rs`). `None`
+    /// while no workspace is open. They are ended when another folder is
+    /// opened, when the folder is closed, and when the app ends.
+    lsp: Mutex<Option<codjiva_core::lsp::Lsp>>,
     /// True while the interface holds changes of files that are not saved
     /// (see `unsaved_set`).
     unsaved: AtomicBool,
@@ -133,6 +138,7 @@ async fn workspace_open(path: String, app: AppHandle) -> Result<WorkspaceInfo> {
         ws.start_indexing();
         state.commands.stop_all();
         state.terminals.close_all();
+        lsp::begin(app, state, &ws);
         let root = ws.root().to_string_lossy().into_owned();
         // Recent workspaces are a convenience. Failing to record one must
         // not stop the folder opening.
@@ -208,6 +214,7 @@ async fn workspace_close(app: AppHandle) -> Result<()> {
     off_main(app, |_, state| {
         state.commands.stop_all();
         state.terminals.close_all();
+        lsp::end(state);
         // The user closed the folder, so the next start of the app shows
         // the welcome screen and does not open it again.
         let _ = settings::remember_last_workspace(&state.config_dir, None);
@@ -876,6 +883,7 @@ pub fn run() {
             settings: RwLock::new(loaded),
             jobs: jobs::JobState::default(),
             nav: nav::NavState::default(),
+            lsp: Mutex::new(None),
             unsaved: AtomicBool::new(false),
         })
         .register_asynchronous_uri_scheme_protocol(
@@ -970,12 +978,22 @@ pub fn run() {
             git_diff::git_head,
             nav::nav_lookup,
             nav::nav_references,
+            nav::nav_lookup_version,
+            nav::nav_references_version,
+            nav::nav_import,
             nav::nav_cancel,
             nav::nav_outline,
             nav::nav_symbols,
             nav::nav_refresh,
             nav::text_search,
             nav::text_search_cancel,
+            lsp::lsp_status,
+            lsp::lsp_open,
+            lsp::lsp_change,
+            lsp::lsp_save,
+            lsp::lsp_close,
+            lsp::lsp_hover,
+            lsp::lsp_completion,
             threads::thread_list,
             threads::thread_ask,
             threads::thread_delete,
@@ -1047,6 +1065,7 @@ pub fn run() {
                 let state = handle.state::<AppState>();
                 state.commands.stop_all();
                 state.terminals.close_all();
+                lsp::end(&state);
             }
             _ => {}
         });

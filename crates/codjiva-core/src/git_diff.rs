@@ -10,6 +10,7 @@
 
 use crate::blame::git;
 use crate::error::{AppError, Result};
+use crate::word_diff::{words_of, Words};
 use crate::workspace::Workspace;
 use serde::{Deserialize, Serialize};
 
@@ -100,6 +101,9 @@ pub struct FileDiff {
     /// True when one of the versions is larger than the app compares. Both
     /// texts and `hunks` are then empty.
     pub too_large: bool,
+    /// The parts of the changed lines that differ (see `word_diff.rs`).
+    /// `None` when they were not asked for.
+    pub words: Option<Words>,
 }
 
 /// True for the three forms of `Side::commit` this module passes to git: a
@@ -319,11 +323,15 @@ fn bytes_of(ws: &Workspace, side: &Side) -> Result<Vec<u8>> {
 /// any spaces or tabs (`git diff -w`). A line whose only changes are in its
 /// spaces, tabs or line ending then counts as unchanged. It has no effect
 /// when one version is missing, because every line is then added or removed.
+///
+/// With `words`, the answer also says which parts of the changed lines
+/// differ (`FileDiff::words`).
 pub fn file_diff(
     ws: &Workspace,
     old: Option<&Side>,
     new: Option<&Side>,
     ignore_whitespace: bool,
+    words: bool,
 ) -> Result<FileDiff> {
     if old.is_some_and(|side| side.commit.is_none()) {
         return Err(AppError::new(
@@ -351,6 +359,7 @@ pub fn file_diff(
         hunks: Vec::new(),
         binary,
         too_large,
+        words: None,
     };
     if old_bytes.contains(&0) || new_bytes.contains(&0) {
         return Ok(empty(true, false));
@@ -405,13 +414,27 @@ pub fn file_diff(
             parse_hunks(&output)
         }
     };
+    let words = words
+        .then(|| words_of(&old_text, &new_text, &hunks, ignore_whitespace));
     Ok(FileDiff {
         old_text,
         new_text,
         hunks,
         binary: false,
         too_large: false,
+        words,
     })
+}
+
+/// The text of the file as `side` names it, for reading its code. Returns
+/// `None` for a version that is not text or is larger than the app
+/// compares.
+pub fn text_of(ws: &Workspace, side: &Side) -> Result<Option<String>> {
+    let bytes = bytes_of(ws, side)?;
+    if bytes.contains(&0) || bytes.len() > TEXT_LIMIT {
+        return Ok(None);
+    }
+    Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
 }
 
 #[cfg(test)]
@@ -561,9 +584,14 @@ mod tests {
         );
 
         // What is not committed, against the last commit.
-        let diff =
-            file_diff(&ws, pending.old.as_ref(), Some(&pending.new), false)
-                .unwrap();
+        let diff = file_diff(
+            &ws,
+            pending.old.as_ref(),
+            Some(&pending.new),
+            false,
+            false,
+        )
+        .unwrap();
         assert_eq!(diff.old_text, second);
         assert_eq!(diff.new_text, third);
         assert_eq!(
@@ -578,8 +606,9 @@ mod tests {
 
         // A commit, against the version before it.
         let tuned = &history.changes[1];
-        let diff = file_diff(&ws, tuned.old.as_ref(), Some(&tuned.new), false)
-            .unwrap();
+        let diff =
+            file_diff(&ws, tuned.old.as_ref(), Some(&tuned.new), false, false)
+                .unwrap();
         assert_eq!(diff.old_text, first);
         assert_eq!(diff.new_text, second);
         assert_eq!(
@@ -595,8 +624,9 @@ mod tests {
         // Two commits that are not next to each other, with the rename
         // between them: the first commit against the third.
         let created = &history.changes[3];
-        let diff = file_diff(&ws, Some(&created.new), Some(&tuned.new), false)
-            .unwrap();
+        let diff =
+            file_diff(&ws, Some(&created.new), Some(&tuned.new), false, false)
+                .unwrap();
         assert_eq!(diff.old_text, first);
         assert_eq!(diff.new_text, second);
         assert_eq!(
@@ -610,17 +640,23 @@ mod tests {
         );
 
         // The first commit against the file on disk.
-        let diff =
-            file_diff(&ws, Some(&created.new), Some(&pending.new), false)
-                .unwrap();
+        let diff = file_diff(
+            &ws,
+            Some(&created.new),
+            Some(&pending.new),
+            false,
+            false,
+        )
+        .unwrap();
         assert_eq!(diff.old_text, first);
         assert_eq!(diff.new_text, third);
         assert_eq!(diff.hunks.len(), 2);
 
         // The commit that created the file: every line is added.
         let added = &history.changes[3];
-        let diff = file_diff(&ws, added.old.as_ref(), Some(&added.new), false)
-            .unwrap();
+        let diff =
+            file_diff(&ws, added.old.as_ref(), Some(&added.new), false, false)
+                .unwrap();
         assert_eq!(diff.old_text, "");
         assert_eq!(
             diff.hunks,
@@ -651,9 +687,14 @@ mod tests {
         let ws = Workspace::open(root).unwrap();
         let history = file_history(&ws, "dot.bin").unwrap();
         let pending = &history.changes[0];
-        let diff =
-            file_diff(&ws, pending.old.as_ref(), Some(&pending.new), false)
-                .unwrap();
+        let diff = file_diff(
+            &ws,
+            pending.old.as_ref(),
+            Some(&pending.new),
+            false,
+            false,
+        )
+        .unwrap();
         assert!(diff.binary);
         assert_eq!(diff.hunks, vec![]);
 
@@ -662,7 +703,7 @@ mod tests {
             commit: Some("--output=x".to_string()),
             path: "dot.bin".to_string(),
         };
-        assert!(file_diff(&ws, None, Some(&bad), false).is_err());
+        assert!(file_diff(&ws, None, Some(&bad), false, false).is_err());
     }
 
     #[test]
@@ -685,7 +726,7 @@ mod tests {
         let pending = &history.changes[0];
         let (old, new) = (pending.old.as_ref(), Some(&pending.new));
 
-        let diff = file_diff(&ws, old, new, false).unwrap();
+        let diff = file_diff(&ws, old, new, false, false).unwrap();
         assert_eq!(
             diff.hunks,
             vec![Hunk {
@@ -695,9 +736,70 @@ mod tests {
                 new_lines: 2
             }]
         );
-        let diff = file_diff(&ws, old, new, true).unwrap();
+        let diff = file_diff(&ws, old, new, true, false).unwrap();
         assert_eq!(diff.hunks, vec![]);
         assert!(diff.new_text.contains("\r\n"));
+    }
+
+    #[test]
+    fn the_changed_parts_of_lines_are_given_when_asked_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(root.join("a.go"), "func A() {\n\treturn limit(3)\n}\n")
+            .unwrap();
+        run(root, &["init", "-q"]);
+        run(root, &["add", "."]);
+        run(root, &["commit", "-q", "-m", "Add A"]);
+        fs::write(
+            root.join("a.go"),
+            "func A() {\n\treturn limit(40)\n}\n\nfunc B() {}\n",
+        )
+        .unwrap();
+        let ws = Workspace::open(root).unwrap();
+        let history = file_history(&ws, "a.go").unwrap();
+        let pending = &history.changes[0];
+        let (old, new) = (pending.old.as_ref(), Some(&pending.new));
+
+        let diff = file_diff(&ws, old, new, false, false).unwrap();
+        assert_eq!(diff.words, None);
+        // Line 2 changed in both versions, so its changed part is given.
+        // The lines added at the end are in one version only.
+        let diff = file_diff(&ws, old, new, false, true).unwrap();
+        assert_eq!(
+            diff.words,
+            Some(Words {
+                old: vec![2, 14, 15],
+                new: vec![2, 14, 16],
+            })
+        );
+    }
+
+    #[test]
+    fn the_text_of_a_version_is_read_for_its_code() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(root.join("a.go"), "package a\n").unwrap();
+        run(root, &["init", "-q"]);
+        run(root, &["add", "."]);
+        run(root, &["commit", "-q", "-m", "Add a"]);
+        fs::write(root.join("a.go"), "package b\n").unwrap();
+        fs::write(root.join("b.bin"), [1u8, 0, 2]).unwrap();
+        let ws = Workspace::open(root).unwrap();
+        let side = |commit: Option<&str>, path: &str| Side {
+            commit: commit.map(str::to_string),
+            path: path.to_string(),
+        };
+        assert_eq!(
+            text_of(&ws, &side(Some("HEAD"), "a.go"))
+                .unwrap()
+                .as_deref(),
+            Some("package a\n")
+        );
+        assert_eq!(
+            text_of(&ws, &side(None, "a.go")).unwrap().as_deref(),
+            Some("package b\n")
+        );
+        assert_eq!(text_of(&ws, &side(None, "b.bin")).unwrap(), None);
     }
 
     #[test]

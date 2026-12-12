@@ -5505,7 +5505,7 @@ check(
   (await page.locator('.dialog.settings [role=tab]').allTextContents()).join(
     ', ',
   ) ===
-    'Agent, API keys, Jobs, Films, Companion files, Source code, Log syntax, Appearance, Keyboard shortcuts, Experimental, Updates' &&
+    'Agent, API keys, Jobs, Films, Companion files, Source code, Language servers, Log syntax, Appearance, Keyboard shortcuts, Experimental, Updates' &&
     (await page.locator('.pane h3').textContent()) === 'Agent',
   'Settings is divided into sections and opens on the first',
 );
@@ -8696,6 +8696,372 @@ check(
   await page.keyboard.press(`${mod}+s`);
   await page.locator('.file-tab .unsaved').waitFor({ state: 'detached' });
   await closeMade('tabbed');
+
+  // ---- the language server of a file
+  // The mock has a stand-in for the language server of Go (see
+  // ui/src/lib/ipc/mock-lsp.ts). The word `nope` is an error for it, the
+  // word `unusedThing` a warning, and a line that ends with `=` an error
+  // at the end of that line.
+  const METER = [
+    'package edit',
+    '',
+    '// Meter counts what passes.',
+    'type Meter struct {',
+    '\tcount int',
+    '}',
+    '',
+    'func read(meter Meter) int {',
+    '\treturn nope + meter.count',
+    '}',
+    '',
+    'func report() {',
+    '\tunusedThing := 1',
+    '}',
+  ];
+  const METER_PATH = 'edit/tachy.go';
+  // The text of every place the mark `name` is drawn at, with the line
+  // each is on, in the order of the lines.
+  const markedIs = (name, wanted) =>
+    page.waitForFunction(
+      ([name, wanted]) => {
+        const highlight = CSS.highlights.get(name);
+        const found = [...(highlight ?? [])]
+          .map((range) => ({
+            text: range.toString(),
+            line: Number(
+              range.startContainer.parentElement.closest('.source-line')
+                ?.dataset.line,
+            ),
+          }))
+          .sort((a, b) => a.line - b.line);
+        return JSON.stringify(found) === wanted;
+      },
+      [name, JSON.stringify(wanted)],
+    );
+  // The middle of the word `word` on line `line`, in pixels of the window.
+  const wordPoint = (line, word) =>
+    page.evaluate(
+      ([line, word]) => {
+        const holder = document.querySelector(
+          `.source-line[data-line="${line}"] .source-text`,
+        );
+        const walker = document.createTreeWalker(holder, NodeFilter.SHOW_TEXT);
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          const at = node.data.indexOf(word);
+          if (at < 0) continue;
+          const range = new Range();
+          range.setStart(node, at);
+          range.setEnd(node, at + word.length);
+          const box = range.getBoundingClientRect();
+          return {
+            x: box.left + box.width / 2,
+            y: box.top + box.height / 2,
+            bottom: box.bottom,
+          };
+        }
+        return null;
+      },
+      [line, word],
+    );
+  // Waits until the stand-in has the text `lines` of the file.
+  const serverHas = (lines) =>
+    page.waitForFunction(
+      ([path, text]) => window.__mockLspText(path) === text,
+      [METER_PATH, lines.join('\n') + '\n'],
+    );
+  const listIs = (wanted) =>
+    page.waitForFunction(
+      (wanted) =>
+        [...document.querySelectorAll('.completion-item .completion-label')]
+          .map((label) => label.textContent)
+          .join(',') === wanted,
+      wanted.join(','),
+    );
+  const noList = () =>
+    page.locator('.completion-list').waitFor({ state: 'detached' });
+  const markedEntry = () =>
+    page.locator('.completion-item.on .completion-label').textContent();
+
+  await page.evaluate(() => delete window.__mockLsp);
+  await openMade('tachy', METER.join('\n') + '\n');
+  await markedIs('lsp-error', [{ text: 'nope', line: 9 }]);
+  await markedIs('lsp-warning', [{ text: 'unusedThing', line: 13 }]);
+  const levelTicks = () =>
+    page
+      .locator('.source-tick.level')
+      .evaluateAll((ticks) =>
+        ticks.map((tick) => tick.getAttribute('aria-label')),
+      );
+  const openedTexts = await page.evaluate(
+    (path) =>
+      window.__mockLsp.opened
+        .filter((one) => one.path === path)
+        .map((one) => one.text),
+    METER_PATH,
+  );
+  const firstTicks = await levelTicks();
+  check(
+    openedTexts.length === 1 &&
+      openedTexts[0] === METER.join('\n') + '\n' &&
+      firstTicks.join('|') ===
+        'Go to the error on line 9|Go to the warning on line 13',
+    'a file that has a language server is told to it once, and its errors and warnings are underlined in the code and have ticks at the right edge',
+    JSON.stringify({ opened: openedTexts.length, firstTicks }),
+  );
+  await shot('12s-lsp-marks');
+
+  // The card under the pointer.
+  const nope = await wordPoint(9, 'nope');
+  await page.mouse.move(nope.x, nope.y, { steps: 3 });
+  await page.locator('.lsp-card').waitFor();
+  const errorCard = {
+    text: await page.locator('.lsp-card').innerText(),
+    box: await page.locator('.lsp-card').boundingBox(),
+  };
+  check(
+    /undefined: nope/.test(errorCard.text) &&
+      /compiler \(UndeclaredName\)/.test(errorCard.text) &&
+      Math.abs(errorCard.box.y - nope.bottom) < 2,
+    'the pointer resting on an error opens a card under it with what the server says and who found it',
+    JSON.stringify(errorCard),
+  );
+  await shot('12s-lsp-error-card');
+  const meterUse = await wordPoint(9, 'meter');
+  await page.mouse.move(meterUse.x, meterUse.y, { steps: 3 });
+  await page
+    .locator('.lsp-card-code', { hasText: 'func read(meter Meter) int' })
+    .waitFor();
+  const typeCard = {
+    marks: await page.locator('.lsp-card-mark').count(),
+    box: await page.locator('.lsp-card').boundingBox(),
+  };
+  await page.mouse.move(
+    typeCard.box.x + 20,
+    typeCard.box.y + typeCard.box.height / 2,
+    { steps: 4 },
+  );
+  await page.waitForTimeout(450);
+  typeCard.staysUnderPointer = await page.locator('.lsp-card').count();
+  await shot('12s-lsp-type-card');
+  // A place in the view that has no code.
+  await page.mouse.move(typeCard.box.x + 700, nope.y + 300, { steps: 4 });
+  await page.locator('.lsp-card').waitFor({ state: 'detached' });
+  check(
+    typeCard.marks === 0 && typeCard.staysUnderPointer === 1,
+    'the pointer resting on a name opens a card with what the server says about the name, which stays while the pointer is on it and closes when the pointer leaves',
+    JSON.stringify(typeCard),
+  );
+
+  // A change of the text: the marks move with their lines at once, and
+  // the server is told the lines that changed.
+  await clickAt(1, 0);
+  await page.keyboard.type('// top');
+  await page.keyboard.press('Enter');
+  const withTop = ['// top', ...METER];
+  await codeIs(withTop);
+  await markedIs('lsp-error', [{ text: 'nope', line: 10 }]);
+  await markedIs('lsp-warning', [{ text: 'unusedThing', line: 14 }]);
+  await serverHas(withTop);
+  const changesSent = await page.evaluate(
+    (path) =>
+      window.__mockLsp.changes
+        .filter((one) => one.path === path)
+        .map((one) => one.changes.map((change) => change.line)),
+    METER_PATH,
+  );
+  check(
+    changesSent.length > 0 &&
+      changesSent.flat().every((line) => line !== null) &&
+      (await levelTicks()).join('|') ===
+        'Go to the error on line 10|Go to the warning on line 14',
+    'a line typed above an error moves the mark and the tick with the line, and the server is told the lines that changed and not the whole text',
+    JSON.stringify(changesSent),
+  );
+
+  // A name is looked up at its place on screen while the file has
+  // changes that are not saved, and a place the server gives is shown as
+  // a place of the saved file.
+  await page.evaluate(() => (window.__mockNavServer = true));
+  await clickAt(9, 6);
+  await page.locator('.symbol-panel h3', { hasText: 'read' }).waitFor();
+  await page
+    .locator('.symbol-basis', { hasText: 'Found by the language server' })
+    .waitFor();
+  const byServer = {
+    shown: await page.evaluate(() => window.__mockNavShown),
+    definition: await page
+      .locator('.symbol-panel .nav-row .nav-where')
+      .first()
+      .textContent(),
+  };
+  await page.evaluate(() => (window.__mockNavServer = false));
+  await page.keyboard.press('Escape');
+  await page.locator('.symbol-panel').waitFor({ state: 'detached' });
+  check(
+    byServer.shown?.line === 9 && /tachy\.go:8\b/.test(byServer.definition),
+    'a name is asked of the language server at its line on screen, the panel says that the server found it, and the definition is listed at its line of the saved file',
+    JSON.stringify(byServer),
+  );
+
+  // The error is corrected: its mark and its tick go away.
+  await clickAt(10, 12);
+  for (let n = 0; n < 4; n++) await page.keyboard.press('Backspace');
+  await page.keyboard.type('zero');
+  const fixed = withTop.slice();
+  fixed[9] = '\treturn zero + meter.count';
+  await codeIs(fixed);
+  await page.waitForFunction(() => !CSS.highlights.has('lsp-error'));
+  await serverHas(fixed);
+  check(
+    (await levelTicks()).join('|') === 'Go to the warning on line 14',
+    'an error that is corrected loses its mark and its tick',
+    (await levelTicks()).join('|'),
+  );
+
+  // An error about something that is missing covers no character. It is
+  // drawn under the last character of its line.
+  await clickAt(14, 99);
+  await page.keyboard.press('End');
+  await page.keyboard.press('Backspace');
+  await page.keyboard.press('Backspace');
+  fixed[13] = '\tunusedThing :=';
+  await codeIs(fixed);
+  await markedIs('lsp-error', [{ text: '=', line: 14 }]);
+  check(
+    true,
+    'an error at the end of a line is drawn under its last character',
+  );
+
+  // What can be typed: the list opens while a name is typed.
+  await page.keyboard.type(' me');
+  await listIs(['meter', 'Meter']);
+  const list = { first: await markedEntry() };
+  const listBox = await page.locator('.completion-list').boundingBox();
+  const typedBox = await wordPoint(14, 'me');
+  list.under = Math.abs(listBox.y - typedBox.bottom) < 2;
+  list.focus = await page.evaluate(
+    () => document.activeElement === document.querySelector('.source-field'),
+  );
+  await shot('12s-lsp-completion');
+  await page.keyboard.press('ArrowDown');
+  list.second = await markedEntry();
+  await page.keyboard.press('ArrowDown');
+  list.around = await markedEntry();
+  await page.keyboard.press('Enter');
+  await noList();
+  fixed[13] = '\tunusedThing := meter';
+  await codeIs(fixed);
+  check(
+    list.first === 'meter' &&
+      list.under &&
+      list.focus &&
+      list.second === 'Meter' &&
+      list.around === 'meter',
+    'typing a name opens a list of what fits under the name, the arrow keys go through it while the keyboard stays in the code, and Enter puts the marked entry in',
+    JSON.stringify(list),
+  );
+
+  // After a dot the list has the members, and it follows what is typed.
+  await page.keyboard.type('.');
+  await listIs(['Flush', 'Submit', 'Validate']);
+  await page.keyboard.type('Su');
+  await listIs(['Submit']);
+  await page.keyboard.press('Tab');
+  await noList();
+  fixed[13] = '\tunusedThing := meter.Submit';
+  await codeIs(fixed);
+  await page.keyboard.press(`${mod}+z`);
+  fixed[13] = '\tunusedThing := meter.Su';
+  await codeIs(fixed);
+  const afterUndo = await page.locator('.completion-list').count();
+  // Escape closes the list and the user goes on typing.
+  await page.keyboard.type('b');
+  await listIs(['Submit']);
+  await page.keyboard.press('Escape');
+  await noList();
+  const stillTyping = await page.locator('.source-field').count();
+  // The marked entry is what is typed already: Enter starts a new line.
+  for (let n = 0; n < 3; n++) await page.keyboard.press('Backspace');
+  await page.keyboard.type('Flush');
+  await listIs(['Flush']);
+  await page.keyboard.press('Enter');
+  await noList();
+  fixed.splice(13, 1, '\tunusedThing := meter.Flush', '\t');
+  await codeIs(fixed);
+  await serverHas(fixed);
+  check(
+    afterUndo === 0 && stillTyping === 1,
+    'the list opens after a dot and follows the letters, Tab puts the entry in as one step of undo, Escape closes the list, and Enter starts a new line when the marked entry is typed already',
+    JSON.stringify({ afterUndo, stillTyping }),
+  );
+
+  // With the Vim keys the list is for the insert mode, and Escape closes
+  // it and leaves the insert mode.
+  await page.keyboard.press('Backspace');
+  await page.keyboard.press('Backspace');
+  fixed.splice(14, 1);
+  await codeIs(fixed);
+  await setVimKeys(true);
+  await type(['Shift+A']);
+  await page.locator('.source-field').waitFor();
+  await page.keyboard.type(' + me');
+  await listIs(['meter', 'Meter']);
+  await page.keyboard.press('Escape');
+  await noList();
+  await page.locator('.source-field').waitFor({ state: 'detached' });
+  await type(['u']);
+  await codeIs(fixed);
+  await setVimKeys(false);
+  check(
+    true,
+    'with the Vim keys the list opens in the insert mode, and Escape closes it and goes back to the normal mode',
+  );
+
+  // Settings lists the servers.
+  await page.keyboard.press(`${mod}+,`);
+  await page
+    .locator('.dialog.settings')
+    .getByRole('tab', { name: 'Language servers', exact: true })
+    .click();
+  const serverRows = await page
+    .locator('.dialog.settings .pane .agent')
+    .evaluateAll((rows) =>
+      rows.map((row) => row.textContent.replace(/\s+/g, ' ').trim()),
+    );
+  const serverNote = await page
+    .locator('.dialog.settings .server-note')
+    .last()
+    .textContent();
+  await shot('12s-lsp-settings');
+  await page.getByRole('button', { name: 'Done' }).click();
+  await page.locator('.dialog.settings').waitFor({ state: 'detached' });
+  check(
+    serverRows.length === 5 &&
+      serverRows.some((row) => /^Go gopls · .*v0\.25\.0 Running/.test(row)) &&
+      serverRows.some((row) => /^Rust Not installed$/.test(row)) &&
+      /does not install language servers/.test(serverNote),
+    'Settings lists the language server of each language with its version and its state, and says that servers are installed by the user',
+    JSON.stringify(serverRows),
+  );
+
+  // Saving tells the server, and so does closing the file.
+  await page.keyboard.press(`${mod}+s`);
+  await page.locator('.file-tab .unsaved').waitFor({ state: 'detached' });
+  await page.waitForFunction(
+    (path) => window.__mockLsp.saved.includes(path),
+    METER_PATH,
+  );
+  await serverHas(fixed);
+  await closeMade('tachy');
+  await page.waitForFunction(
+    (path) => window.__mockLsp.closed.includes(path),
+    METER_PATH,
+  );
+  check(
+    true,
+    'the server is told when the file is saved and when it is closed',
+  );
+
   await openLong();
 }
 
@@ -12894,6 +13260,410 @@ const words = async (locator) =>
     tabInDiff === 4,
     'a tab at the start of a line of the diff view is four characters wide',
     String(tabInDiff),
+  );
+}
+
+// ---- changed words, names and imports in the diff view
+// `words/gauge.go` has one commit and a change that is not committed. The
+// change replaces two lines by one that is mostly the same as the second
+// of them. The line `limit := 3` exists only in the committed version.
+{
+  await page.evaluate(() => {
+    const committed = [
+      'package words',
+      '',
+      'import "words/valve.go"',
+      '',
+      'func Read(level int) int {',
+      '\tlimit := 3',
+      '\treturn regauge(level, limit)',
+      '}',
+      '',
+      'func regauge(value int, factor int) int {',
+      '\treturn value * factor',
+      '}',
+      '',
+    ];
+    const now = [...committed];
+    now.splice(5, 2, '\treturn regauge(level, 30)');
+    window.__mockSetFile('words/gauge.go', now.join('\n'));
+    window.__mockSetFile(
+      'words/valve.go',
+      ['package words', '', 'func Open() {}', ''].join('\n'),
+    );
+    window.__mockGitHistory = {
+      ...(window.__mockGitHistory ?? {}),
+      'words/gauge.go': {
+        pending: true,
+        commits: [
+          {
+            commit: 'd1'.padEnd(40, '0'),
+            author: 'Ada Writer',
+            time: Math.floor(Date.now() / 1000) - 86_400,
+            summary: 'Add the gauge',
+            text: committed.join('\n'),
+          },
+        ],
+      },
+    };
+    window.__mockGitStatus = [
+      ...(window.__mockGitStatus ?? []),
+      { path: 'words/gauge.go', status: 'modified' },
+    ];
+    window.__mockEditFile('go.mod');
+  });
+  await page.keyboard.press(`${mod}+KeyP`);
+  await page.locator('.dialog.quick .input').fill('words/gauge');
+  await page.locator('.quick-row').first().waitFor();
+  await page.keyboard.press('Enter');
+  await page.locator('.toolbar .crumb', { hasText: 'gauge.go' }).waitFor();
+  await page.locator('.tab.source-tab').click();
+  await page.getByRole('button', { name: 'Changes', exact: true }).click();
+  await page.locator('.diff-line.added').first().waitFor();
+
+  // The marked text of the removed rows or of the added rows, with `|`
+  // between two rows. A marked part that runs across the colours of the
+  // code is several elements that touch, so the texts of the elements of
+  // one row are joined.
+  const marksIn = (rows) =>
+    rows.evaluateAll((found) =>
+      found
+        .map((row) =>
+          [...row.querySelectorAll('.diff-word')]
+            .map((part) => part.textContent)
+            .join(''),
+        )
+        .filter((text) => text !== '')
+        .join('|'),
+    );
+  const wordsOf = (kind) => marksIn(page.locator(`.diff-line.${kind}`));
+  const wordsButton = page.getByRole('button', {
+    name: 'Highlight changed words',
+  });
+  const added = await wordsOf('added');
+  const removed = await wordsOf('removed');
+  check(
+    (await wordsButton.getAttribute('aria-pressed')) === 'true' &&
+      added === '30' &&
+      removed === 'limit := 3|\tlimit',
+    'the parts of a changed line that differ are marked, in the old version and in the new one',
+    `${JSON.stringify(removed)} / ${JSON.stringify(added)}`,
+  );
+  const colours = await page.evaluate(() => {
+    const colour = (selector) =>
+      getComputedStyle(document.querySelector(selector)).backgroundColor;
+    return [
+      colour('.diff-line.added'),
+      colour('.diff-line.added .diff-word'),
+      colour('.diff-line.removed'),
+      colour('.diff-line.removed .diff-word'),
+    ];
+  });
+  check(
+    colours[0] !== colours[1] && colours[2] !== colours[3],
+    'a marked part has another colour than the row it is in',
+    JSON.stringify(colours),
+  );
+  await shot('diff-words');
+
+  // The button turns the marks off and on. The versions are read again,
+  // and the view stays where it is.
+  const callsBefore = await page.evaluate(() => window.__mockDiffCalls);
+  await wordsButton.click();
+  await page.waitForFunction(
+    () => document.querySelectorAll('.diff-word').length === 0,
+  );
+  check(
+    (await wordsButton.getAttribute('aria-pressed')) === 'false' &&
+      (await page.locator('.diff-line.added').count()) === 1 &&
+      (await page.evaluate(() => window.__mockDiffCalls)) === callsBefore + 1,
+    'the button "Highlight changed words" turns the marks off and leaves the changed lines',
+    String(await page.locator('.diff-word').count()),
+  );
+  await wordsButton.click();
+  await page.locator('.diff-word').first().waitFor();
+
+  // Two columns: the old parts are on the left and the new ones on the
+  // right.
+  await page.getByRole('button', { name: 'Split' }).click();
+  await page.locator('.diff-pane[data-column="new"] .diff-word').waitFor();
+  const inColumn = (column) =>
+    marksIn(page.locator(`.diff-pane[data-column="${column}"] .diff-line`));
+  check(
+    (await inColumn('new')) === '30' &&
+      (await inColumn('old')) === 'limit := 3|\tlimit',
+    'in two columns each version has its own marked parts',
+    `${JSON.stringify(await inColumn('old'))} / ${JSON.stringify(await inColumn('new'))}`,
+  );
+
+  // The middle of the first place of `word` in the code of the first row
+  // that `selector` matches, in pixels of the window.
+  const diffPoint = (selector, word) =>
+    page.evaluate(
+      ([selector, word]) => {
+        const holder = document.querySelector(`${selector} .source-text`);
+        const at = holder.textContent.indexOf(word);
+        const walker = document.createTreeWalker(holder, NodeFilter.SHOW_TEXT);
+        let before = 0;
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          if (at < before + node.data.length) {
+            const range = new Range();
+            range.setStart(node, at - before);
+            range.setEnd(node, at - before + 1);
+            const box = range.getBoundingClientRect();
+            return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+          }
+          before += node.data.length;
+        }
+        return null;
+      },
+      [selector, word],
+    );
+  const newPane = '.diff-pane[data-column="new"]';
+  const oldPane = '.diff-pane[data-column="old"]';
+  const panel = page.locator('.inspector.source-panel');
+
+  // A right click on a name of the new version, which is the file on
+  // disk, offers the commands of the source view.
+  const callPlace = await diffPoint(`${newPane} .diff-line.added`, 'regauge');
+  await page.mouse.click(callPlace.x, callPlace.y, { button: 'right' });
+  await menuCommand('Find references').waitFor();
+  const offered = await page.locator('.menu-label').allTextContents();
+  check(
+    offered.some((label) => label.trim() === 'Go to definition') &&
+      offered.some((label) => label.trim() === 'Find references') &&
+      !offered.some((label) => label.trim() === 'Go to declaration'),
+    'a right click on a name in the diff view offers its definition and its references',
+    offered.join(' | '),
+  );
+  await menuCommand('Find references').click();
+  await panel.locator('.symbol-panel h3', { hasText: 'regauge' }).waitFor();
+  await panel.locator('.ref-row').first().waitFor();
+  const definitionRows = await panel.locator('.nav-row').allInnerTexts();
+  check(
+    (await panel.locator('.sp-toggle').first().textContent()).includes(
+      'References',
+    ) &&
+      definitionRows.some((text) => text.includes('gauge.go:9')) &&
+      (await panel.locator('.ref-row').count()) === 2 &&
+      (await page.locator('.diff-line').count()) > 0,
+    'the panel beside the diff view lists the definition and the references of the name',
+    definitionRows.join(' | ').replace(/\s+/g, ' '),
+  );
+  const usesNew = await page.locator(`${newPane} .diff-use`).allTextContents();
+  check(
+    JSON.stringify(usesNew) === '["regauge","regauge"]' &&
+      (await page.locator(`${oldPane} .diff-use`).count()) === 0,
+    'the uses of the selected name are marked in the version it was selected in',
+    JSON.stringify(usesNew),
+  );
+  await shot('diff-names');
+
+  // A reference in the file on screen is shown in the diff view, which
+  // stays on screen.
+  await panel.locator('.ref-row').last().click();
+  await page.locator(`${newPane} .diff-line[class*="flash-"]`).waitFor();
+  const flashed = await page
+    .locator(`${newPane} .diff-line[class*="flash-"] .source-text`)
+    .allTextContents();
+  check(
+    JSON.stringify(flashed) ===
+      '["func regauge(value int, factor int) int {"]' &&
+      (await page.locator('.source').count()) === 0,
+    'a click on a reference in the file on screen shows its line in the diff view',
+    JSON.stringify(flashed),
+  );
+
+  // A click on a name of the old version, which is in a commit. `limit`
+  // is a local variable that only that version has.
+  const limitUse = await diffPoint(`${oldPane} .diff-line.removed`, 'limit');
+  await page.mouse.click(limitUse.x, limitUse.y);
+  await panel.locator('.symbol-panel h3', { hasText: 'limit' }).waitFor();
+  await panel.locator('.ref-row').first().waitFor();
+  const limitText = (await panel.locator('.symbol-panel').innerText()).replace(
+    /\s+/g,
+    ' ',
+  );
+  const usesOld = await page.locator(`${oldPane} .diff-use`).allTextContents();
+  check(
+    limitText.includes('Selected in an earlier version of the file') &&
+      limitText.includes('gauge.go:6') &&
+      JSON.stringify(usesOld) === '["limit","limit"]' &&
+      (await page.locator(`${newPane} .diff-use`).count()) === 0,
+    'a click on a name of the old version looks the name up in that version',
+    `${limitText.slice(0, 200)} / ${JSON.stringify(usesOld)}`,
+  );
+  await panel.locator('.ref-row').last().click();
+  await page.locator(`${oldPane} .diff-line[class*="flash-"]`).waitFor();
+  const flashedOld = await page
+    .locator(`${oldPane} .diff-line[class*="flash-"] .source-text`)
+    .allTextContents();
+  check(
+    JSON.stringify(flashedOld) === '["\\treturn regauge(level, limit)"]' &&
+      (await page.locator('.source').count()) === 0,
+    'a use of a local variable of the old version is shown in the old version',
+    JSON.stringify(flashedOld),
+  );
+
+  // Escape leaves no name selected.
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(
+    () => document.querySelectorAll('.diff-use').length === 0,
+  );
+  check(
+    (await panel.locator('.symbol-panel').count()) === 0 &&
+      (await panel.locator('.sp-toggle').first().textContent()).includes(
+        'Discussion',
+      ),
+    'Escape leaves no name selected, and the panel has only the discussion again',
+    String(await panel.locator('.symbol-panel').count()),
+  );
+
+  // A local variable of a version in a commit is given up when that
+  // version leaves the screen.
+  const limitAgain = await diffPoint(`${oldPane} .diff-line.removed`, 'limit');
+  await page.mouse.click(limitAgain.x, limitAgain.y);
+  await panel.locator('.symbol-panel h3', { hasText: 'limit' }).waitFor();
+  await page.getByRole('button', { name: 'Single' }).click();
+  await page.locator('.diff-pane[data-column="both"]').waitFor();
+  check(
+    (await panel.locator('.symbol-panel h3', { hasText: 'limit' }).count()) ===
+      1,
+    'the selected name stays selected when the layout of the diff view changes',
+    '',
+  );
+  await page.getByRole('button', { name: 'Changes', exact: true }).click();
+  await page.locator('.source-line').first().waitFor();
+  check(
+    (await page.locator('.symbol-panel h3').count()) === 0,
+    'a name of a committed version is no longer selected when the diff view is left',
+    String(await page.locator('.symbol-panel h3').count()),
+  );
+
+  // "Go to file" on the path of an import, in the diff view.
+  await page.getByRole('button', { name: 'Changes', exact: true }).click();
+  await page.locator('.diff-fold, .diff-line').first().waitFor();
+  await page.getByRole('button', { name: 'Whole file' }).click();
+  const importRow = page.locator('.diff-line', { hasText: 'words/valve.go' });
+  await importRow.waitFor();
+  await importRow.locator('.tk-string').first().waitFor();
+  const importBox = await importRow.locator('.tk-string').first().boundingBox();
+  await page.mouse.click(
+    importBox.x + importBox.width / 2,
+    importBox.y + importBox.height / 2,
+    { button: 'right' },
+  );
+  await menuCommand('Go to file').click();
+  await page.locator('.toolbar .crumb', { hasText: 'valve.go' }).waitFor();
+  check(
+    (await page.locator('.file-tab.on', { hasText: 'valve.go' }).count()) === 1,
+    '"Go to file" on an import in the diff view opens the file it names',
+    await page.locator('.file-tab.on').innerText(),
+  );
+  await page.keyboard.press(`${mod}+KeyP`);
+  await page.locator('.dialog.quick .input').fill('words/gauge');
+  await page.locator('.quick-row').first().waitFor();
+  await page.keyboard.press('Enter');
+  await page.locator('.toolbar .crumb', { hasText: 'gauge.go' }).waitFor();
+  await page.getByRole('button', { name: 'Changes only' }).click();
+  await page.getByRole('button', { name: 'Changes', exact: true }).click();
+  await page.locator('.source-line').first().waitFor();
+}
+
+// ---- "Go to file" on an include, in the source view
+// `inc/pump.cpp` includes a header of the workspace by its path, a header
+// that two folders have, and a header of the system.
+{
+  await page.evaluate(() => {
+    window.__mockSetFile(
+      'inc/pump.cpp',
+      [
+        '#include "inc/valve.h"',
+        '#include "dial.h"',
+        '#include <vector>',
+        '',
+        'void run() {}',
+        '',
+      ].join('\n'),
+    );
+    window.__mockSetFile('inc/valve.h', 'struct Valve {};\n');
+    window.__mockSetFile('rig/dial.h', 'struct Dial {};\n');
+    window.__mockSetFile('bench/dial.h', 'struct Dial {};\n');
+    window.__mockEditFile('go.mod');
+  });
+  const openPump = async () => {
+    await page.keyboard.press(`${mod}+KeyP`);
+    await page.locator('.dialog.quick .input').fill('inc/pump');
+    await page.locator('.quick-row').first().waitFor();
+    await page.keyboard.press('Enter');
+    await page.locator('.toolbar .crumb', { hasText: 'pump.cpp' }).waitFor();
+    await page.locator('.tab.source-tab').click();
+    await page.locator('.source-line[data-line="3"]').waitFor();
+  };
+  // Opens the context menu on the path of the include on line `line`.
+  const menuOnInclude = async (line) => {
+    const holder = page.locator(
+      `.source-line[data-line="${line}"] .source-text`,
+    );
+    const box = await holder.boundingBox();
+    const width = await holder.evaluate((element) => {
+      const range = new Range();
+      range.selectNodeContents(element);
+      return range.getBoundingClientRect().width;
+    });
+    // Three characters before the end of the line is inside the path.
+    const character = width / (await holder.innerText()).length;
+    await page.mouse.click(
+      box.x + width - 3 * character,
+      box.y + box.height / 2,
+      { button: 'right' },
+    );
+  };
+  await openPump();
+  await menuOnInclude(1);
+  await menuCommand('Go to file').waitFor();
+  const onInclude = await page.locator('.menu-label').allTextContents();
+  await menuCommand('Go to file').click();
+  await page.locator('.toolbar .crumb', { hasText: 'valve.h' }).waitFor();
+  check(
+    onInclude[0].trim() === 'Go to file' &&
+      (await page.locator('.file-tab.on', { hasText: 'valve.h' }).count()) ===
+        1,
+    'a right click on the path of an include offers "Go to file", which opens the header',
+    onInclude.join(' | '),
+  );
+
+  // A header that two folders have: a menu lists both, and a click on one
+  // opens it.
+  await openPump();
+  await menuOnInclude(2);
+  await menuCommand('Go to file').click();
+  await menuCommand('bench/dial.h').waitFor();
+  const candidates = await page.locator('.menu-label').allTextContents();
+  await menuCommand('bench/dial.h').click();
+  await page.locator('.toolbar .crumb', { hasText: 'dial.h' }).waitFor();
+  check(
+    candidates
+      .map((label) => label.trim())
+      .sort()
+      .join(' ') === 'bench/dial.h rig/dial.h' &&
+      (await page.locator('.toolbar').innerText()).includes('bench'),
+    'when several files fit an include, a menu lists them and a click opens one',
+    candidates.join(' | '),
+  );
+
+  // A header that is not in the folder.
+  await openPump();
+  await menuOnInclude(3);
+  await menuCommand('Go to file').click();
+  const none = page.locator('.toast', {
+    hasText: 'No file in this folder is named vector.',
+  });
+  await none.waitFor();
+  check(
+    (await page.locator('.file-tab.on', { hasText: 'pump.cpp' }).count()) === 1,
+    'an include of a header outside the folder says that no file fits',
+    await none.innerText(),
   );
 }
 

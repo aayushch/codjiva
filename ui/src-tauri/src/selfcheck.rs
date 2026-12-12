@@ -47,6 +47,13 @@
 //!     meanwhile.
 //!   - `CODJIVA_SELFCHECK_COPY`: set to 1 to also copy that file to the
 //!     system clipboard. This replaces what the clipboard holds.
+//!   - `CODJIVA_SELFCHECK_LSP`: a source file of that workspace whose
+//!     language has a language server installed on this computer. The
+//!     tour then checks the language server with that file, in place of
+//!     the tour of the app's views, and measures how long the app takes
+//!     to answer meanwhile. With `CODJIVA_SELFCHECK_STORM` as well, the
+//!     tour also adds a line to every file with the same ending while
+//!     the server is running. This changes the files.
 //!
 //! The job runs with whatever agent the app would use. Setting
 //! `CODJIVA_REPLAY_DIR` as well makes that a recorded session, so the whole
@@ -80,6 +87,7 @@ pub struct SelfCheckConfig {
     edit: bool,
     storm: bool,
     terminal: bool,
+    lsp: Option<String>,
 }
 
 /// Returns the self-check settings, or `None` when the app was started
@@ -113,6 +121,9 @@ pub fn selfcheck_config(app: AppHandle) -> Option<SelfCheckConfig> {
         terminal: std::env::var("CODJIVA_SELFCHECK_TERMINAL")
             .is_ok_and(|v| v == "1"),
         large: std::env::var("CODJIVA_SELFCHECK_LARGE")
+            .ok()
+            .filter(|v| !v.is_empty()),
+        lsp: std::env::var("CODJIVA_SELFCHECK_LSP")
             .ok()
             .filter(|v| !v.is_empty()),
         compose_film: std::env::var("CODJIVA_SELFCHECK_COMPOSE_FILM")

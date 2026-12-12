@@ -19,8 +19,10 @@ import {
   type Join,
   type JobRequest,
   type Layout,
+  type GitSide,
   type NavLookup,
   type NavReference,
+  type NavRefsEvent,
   type NavSpan,
   type Outline,
   type PickedElement,
@@ -73,6 +75,7 @@ import {
 import { changes } from './changes.svelte';
 import { diffs } from './diffs.svelte';
 import { edits } from './edits.svelte';
+import { lsp } from './lsp.svelte';
 import type { LargeEdit } from './large-edit.svelte';
 import { search } from './search.svelte';
 import { terminals } from './terminals.svelte';
@@ -286,12 +289,16 @@ const STALE_QUIET_MS = 1000;
 // The name the user selected in the source view, with what navigation knows
 // about it.
 //   - `path` is the file the name was selected in.
+//   - `version` is the version of that file the name was selected in, when
+//     it was selected in the diff view (see `selectSymbolIn`). It is null
+//     for a name selected in the text of the file.
 //   - `lookup` is what the name is and where it is defined.
 //   - `references` are its uses as far as the search has found them.
 //   - `search` says how far that search is: not started, running or ended.
 //   - `outcome` is the search's last report, once it has ended.
 export type NavSymbol = {
   path: string;
+  version: GitSide | null;
   lookup: NavLookup;
   references: NavReference[];
   search: 'idle' | 'running' | 'done';
@@ -300,6 +307,7 @@ export type NavSymbol = {
     files: number;
     exact: boolean;
     truncated: boolean;
+    server: boolean;
   } | null;
 };
 // How many places are remembered. The oldest are dropped first.
@@ -888,6 +896,7 @@ class AppState {
       await api.onMenuOpenFolder(() => this.pickAndOpen());
       await api.onQuitAsked(() => void this.quitAsked());
       await api.onSyntaxChanged(() => void this.loadSyntaxes());
+      await lsp.init();
       await api.onLogCommandEnded((ended) => {
         this.commandsEnded++;
         const name = ended.relPath.split('/').pop();
@@ -1372,9 +1381,31 @@ class AppState {
   // new version on the right. With `diffWholeFile`, every line is shown and
   // nothing is folded away. With `diffIgnoreWhitespace`, a line whose only
   // changes are in its spaces, tabs or line ending counts as unchanged.
+  // With `diffWords`, the parts of a changed line that differ between the
+  // two versions are drawn in a stronger colour than the rest of the line.
   diffSplit = $state(false);
   diffWholeFile = $state(false);
   diffIgnoreWhitespace = $state(false);
+  diffWords = $state(true);
+
+  // The two versions the diff view has on screen, or null while the diff
+  // view is not on screen or has read no versions yet. DiffView.svelte
+  // sets it with `setDiffSides`. One of the two is null for a file the
+  // change created or deleted.
+  diffSides = $state.raw<{ old: GitSide | null; new: GitSide | null } | null>(
+    null,
+  );
+  // A place the diff view is asked to scroll to and to show: a line of one
+  // of its two versions, with the characters to mark. `n` is another
+  // number for every request, so that asking for the same place twice
+  // scrolls twice. Null while nothing was asked for.
+  diffReveal = $state.raw<{
+    version: GitSide;
+    line: number;
+    column: number;
+    endColumn: number;
+    n: number;
+  } | null>(null);
   // Whether the source view and the diff view draw a mark on each space and
   // tab (`showWhitespace`) and at the end of each line (`showLineEndings`).
   // The toolbar's whitespace menu changes them. They are kept with the
@@ -2876,6 +2907,7 @@ class AppState {
       this.dockOpen = false;
       this.dockTab = 'jobs';
       terminals.reset();
+      void lsp.reset(true);
       this.places = [];
       this.placeIndex = -1;
       this.filmTimes.clear();
@@ -2903,6 +2935,7 @@ class AppState {
     await api.workspaceClose();
     watches.clear();
     terminals.reset();
+    void lsp.reset(false);
     this.dockTab = 'jobs';
     this.workspace = null;
     this.selected = null;
@@ -3013,6 +3046,63 @@ class AppState {
 
   // Code navigation in the source view. A place is named by the file's path,
   // the line counted from 1 and the column counted from 0.
+  //
+  // A place the core is asked about is a place of the saved file. A
+  // language server has the text on screen, which is another text while
+  // the file has changes that are not saved. So the core is given both
+  // places (`shownOf`), and a place a server gave is turned into a place
+  // of the saved file (`fromServer`), which is what the rest of the app
+  // works with.
+
+  // Asks the core what the name at a place of the saved file is. The
+  // language server of the file is told every change of the text first,
+  // so that it answers about the text on screen.
+  private async lookUp(
+    path: string,
+    line: number,
+    column: number,
+    declaration = false,
+  ): Promise<NavLookup | null> {
+    await lsp.settle(path);
+    const lookup = await api.navLookup(
+      path,
+      line,
+      column,
+      declaration,
+      this.shownOf(path, line, column),
+    );
+    if (lookup?.basis === 'server')
+      lookup.definitions = lookup.definitions.map((one) =>
+        this.fromServer(one),
+      );
+    return lookup;
+  }
+
+  // The place of the saved file at `path` as a place of the text on
+  // screen, or undefined when its line was removed since the save.
+  private shownOf(path: string, line: number, column: number) {
+    const shown = edits.shownLine(path, line);
+    if (shown == null) return undefined;
+    return { line: shown, column };
+  }
+
+  // A place a language server gave, as a place of the saved file. Only a
+  // file with changes is another text on screen than on disk.
+  //   - The line becomes the line of the saved file. A line the saved
+  //     file does not have becomes the nearest line it has.
+  //   - The text of the line is the text on screen, because the core read
+  //     the line with that number from disk, which can be another line.
+  private fromServer<
+    Place extends { path: string; line: number; text: string },
+  >(place: Place): Place {
+    const file = edits.of(place.path);
+    if (!file?.changed) return place;
+    return {
+      ...place,
+      line: edits.savedLineNear(place.path, place.line),
+      text: file.buffer.lines[place.line - 1] ?? place.text,
+    };
+  }
 
   // Makes the name at a place of a file the selected name: the source viewer
   // marks its uses, and the panel on the right lists its definitions and
@@ -3026,7 +3116,7 @@ class AppState {
     const mine = ++this.lookups;
     let lookup: NavLookup | null;
     try {
-      lookup = await api.navLookup(path, line, column);
+      lookup = await this.lookUp(path, line, column);
     } catch (error) {
       this.fail(error);
       return null;
@@ -3042,12 +3132,22 @@ class AppState {
   }
 
   // Makes `lookup`, which was found in the file at `path`, the selected
-  // name. If that same name at that same place is selected already, its
-  // list of references is kept and not searched for again.
-  private setSymbol(path: string, lookup: NavLookup) {
+  // name. `version` is the version of the file the name was found in, for
+  // a name of the diff view, and null for a name of the text of the file.
+  // If that same name at that same place of that same version is selected
+  // already, its list of references is kept and not searched for again.
+  private setSymbol(
+    path: string,
+    lookup: NavLookup,
+    version: GitSide | null = null,
+  ) {
     const now = this.symbol;
+    const sameVersion =
+      now?.version?.commit === version?.commit &&
+      now?.version?.path === version?.path;
     if (
       now &&
+      sameVersion &&
       now.path === path &&
       now.lookup.name === lookup.name &&
       now.lookup.line === lookup.line &&
@@ -3061,6 +3161,7 @@ class AppState {
     this.symbolStop = here?.path === path ? here.id : null;
     this.symbol = {
       path,
+      version,
       lookup,
       references: [],
       search: 'idle',
@@ -3083,26 +3184,40 @@ class AppState {
     const symbol = this.symbol;
     if (!symbol || symbol.search !== 'idle') return;
     symbol.search = 'running';
+    const { path, version } = symbol;
+    const { line, column } = symbol.lookup;
+    const onEvent = (event: NavRefsEvent) => {
+      // Reports of a search for a name that is no longer selected are
+      // dropped.
+      if (this.symbol !== symbol) return;
+      if (event.type === 'done') {
+        symbol.outcome = {
+          total: event.total,
+          files: event.files,
+          exact: event.exact,
+          truncated: event.truncated,
+          server: event.server,
+        };
+        return;
+      }
+      let found = event.references;
+      if (event.server) found = found.map((one) => this.fromServer(one));
+      symbol.references.push(...found);
+    };
     try {
-      await api.navReferences(
-        symbol.path,
-        symbol.lookup.line,
-        symbol.lookup.column,
-        (event) => {
-          // Reports of a search for a name that is no longer selected are
-          // dropped.
-          if (this.symbol !== symbol) return;
-          if (event.type === 'found')
-            symbol.references.push(...event.references);
-          else
-            symbol.outcome = {
-              total: event.total,
-              files: event.files,
-              exact: event.exact,
-              truncated: event.truncated,
-            };
-        },
-      );
+      if (version) {
+        // A name of the diff view. A language server is not asked.
+        await api.navReferencesVersion(version, line, column, onEvent);
+      } else {
+        await lsp.settle(path);
+        await api.navReferences(
+          path,
+          line,
+          column,
+          onEvent,
+          this.shownOf(path, line, column),
+        );
+      }
     } catch (error) {
       if (this.symbol === symbol) this.fail(error);
     }
@@ -3129,7 +3244,7 @@ class AppState {
     const mine = ++this.lookups;
     let lookup: NavLookup | null;
     try {
-      lookup = await api.navLookup(path, line, column, declaration);
+      lookup = await this.lookUp(path, line, column, declaration);
     } catch (error) {
       return this.fail(error);
     }
@@ -3163,6 +3278,211 @@ class AppState {
   // panel that lists its references.
   async findReferences(path: string, line: number, column: number) {
     if (await this.selectSymbol(path, line, column)) this.showReferences();
+  }
+
+  // ---- Names in the diff view (see DiffView.svelte)
+  //
+  // The diff view shows two versions of a file. A version is the file as
+  // a commit has it, or the file on disk. A name the user clicks there is
+  // looked up in the text of the version it was clicked in, and a
+  // language server is never asked (`navLookupVersion`).
+  //
+  // Where the places of such a name are.
+  //   - A parameter or a local variable (`lookup.basis` is `scope`) has
+  //     its definition and its uses in the version it was clicked in.
+  //   - Every other name has its definitions and uses in the files of the
+  //     workspace as they are on disk now, because the core knows only
+  //     those files. For a version in a commit they can differ from what
+  //     that commit had.
+
+  // True when both name the same version of the same file.
+  private sameSide(a: GitSide | null, b: GitSide | null): boolean {
+    return !!a && !!b && a.commit === b.commit && a.path === b.path;
+  }
+
+  // The version among the two on screen in the diff view in which a place
+  // of a name is to be shown, or null when the place is to be opened as a
+  // file on disk. `version` and `lookup` are the version the name was
+  // found in and what is known about it. `path` is the file of the place.
+  // `ofType` is true for a definition of the name's type.
+  //   - A parameter or a local variable that was found in a version in a
+  //     commit has its places in that version.
+  //   - Any other place is a place of a file on disk. It is shown in the
+  //     diff view when the diff view has that file on disk as one of its
+  //     two versions.
+  // Null is returned while the diff view is not on screen.
+  private diffVersionOf(
+    version: GitSide | null,
+    lookup: NavLookup,
+    path: string,
+    ofType: boolean,
+  ): GitSide | null {
+    const sides = this.diffSides;
+    if (!sides) return null;
+    const shown = [sides.old, sides.new];
+    const inCommit = this.placesInCommit(version, lookup);
+    if (inCommit && !ofType) {
+      const isShown = shown.some((side) => this.sameSide(side, inCommit));
+      return isShown ? inCommit : null;
+    }
+    const onDisk = { commit: null, path };
+    const isShown = shown.some((side) => this.sameSide(side, onDisk));
+    return isShown ? onDisk : null;
+  }
+
+  // The version in a commit that holds the definition and the uses of a
+  // name, or null when they are places of files on disk. `version` and
+  // `lookup` are the version the name was found in and what is known
+  // about it.
+  private placesInCommit(
+    version: GitSide | null,
+    lookup: NavLookup,
+  ): GitSide | null {
+    const isLocal = lookup.basis === 'scope';
+    if (!version || version.commit == null || !isLocal) return null;
+    return version;
+  }
+
+  // Asks the diff view to scroll to a place of one of its two versions.
+  private revealInDiff(version: GitSide, place: NavSpan) {
+    this.diffReveal = {
+      version,
+      line: place.line,
+      column: place.column,
+      endColumn: place.endColumn,
+      n: (this.diffReveal?.n ?? 0) + 1,
+    };
+  }
+
+  // DiffView.svelte calls this with the two versions it has on screen,
+  // and with null when it leaves the screen. A selected parameter or
+  // local variable of a version in a commit is given up when that version
+  // is no longer on screen, because its places could not be shown.
+  setDiffSides(sides: { old: GitSide | null; new: GitSide | null } | null) {
+    this.diffSides = sides;
+    const symbol = this.symbol;
+    if (!symbol) return;
+    const inCommit = this.placesInCommit(symbol.version, symbol.lookup);
+    if (!inCommit) return;
+    const shown = sides ? [sides.old, sides.new] : [];
+    const stillShown = shown.some((side) => this.sameSide(side, inCommit));
+    if (!stillShown) this.clearSymbol();
+  }
+
+  // Makes the name at a place of the version `version` of a file the
+  // selected name, as `selectSymbol` does for the text of a file. The
+  // diff view marks its uses, and the panel on the right lists its
+  // definitions and references.
+  async selectSymbolIn(
+    version: GitSide,
+    line: number,
+    column: number,
+  ): Promise<NavLookup | null> {
+    const mine = ++this.lookups;
+    let lookup: NavLookup | null;
+    try {
+      lookup = await api.navLookupVersion(version, line, column);
+    } catch (error) {
+      this.fail(error);
+      return null;
+    }
+    if (mine !== this.lookups) return null;
+    if (!lookup) {
+      this.clearSymbol();
+      return null;
+    }
+    this.setSymbol(version.path, lookup, version);
+    return lookup;
+  }
+
+  // Goes to the definition of the name at a place of the version
+  // `version` of a file, as `goToDefinition` does for the text of a file.
+  //   - If one definition is certain, it is shown: in the diff view when
+  //     it is a place of a version on screen there, and otherwise as a
+  //     file on disk. The selected name is left as it is.
+  //   - Otherwise the name becomes the selected name and the panel on the
+  //     right opens with what is known.
+  async goToDefinitionIn(
+    version: GitSide,
+    line: number,
+    column: number,
+    declaration = false,
+  ) {
+    const mine = ++this.lookups;
+    let lookup: NavLookup | null;
+    try {
+      lookup = await api.navLookupVersion(version, line, column, declaration);
+    } catch (error) {
+      return this.fail(error);
+    }
+    if (mine !== this.lookups || !lookup) return;
+    const target = lookup.definitions[0];
+    // The definition is the clicked place itself only when it is a place
+    // of the version that was clicked: the definition of a parameter or a
+    // local variable, or any definition when that version is the file on
+    // disk.
+    const isLocal = lookup.basis === 'scope';
+    const inClicked = isLocal || version.commit == null;
+    const isHere =
+      !!target &&
+      inClicked &&
+      target.path === version.path &&
+      target.line === lookup.line &&
+      target.column === lookup.column;
+    if (target && lookup.certain && !isHere) {
+      const shownIn = this.diffVersionOf(version, lookup, target.path, false);
+      if (shownIn) return this.revealInDiff(shownIn, target);
+      return this.openSpan(target, {
+        kind: 'follow',
+        from: version.path,
+        to: {
+          path: target.path,
+          line: target.line,
+          text: target.text,
+          name: lookup.name,
+          how: target.declaration ? 'declaration' : 'definition',
+          fromLine: line,
+        },
+      });
+    }
+    this.setSymbol(version.path, lookup, version);
+    this.showReferences();
+    if (!target)
+      this.notify(`No definition of ${lookup.name} was found in this folder.`);
+  }
+
+  // Makes the name at a place of the version `version` of a file the
+  // selected name and opens the panel that lists its references.
+  async findReferencesIn(version: GitSide, line: number, column: number) {
+    if (await this.selectSymbolIn(version, line, column)) this.showReferences();
+  }
+
+  // Opens the file that an import names, for the command "Go to file" on
+  // an import. `from` is the path of the file that holds the import and
+  // `specifier` is the import as the code writes it, such as
+  // `base/Machine.h`. `x` and `y` say where in the window the user asked.
+  //   - If one file of the workspace fits, it is opened.
+  //   - If several fit, a menu at that point lists them, and a click on
+  //     one opens it.
+  //   - If none fits, as for a header of the system, a toast says so.
+  async goToImport(from: string, specifier: string, x: number, y: number) {
+    let files: string[];
+    try {
+      files = await api.navImport(from, specifier);
+    } catch (error) {
+      return this.fail(error);
+    }
+    if (!files.length)
+      return this.notify(`No file in this folder is named ${specifier}.`);
+    if (files.length === 1) return this.selectFile(files[0]);
+    this.menu = {
+      x,
+      y,
+      items: files.map((path) => ({
+        label: path,
+        action: () => void this.selectFile(path),
+      })),
+    };
   }
 
   // Opens the panel on the right of the source view with the definitions
@@ -3385,6 +3705,19 @@ class AppState {
   ): Promise<void> {
     const symbol = this.symbol;
     if (!symbol) return this.openSpan(place);
+    // A place in one of the two versions the diff view has on screen is
+    // shown there. A definition of the name's type (`name` is given) is
+    // always a place in a file on disk.
+    const version = this.diffVersionOf(
+      symbol.version,
+      symbol.lookup,
+      place.path,
+      name != null,
+    );
+    if (version) {
+      this.revealInDiff(version, place);
+      return Promise.resolve();
+    }
     return this.openSpan(place, {
       kind: 'follow',
       from: symbol.path,
@@ -3840,6 +4173,7 @@ class AppState {
     this.diffSplit = !!layout.diffSplit;
     this.diffWholeFile = !!layout.diffWholeFile;
     this.diffIgnoreWhitespace = !!layout.diffIgnoreWhitespace;
+    this.diffWords = layout.diffWords ?? true;
     this.showWhitespace = !!layout.showWhitespace;
     this.showLineEndings = !!layout.showLineEndings;
     this.wrapLogLines = !!layout.wrapLogLines;
@@ -3868,6 +4202,7 @@ class AppState {
       diffSplit: this.diffSplit,
       diffWholeFile: this.diffWholeFile,
       diffIgnoreWhitespace: this.diffIgnoreWhitespace,
+      diffWords: this.diffWords,
       showWhitespace: this.showWhitespace,
       showLineEndings: this.showLineEndings,
       wrapLogLines: this.wrapLogLines,

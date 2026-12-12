@@ -190,6 +190,10 @@ pub struct Layout {
     /// With `diff_ignore_whitespace`, the diff view counts a line whose only
     /// changes are in its spaces, tabs or line ending as unchanged.
     pub diff_ignore_whitespace: bool,
+    /// With `diff_words`, the diff view draws the parts of a changed line
+    /// that differ between the two versions in a stronger colour than the
+    /// rest of the line.
+    pub diff_words: bool,
     /// With `show_whitespace`, the source view and the diff view draw a mark
     /// on each space and tab. With `show_line_endings`, they draw a mark at
     /// the end of each line that says whether it ends with LF, CRLF or CR.
@@ -219,6 +223,7 @@ impl Default for Layout {
             diff_split: false,
             diff_whole_file: false,
             diff_ignore_whitespace: false,
+            diff_words: true,
             show_whitespace: false,
             show_line_endings: false,
             wrap_log_lines: false,

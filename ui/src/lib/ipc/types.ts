@@ -128,13 +128,32 @@ export type GitHunk = {
 // Two versions of a file and the lines in which they differ. When `binary`
 // or `tooLarge` is true, the versions are not compared: both texts and
 // `hunks` are empty.
+//
+// `words` says which parts of the changed lines differ, when they were
+// asked for (see `GitWords`). Otherwise it is null.
 export type GitFileDiff = {
   oldText: string;
   newText: string;
   hunks: GitHunk[];
   binary: boolean;
   tooLarge: boolean;
+  words: GitWords | null;
 };
+
+// The parts of the changed lines of a file that differ between its two
+// versions. `old` holds the parts of the old version that the new version
+// does not have, and `new` the parts of the new version that the old
+// version does not have.
+//
+// Each list holds three numbers for every part: the line, counted from 1,
+// the column of the part's first character and the column after its last
+// character, both counted from 0. The parts are in the order of the file,
+// and no two parts of a line touch or overlap.
+//
+// Only a run of changed lines that has lines in both versions has parts.
+// A run whose two versions are very different has none (see `EDITS_MAX`
+// in crates/codjiva-core/src/word_diff.rs).
+export type GitWords = { old: number[]; new: number[] };
 
 // One file of a `GitChangeSet`.
 //   - `path` is the path of the file as the interface shows it: the path
@@ -884,6 +903,10 @@ export type Layout = {
   // With `diffIgnoreWhitespace`, the diff view counts a line whose only
   // changes are in its spaces, tabs or line ending as unchanged.
   diffIgnoreWhitespace: boolean;
+  // With `diffWords`, the diff view draws the parts of a changed line that
+  // differ between the two versions in a stronger colour than the rest of
+  // the line.
+  diffWords: boolean;
   // With `showWhitespace`, the source view and the diff view draw a mark on
   // each space and tab. With `showLineEndings`, they draw a mark at the end
   // of each line that says whether it ends with LF, CRLF or CR.
@@ -1351,7 +1374,11 @@ export type NavLookup = NavSpan & {
   //     close it is.
   //   - `text`: the file's language is not parsed, so the name was read as a
   //     word of text.
-  basis: 'scope' | 'name' | 'text';
+  //   - `server`: a language server of the user's named the definitions
+  //     (see `LspServer`). They are the ones the name means, and their
+  //     places are places in the text the server has, which is the text on
+  //     screen for a file with changes that are not saved.
+  basis: 'scope' | 'name' | 'text' | 'server';
   role: NavRole;
   // Every place in the same file where the name means the same thing.
   occurrences: NavSpan[];
@@ -1400,16 +1427,164 @@ export interface Blame {
 // What a search for references reports while it runs: more references, in
 // the order they are listed, and at the end how it went. `exact` is true when
 // the name is local to a function, so the list is all of its uses and nothing
-// else. `truncated` is true when the search stopped at its limit.
+// else. `truncated` is true when the search stopped at its limit. `server`
+// is true when a language server of the user's named the references. Their
+// places are then places in the text the server has, which is the text on
+// screen for a file with changes that are not saved.
 export type NavRefsEvent =
-  | { type: 'found'; references: NavReference[] }
+  | { type: 'found'; references: NavReference[]; server: boolean }
   | {
       type: 'done';
       total: number;
       files: number;
       exact: boolean;
       truncated: boolean;
+      server: boolean;
     };
+
+// Language servers: the user's own programs, such as clangd, gopls and
+// rust-analyzer, that know the types of the code. The Rust side is the
+// module `lsp` of the crate codjiva-core. A line is counted from 1. A
+// column is counted from 0 and is an index into the line's text as a
+// JavaScript string.
+
+// The languages one language server serves.
+export type LspFamily = 'cpp' | 'rust' | 'go' | 'script' | 'python';
+// What is known about the language server of one family.
+//   - `label` is the name of the languages, such as "C and C++".
+//   - `endings` are the endings of the names of the files the family
+//     serves, in small letters and without the dot, such as `go`.
+//   - `phase` says how far the server is.
+//       `detecting`: the installed servers are still being looked for.
+//       `missing`: no server of this family is installed.
+//       `found`: one is installed and not running.
+//       `starting`: it is being started.
+//       `loading`: it runs and is still reading the project.
+//       `ready`: it runs and has read the project.
+//       `failed`: it could not be started, or ended too often.
+//   - `server`, `version` and `path` describe the installed program, and
+//     are null when none is installed.
+//   - `detail` says more for a person to read, or is null: why the server
+//     failed, or why it is not used for a file.
+//   - `generation` is a number that is another one each time the server is
+//     started. A file that was opened in an earlier generation is not known
+//     to the server that runs now.
+export type LspServer = {
+  family: LspFamily;
+  label: string;
+  endings: string[];
+  phase:
+    | 'detecting'
+    | 'missing'
+    | 'found'
+    | 'starting'
+    | 'loading'
+    | 'ready'
+    | 'failed';
+  server: string | null;
+  version: string | null;
+  path: string | null;
+  detail: string | null;
+  generation: number;
+};
+// One error, warning or note of a file. `endColumn` is the column after
+// the last character. `source` says who found it, such as `clangd`, and
+// `code` is its code, such as `E0425`. Both can be null.
+export type LspDiagnostic = {
+  line: number;
+  column: number;
+  endLine: number;
+  endColumn: number;
+  severity: 'error' | 'warning' | 'info' | 'hint';
+  message: string;
+  source: string | null;
+  code: string | null;
+};
+// One list of diagnostics of a file.
+//   - `version` is the version of the text the list was made for, as the
+//     interface numbered it with `lspChange`. Null when the server did not
+//     say.
+//   - `more` is how many diagnostics the core left out because the list
+//     was too long.
+export type LspDiagnosticList = {
+  version: number | null;
+  items: LspDiagnostic[];
+  more: number;
+};
+// The diagnostics of one file that changed. A server gives diagnostics in
+// two ways: it sends them by itself (`sent`), and it gives them when the
+// core asks (`asked`). The two lists are kept apart, because each belongs
+// to the version of the text it was made for. A list that did not change
+// is null.
+export type LspFileDiagnostics = {
+  path: string;
+  sent: LspDiagnosticList | null;
+  asked: LspDiagnosticList | null;
+};
+// What the core reports about the language servers: the diagnostics that
+// changed, and the state of every server when the state of one changed
+// (null otherwise).
+export type LspReport = {
+  diagnostics: LspFileDiagnostics[];
+  servers: LspServer[] | null;
+};
+// What `lspOpen` answers.
+//   - `attached` is true when a server now knows the file.
+//   - `incremental` is true when the server takes changes as ranges of the
+//     text. When it is false, every change must be the whole text.
+//   - `generation` is the generation of the server (see `LspServer`).
+//   - `hover` and `completion` say whether the server answers those.
+//   - `triggers` are the characters after which the server wants to be
+//     asked for completions, such as `.`.
+export type LspOpened = {
+  attached: boolean;
+  incremental: boolean;
+  generation: number;
+  hover: boolean;
+  completion: boolean;
+  triggers: string[];
+};
+// One change of the text of a file. With `line` a number, the characters
+// from `line`:`column` up to `endLine`:`endColumn` are replaced with
+// `text`. With `line` null, `text` is the whole new text.
+export type LspChange = {
+  line: number | null;
+  column: number;
+  endLine: number;
+  endColumn: number;
+  text: string;
+};
+// What a server says about the name at a place. `markdown` is true when
+// `text` is Markdown and false when it is plain text.
+export type LspHover = { text: string; markdown: boolean };
+// One change a completion makes at another place of the file, such as the
+// line that imports what was completed.
+export type LspExtraEdit = {
+  line: number;
+  column: number;
+  endLine: number;
+  endColumn: number;
+  text: string;
+};
+// One thing that can be typed at the caret.
+//   - `label` is what the list shows, and `detail` more about it, such as
+//     its type, or null.
+//   - `kind` is what it is, such as `function` or `field`, or null.
+//   - Choosing it replaces the characters of the caret's line from
+//     `column` up to `endColumn` with `insert`.
+//   - `extra` are the changes it makes elsewhere in the file.
+export type LspCompletion = {
+  label: string;
+  kind: string | null;
+  detail: string | null;
+  insert: string;
+  column: number;
+  endColumn: number;
+  extra: LspExtraEdit[];
+};
+// What `lspCompletion` answers. `more` is true when the server had more
+// completions that fit than the core gives.
+export type LspCompletions = { items: LspCompletion[]; more: boolean };
 // What the user asked to find in the files of the workspace.
 //   - `text` is the text to find, or the regular expression when `regex`
 //     is true.
@@ -2253,11 +2428,13 @@ export interface Api {
   // `next` null, every line of `old` counts as removed. The two are the
   // `old` and the `new` of one entry of `gitFileHistory`, or of one file of
   // a `GitChangeSet`. With `ignoreWhitespace` true, lines that differ only in
-  // spaces, tabs or line endings count as unchanged (`git diff -w`).
+  // spaces, tabs or line endings count as unchanged (`git diff -w`). With
+  // `words` true, the answer says which parts of the changed lines differ.
   gitFileDiff(
     old: GitSide | null,
     next: GitSide | null,
     ignoreWhitespace?: boolean,
+    words?: boolean,
   ): Promise<GitFileDiff>;
   // The files the commit with the full hash `commit` changed, with its
   // author and its message.
@@ -2281,21 +2458,99 @@ export interface Api {
   // Says what the name at a place of a file is and where it is defined.
   // `declaration` asks for prototypes before bodies. Returns null when there
   // is no name at that place.
+  //
+  // `line` and `column` are the place in the saved text. `shown` is the
+  // same place in the text on screen, which is another one while the file
+  // has changes that are not saved. A language server is asked with it.
   navLookup(
     relPath: string,
     line: number,
     column: number,
     declaration?: boolean,
+    shown?: { line: number; column: number },
   ): Promise<NavLookup | null>;
   // Searches for the uses of the name at a place of a file. `onEvent` is
   // called as they are found. The promise resolves when the search has ended.
   // Starting another search, or calling `navCancel`, ends a running one early.
+  // `shown` is the place in the text on screen, as for `navLookup`.
   navReferences(
     relPath: string,
     line: number,
     column: number,
     onEvent: (event: NavRefsEvent) => void,
+    shown?: { line: number; column: number },
   ): Promise<void>;
+  // The same two questions for a name in one version of a file, which the
+  // diff view asks. `side` is the version: the file as a commit has it, or
+  // the file on disk. `line` and `column` are a place in the text of that
+  // version. A language server is never asked.
+  //
+  // For a version in a commit, the places in the answers are of two kinds.
+  //   - `occurrences` of the lookup are places in that version. So are the
+  //     definition and the references of a parameter or a local variable,
+  //     which is a lookup with the basis `scope`.
+  //   - Every other definition and reference is a place in a file of the
+  //     workspace as it is on disk now.
+  navLookupVersion(
+    side: GitSide,
+    line: number,
+    column: number,
+    declaration?: boolean,
+  ): Promise<NavLookup | null>;
+  navReferencesVersion(
+    side: GitSide,
+    line: number,
+    column: number,
+    onEvent: (event: NavRefsEvent) => void,
+  ): Promise<void>;
+  // The files of the workspace that an import in the file at `relPath`
+  // names, best first. `specifier` is the text of the import as the code
+  // writes it, such as `base/Machine.h` in `#include "base/Machine.h"`.
+  // The list is empty when no file of the workspace fits.
+  navImport(relPath: string, specifier: string): Promise<string[]>;
+  // The language servers (see `LspServer`).
+  //   - `lspStatus` says what is known about the server of every family.
+  //   - `lspOpen` tells the server of the file's language that the file is
+  //     shown with the text `text`, and starts that server if it does not
+  //     run. The text then has the version 1.
+  //   - `lspChange` tells the server that the text changed. `version` is
+  //     the number of the text after the changes, one more than before.
+  //     The interface waits for its answer before it sends the next change
+  //     or asks about the file, so that the server gets everything in the
+  //     order it happened.
+  //   - `lspSave` tells the server that the file was saved, and `lspClose`
+  //     that it is no longer shown and has no changes that are not saved.
+  //   - `lspHover` answers what the server says about the name at a place,
+  //     or null.
+  //   - `lspCompletion` answers what can be typed at a place. `prefix` is
+  //     the part of a name the user has typed in front of the place, and
+  //     `trigger` the character typed last when it is one of
+  //     `LspOpened.triggers`, or null.
+  //   - `onLspChanged` calls `handler` when diagnostics or the state of a
+  //     server changed. The promise resolves to a function that stops it.
+  // The places are places in the text the server was last told.
+  lspStatus(): Promise<LspServer[]>;
+  lspOpen(relPath: string, text: string): Promise<LspOpened>;
+  lspChange(
+    relPath: string,
+    version: number,
+    changes: LspChange[],
+  ): Promise<void>;
+  lspSave(relPath: string): Promise<void>;
+  lspClose(relPath: string): Promise<void>;
+  lspHover(
+    relPath: string,
+    line: number,
+    column: number,
+  ): Promise<LspHover | null>;
+  lspCompletion(
+    relPath: string,
+    line: number,
+    column: number,
+    prefix: string,
+    trigger: string | null,
+  ): Promise<LspCompletions>;
+  onLspChanged(handler: (report: LspReport) => void): Promise<() => void>;
   navCancel(): Promise<void>;
   // Lists what a file defines, in the order of the file. Returns null for
   // a file that has no outline: a file whose language has no parser, a file

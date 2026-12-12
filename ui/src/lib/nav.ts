@@ -113,6 +113,52 @@ export function hasPrototypes(path: string): boolean {
   return path.includes('.') && WITH_PROTOTYPES.includes(extension);
 }
 
+// The words that import a file in the languages the app reads, with `|`
+// between them for use in a regular expression.
+const IMPORT_WORDS =
+  'import|from|require|include|include_once|require_once|require_relative|' +
+  'load|source';
+// A path that a line of code imports, written in quotes or in angle
+// brackets. The first part matches what stands in front of the path:
+// `#include` or `#import` at the start of the line, or one of
+// `IMPORT_WORDS`, followed by anything but a quote or a semicolon. The
+// path is the first group. It is the same pattern as the one for quoted
+// paths in `imported_specifiers` of the crate codjiva-nav, which the core
+// resolves imports with.
+const IMPORTED = new RegExp(
+  '(?:^\\s*#\\s*(?:include|import)\\s*' +
+    `|\\b(?:${IMPORT_WORDS})\\b[^"'\`\\n;]*?)` +
+    '["\'<]([^"\'>\\n]+)["\'>]',
+  'g',
+);
+
+// The import at `column` of `line`, or null when the column is not on the
+// path of an import. `specifier` is the path as the code writes it, such
+// as `base/Machine.h` for `#include "base/Machine.h"` and `./retry` for
+// `import { again } from './retry'`. `start` and `end` are the columns of
+// its first character and of the character after its last. The quotes or
+// brackets around the path count as part of it for `column`, so a click
+// on them finds the import too.
+//
+// Only a path in quotes or in angle brackets is found. An import that
+// names a module without quotes, as `import os.path` in Python, is not.
+export function importAt(
+  line: string,
+  column: number,
+): { specifier: string; start: number; end: number } | null {
+  for (const match of line.matchAll(IMPORTED)) {
+    const written = match[1];
+    // The path ends one character before the end of the match, which is
+    // the closing quote or bracket.
+    const end = match.index + match[0].length - 1;
+    const start = end - written.length;
+    const isOnPath = column >= start - 1 && column <= end;
+    const specifier = written.trim();
+    if (isOnPath && specifier) return { specifier, start, end };
+  }
+  return null;
+}
+
 // The line that "Go to line" goes to for the text the user typed, or null
 // when the text is not a line number. `lines` is how many lines the file
 // has, or null when that is not known.

@@ -37,6 +37,8 @@
   //     always tell two things of the same name apart.
   //   - `text`: the file's language is not parsed, and the name was read as
   //     a word of text.
+  //   - `server`: a language server named the definitions (see
+  //     `basisText`).
   //
   // The definitions come in two parts. The first `lookup.likely` of them are
   // the ones the code around the name points to, for example the field of a
@@ -52,6 +54,12 @@
   // The references are searched for when this panel appears and not when
   // the name is selected, so that nothing is searched while the panel is
   // closed.
+  //
+  // A name that was selected in the diff view (`symbol.version` is set) is
+  // described in the same way. ChangeTalk.svelte holds this panel then.
+  // When the name was selected in a version of the file that is in a
+  // commit, one more sentence says where its places are (`versionText`),
+  // because that version can differ from the file on disk.
   const symbol = $derived(app.symbol);
   const lookup = $derived(symbol?.lookup);
   const files = $derived(byFile(symbol?.references ?? []));
@@ -103,6 +111,51 @@
     text: 'Read as a word of text, because this code is not parsed. Other things with this name can be listed too.',
   };
 
+  // The sentence under the name, which says how exact the lists are.
+  //
+  // A language server of the user's can name the definition, the
+  // references, both or neither, because each is asked for by itself and
+  // the server may not answer one of them in time (see `nav_lookup` and
+  // `nav_references` in ui/src-tauri/src/nav.rs). `lookup.basis` is
+  // `server` when it named the definition. `symbol.outcome.server` says
+  // whether it named the references, once the search for them has ended.
+  //   - Neither: the sentence of `BASIS` for `lookup.basis`.
+  //   - Both: one sentence that says so.
+  //   - Only the definition, with the references still being searched for
+  //     or not asked for: a sentence about the definition alone.
+  //   - Only the definition, with the references found by the app: the
+  //     sentence says that the references are every use of the name.
+  //   - Only the references: the sentence says that the definition was
+  //     found by name.
+  const basisText = $derived.by(() => {
+    if (!symbol || !lookup) return '';
+    const searched = symbol.outcome !== null;
+    const referencesByServer = symbol.outcome?.server === true;
+    if (lookup.basis !== 'server') {
+      if (referencesByServer)
+        return 'The definition was found by name. The references are from the language server, so they are only the uses of this name.';
+      return BASIS[lookup.basis];
+    }
+    if (referencesByServer)
+      return 'Found by the language server, from the types of the code. The definition and the references are the ones this name means.';
+    if (searched)
+      return 'The definition is from the language server. It did not answer in time for the references, so they are every use of this name, also where it means something else.';
+    return 'The definition is from the language server, from the types of the code.';
+  });
+
+  // The sentence for a name that was selected in a version of a file that
+  // is in a commit. It is empty for every other name.
+  //   - A parameter or a local variable has its definition and its uses
+  //     in that version, and a click on one shows it in the diff view.
+  //   - Every other name is looked for in the files as they are on disk
+  //     now, which is all the core knows.
+  const versionText = $derived.by(() => {
+    if (!symbol || !lookup || symbol.version?.commit == null) return '';
+    if (lookup.basis === 'scope')
+      return 'Selected in an earlier version of the file. The lines below are lines of that version.';
+    return 'Selected in an earlier version of the file. The definitions and references are where the name is in the files now.';
+  });
+
   // The sentence above the definitions when more than one is listed as
   // likely. It is empty when there is one, and when there is none.
   const doubt = $derived.by(() => {
@@ -121,10 +174,23 @@
     groupWord(target.group);
 
   // True for the place the source view is at, which is drawn as chosen.
-  const isShown = (place: NavSpan & { path: string }) =>
-    app.selected === place.path &&
-    app.sourceLine === place.line &&
-    app.sourceSpan?.column === place.column;
+  // While the diff view is on screen, it is the place the diff view was
+  // last asked to show (`app.diffReveal`).
+  const isShown = (place: NavSpan & { path: string }) => {
+    if (app.diffSides) {
+      const shown = app.diffReveal;
+      return (
+        shown?.version.path === place.path &&
+        shown.line === place.line &&
+        shown.column === place.column
+      );
+    }
+    return (
+      app.selected === place.path &&
+      app.sourceLine === place.line &&
+      app.sourceSpan?.column === place.column
+    );
+  };
 </script>
 
 {#snippet code(text: string, place: NavSpan)}
@@ -167,7 +233,10 @@
       >
     </div>
     <h3>{lookup.name}</h3>
-    <p class="symbol-basis">{BASIS[lookup.basis]}</p>
+    <p class="symbol-basis">{basisText}</p>
+    {#if versionText}
+      <p class="symbol-basis">{versionText}</p>
+    {/if}
     {#if lookup.indexing}
       <p class="symbol-basis">
         The folder is still being read for the first time, so this took a
