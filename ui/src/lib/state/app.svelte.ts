@@ -73,6 +73,7 @@ import {
 import { changes } from './changes.svelte';
 import { diffs } from './diffs.svelte';
 import { edits } from './edits.svelte';
+import type { LargeEdit } from './large-edit.svelte';
 import { search } from './search.svelte';
 import { terminals } from './terminals.svelte';
 import { watches } from './watches.svelte';
@@ -3242,6 +3243,8 @@ class AppState {
   // The bookmarks and the pins of the file keep the text of their lines.
   // After a save they take the text those lines have now.
   async saveFile(path: string): Promise<boolean> {
+    const large = edits.large(path);
+    if (large) return this.saveLargeFile(path, large);
     const file = edits.of(path);
     if (!file?.changed) return true;
     if (!file.dirty && !file.diskChanged) return true;
@@ -3268,6 +3271,60 @@ class AppState {
     this.setBookmarks(path, retexted(this.bookmarksOf(path), lines));
     this.setPins(path, retexted(this.pinsOf(path), lines));
     return !file.dirty;
+  }
+
+  // True once the user was told that a save of a large file leaves the
+  // spaces at the ends of lines and the line endings as they are.
+  private largeSaveNoted = false;
+
+  // `saveFile` for a file of more than 2 MiB, whose changed text is `file`
+  // (see large-edit.svelte.ts). The changed lines are written, and every
+  // other line is copied from the file on disk.
+  //
+  // The settings "Trim trailing whitespace on save" and "Line endings" are
+  // not applied to such a file, because both would change lines all over
+  // it. The first save of such a file says so, when one of the two
+  // settings asks for a change.
+  private async saveLargeFile(path: string, file: LargeEdit): Promise<boolean> {
+    if (!file.dirty && !file.diskChanged) return true;
+    const result = await file.save();
+    if (result.how === 'busy') {
+      await file.idle();
+      return !file.dirty;
+    }
+    if (result.how === 'changed') {
+      file.diskChanged = true;
+      file.noticeHidden = false;
+      this.notify(
+        `${path.split('/').pop()} changed on disk, so your changes were ` +
+          'not saved. They are still in the source view.',
+        'error',
+      );
+      return false;
+    }
+    if (result.how === 'failed') this.fail(result.error);
+    if (result.how !== 'saved') return false;
+    // The text of each line that has a bookmark or a pin, as far as the
+    // line is in memory. The other bookmarks keep the text they have.
+    const lines: string[] = [];
+    for (const mark of [...this.bookmarksOf(path), ...this.pinsOf(path)]) {
+      const text = file.textOf(mark.line);
+      if (text !== undefined) lines[mark.line - 1] = text;
+    }
+    this.setBookmarks(path, retexted(this.bookmarksOf(path), lines));
+    this.setPins(path, retexted(this.pinsOf(path), lines));
+    const settings = this.settings;
+    const asked =
+      !!settings?.trimTrailingWhitespace ||
+      (settings?.lineEnding ?? 'git') !== 'git';
+    if (asked && !this.largeSaveNoted) {
+      this.largeSaveNoted = true;
+      this.notify(
+        'Saved. In a file of more than 2 MB, the spaces at the ends of ' +
+          'lines and the line endings are left as they are.',
+      );
+    }
+    return true;
   }
 
   // Asks the user what to do with the changes of the files `paths` that

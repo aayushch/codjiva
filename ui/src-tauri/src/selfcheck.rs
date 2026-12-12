@@ -32,6 +32,10 @@
 //!   - `CODJIVA_SELFCHECK_GROW`: set to 1 to also add lines to the end of
 //!     that file while it is open, as a program that writes a log does.
 //!     This changes the file.
+//!   - `CODJIVA_SELFCHECK_EDIT`: set to 1 to also change that file in the
+//!     source view and save it. This changes the file. Together with
+//!     `CODJIVA_SELFCHECK_STORM`, the file also has a change that is not
+//!     saved while every file under `src/` changes.
 //!   - `CODJIVA_SELFCHECK_STORM`: set to 1 for a workspace in which every
 //!     file has a film. The tour then measures how long the app takes to
 //!     answer while the folder opens and while a command changes every
@@ -73,6 +77,7 @@ pub struct SelfCheckConfig {
     large: Option<String>,
     copy: bool,
     grow: bool,
+    edit: bool,
     storm: bool,
     terminal: bool,
 }
@@ -103,6 +108,7 @@ pub fn selfcheck_config(app: AppHandle) -> Option<SelfCheckConfig> {
             .and_then(|v| v.parse().ok()),
         copy: std::env::var("CODJIVA_SELFCHECK_COPY").is_ok_and(|v| v == "1"),
         grow: std::env::var("CODJIVA_SELFCHECK_GROW").is_ok_and(|v| v == "1"),
+        edit: std::env::var("CODJIVA_SELFCHECK_EDIT").is_ok_and(|v| v == "1"),
         storm: std::env::var("CODJIVA_SELFCHECK_STORM").is_ok_and(|v| v == "1"),
         terminal: std::env::var("CODJIVA_SELFCHECK_TERMINAL")
             .is_ok_and(|v| v == "1"),

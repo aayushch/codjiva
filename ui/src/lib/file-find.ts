@@ -110,6 +110,22 @@ export class FileFind {
     return entry < this.entries.length ? this.before[entry] : 0;
   }
 
+  // How many places are on the lines above line `line`, counted from 1.
+  // A line number greater than the last line of the file gives `total`.
+  // ChangedFind (changed-find.ts) uses it to count the places in a run of
+  // lines.
+  async countAbove(line: number): Promise<number> {
+    if (!this.total) return 0;
+    const chunk = this.chunkOf(line - 1);
+    const entry = this.entryFrom(chunk);
+    if (entry === this.entries.length) return this.total;
+    if (this.entries[entry][0] !== chunk) return this.before[entry];
+    const places = await this.placesOf(entry);
+    const within = places.findIndex((place) => place.line >= line);
+    if (within < 0) return this.before[entry] + this.entries[entry][1];
+    return this.before[entry] + within;
+  }
+
   // The index of the last place above line `line`, counted from 1. When
   // there is none above, it is the last place of the file. -1 when the
   // file holds no place.

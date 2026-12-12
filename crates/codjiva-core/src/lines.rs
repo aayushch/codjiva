@@ -140,6 +140,8 @@ pub struct LinesInfo {
     /// The number of the first line of every chunk, with lines counted
     /// from 0. It has one entry for each chunk of the file.
     pub chunks: Vec<u64>,
+    /// True when the last line of the file ends with a line feed.
+    pub final_feed: bool,
 }
 
 /// One chunk of a file, as one text.
@@ -562,6 +564,84 @@ impl FileMap {
     /// made from the start of a changed file has another one.
     pub fn stamp(&self) -> String {
         self.generation.to_string()
+    }
+
+    /// True when the last line of the file ends with a line feed. False
+    /// for an empty file.
+    pub fn final_feed(&self) -> bool {
+        self.len > 0 && self.last_end == self.len
+    }
+
+    /// True when `file` is still the file this map was made from, as far
+    /// as can be told without reading all of it: it has the size and the
+    /// time of its last change it had when it was mapped, and the bytes
+    /// this map remembers from its start and from its end ([`HEAD_BYTES`],
+    /// [`TAIL_BYTES`]) are still there. `Workspace::save_pieces` asks this
+    /// before it copies lines of the file by their place in this map.
+    pub(crate) fn is_of(&self, file: &mut File) -> bool {
+        let Ok(meta) = file.metadata() else {
+            return false;
+        };
+        let modified = meta
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |since| since.as_nanos());
+        if meta.len() != self.len || modified != self.modified {
+            return false;
+        }
+        let same = |file: &mut File, start: u64, known: &[u8]| {
+            self.read_at(file, start, known.len() as u64)
+                .is_ok_and(|now| now == known)
+        };
+        same(file, 0, &self.head)
+            && same(file, self.len - self.tail.len() as u64, &self.tail)
+    }
+
+    /// The byte of `file` at which each of `lines` starts. `lines` are
+    /// numbers of lines counted from 0, in rising order. The number of
+    /// lines of the file stands for the end of the file.
+    ///
+    /// The map says where chunks start, and not lines. A chunk that holds
+    /// one of `lines` at another place than its start is read once, and
+    /// all of `lines` in it are found in that one pass.
+    pub(crate) fn starts_of(
+        &self,
+        file: &mut File,
+        lines: &[u64],
+    ) -> io::Result<Vec<u64>> {
+        let mut starts = Vec::with_capacity(lines.len());
+        // The chunk that was read last: its number, its bytes, and a line
+        // of it that was found already with the byte at which it starts.
+        let mut held: Option<(usize, Vec<u8>, usize, usize)> = None;
+        for &line in lines {
+            if line >= self.lines() {
+                starts.push(self.len);
+                continue;
+            }
+            let chunk = self.chunk_of(line);
+            let (start, end) = self.bounds_of(chunk);
+            let within = (line - self.first_lines[chunk]) as usize;
+            if within == 0 {
+                starts.push(start);
+                continue;
+            }
+            if held.as_ref().is_none_or(|(number, ..)| *number != chunk) {
+                let bytes = self.read_at(file, start, end - start)?;
+                held = Some((chunk, bytes, 0, 0));
+            }
+            let (_, bytes, at_line, at_byte) =
+                held.as_mut().expect("the chunk was read");
+            while *at_line < within {
+                match memchr::memchr(b'\n', &bytes[*at_byte..]) {
+                    Some(feed) => *at_byte += feed + 1,
+                    None => *at_byte = bytes.len(),
+                }
+                *at_line += 1;
+            }
+            starts.push(start + *at_byte as u64);
+        }
+        Ok(starts)
     }
 
     /// The byte at which chunk `chunk` starts, and the byte after its
@@ -1243,6 +1323,22 @@ impl FileMaps {
                 self.read.clone(),
             )?),
         };
+        self.keep(path, &map);
+        Ok(map)
+    }
+
+    /// Maps the file at `path` from its start, whatever map is kept for
+    /// it, and keeps the new map in place of that one. The new map has a
+    /// new stamp. `Workspace::save_pieces` calls this after it wrote the
+    /// file: a file that was written within the same tick of the clock of
+    /// the file system, with the size it had, would otherwise keep its old
+    /// map.
+    pub fn remap(&self, path: &Path) -> Result<Arc<FileMap>> {
+        let map = Arc::new(FileMap::build_counted(
+            path,
+            self.chunk_bytes,
+            self.read.clone(),
+        )?);
         self.keep(path, &map);
         Ok(map)
     }

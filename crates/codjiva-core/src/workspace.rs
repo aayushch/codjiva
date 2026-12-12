@@ -496,6 +496,19 @@ impl Workspace {
         })
     }
 
+    /// `open`, with maps of large files whose chunks hold at most
+    /// `chunk_bytes` bytes, so that a test file of a few lines has several
+    /// chunks.
+    #[cfg(test)]
+    pub(crate) fn open_with_chunks(
+        path: &Path,
+        chunk_bytes: u64,
+    ) -> Result<Workspace> {
+        let mut workspace = Workspace::open(path)?;
+        workspace.file_maps = FileMaps::with_chunks_of(chunk_bytes);
+        Ok(workspace)
+    }
+
     pub fn root(&self) -> &Path {
         &self.root
     }
@@ -867,7 +880,11 @@ impl Workspace {
 
     /// What the source view needs to know of the file at `path`, whose
     /// path inside the workspace is `rel` and whose map is `map`.
-    fn lines_info(rel: &str, path: &Path, map: &FileMap) -> LinesInfo {
+    pub(crate) fn lines_info(
+        rel: &str,
+        path: &Path,
+        map: &FileMap,
+    ) -> LinesInfo {
         let name = path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -881,7 +898,24 @@ impl Workspace {
             lines: map.lines(),
             stamp: map.stamp(),
             chunks: map.first_lines().to_vec(),
+            final_feed: map.final_feed(),
         }
+    }
+
+    /// The map of the file at `path` that the source view was given the
+    /// stamp `stamp` for, or `None` when that map is not kept any more.
+    /// The file is not looked at.
+    pub(crate) fn kept_map(
+        &self,
+        path: &Path,
+        stamp: &str,
+    ) -> Option<Arc<FileMap>> {
+        self.file_maps.kept_with(path, stamp)
+    }
+
+    /// Maps the file at `path` from its start (see `FileMaps::remap`).
+    pub(crate) fn remap(&self, path: &Path) -> Result<Arc<FileMap>> {
+        self.file_maps.remap(path)
     }
 
     /// Says what happened to a log file since the source view was told of

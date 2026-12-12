@@ -1275,6 +1275,7 @@ export const mockApi: Api = {
       lines: file.lines,
       stamp: file.stamp,
       chunks: chunks.length ? chunks : [0],
+      finalFeed: relPath === 'debug.log' || FILES[relPath].endsWith('\n'),
     };
   },
   // The end-to-end test reads how many times each chunk was read in
@@ -1538,6 +1539,40 @@ export const mockApi: Api = {
     (w.__mockSaves ??= []).push({ relPath, text });
     setTimeout(() => w.__mockEditFile(relPath), 30);
     return { stamp: mockStampOf(text) };
+  },
+  // A save of a large file from pieces, as the core does it: the lines of
+  // the pieces of the file are taken from the text the mock file has, and
+  // the file is not written when it has another stamp or another size
+  // than the pieces were made for. The end-to-end test reads the saves in
+  // `window.__mockSaves`, as for `fileSave`. With a number in
+  // `window.__mockSaveDelay`, the answer comes that many milliseconds
+  // later.
+  async fileSavePieces(relPath, pieces, stamp, bytes) {
+    const before = FILES[relPath];
+    const known = before == null ? null : chunkedOf(relPath);
+    if (!known || known.stamp !== stamp || before.length !== bytes)
+      throw fail(
+        'changed_on_disk',
+        'This file changed on disk since it was read.',
+      );
+    const w = window as any;
+    if (w.__mockSaveDelay) await sleep(w.__mockSaveDelay);
+    // Every line of the file with its line break, as it is in the text.
+    const lines = before.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+    let text = '';
+    for (const piece of pieces) {
+      if (piece.kind === 'text') {
+        text += piece.text;
+        continue;
+      }
+      let part = lines.slice(piece.first, piece.first + piece.lines).join('');
+      if (piece.bare) part = part.replace(/\r?\n$/, '');
+      text += part;
+    }
+    FILES[relPath] = text;
+    (w.__mockSaves ??= []).push({ relPath, text });
+    setTimeout(() => w.__mockEditFile(relPath), 30);
+    return this.fileOpen(relPath);
   },
   // Git says nothing about the line break of a file, unless the end-to-end
   // test has put 'lf' or 'crlf' in `window.__mockGitLineEnding`.

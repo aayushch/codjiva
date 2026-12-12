@@ -6,17 +6,23 @@
 //! file on disk still has that stamp, so a change that an agent, git or
 //! another program made in the meantime is not written over.
 //!
+//! A file of more than 2 MiB is not held by the interface as one text (see
+//! `lines.rs`). Its changed text is saved with [`Workspace::save_pieces`],
+//! which is given the changed lines and copies every other line from the
+//! file on disk.
+//!
 //! [`git_line_break`] says which line break git is set up to put in the
 //! working tree for a file. The interface asks it for a file whose own
 //! lines do not decide the line break, when the setting
 //! `Settings::line_ending` leaves the choice to git.
 
 use crate::blame::git;
+use crate::lines::{FileMap, LinesInfo};
 use crate::workspace::{hash_bytes, Workspace};
 use crate::{AppError, Result};
-use serde::Serialize;
-use std::fs;
-use std::io::Write;
+use serde::{Deserialize, Serialize};
+use std::fs::{self, File};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 /// What [`Workspace::save_text`] answers.
@@ -113,6 +119,227 @@ impl Workspace {
         Ok(Saved {
             stamp: stamp_of(text.as_bytes()),
         })
+    }
+}
+
+/// One part of the changed text of a large file, for
+/// [`Workspace::save_pieces`]. The parts are written one after the other.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Piece {
+    /// Lines of the file as it is on disk: `lines` lines from the line
+    /// `first` on, with lines counted from 0. Their bytes are copied as
+    /// they are, with their line breaks. With `bare` true, the line break
+    /// of the last of these lines is left out.
+    File {
+        first: u64,
+        lines: u64,
+        #[serde(default)]
+        bare: bool,
+    },
+    /// Text that is written as it is. It holds the line breaks of its
+    /// lines.
+    Text { text: String },
+}
+
+/// How many bytes are copied from the old file to the new one in one
+/// step.
+const COPY_STEP_BYTES: usize = 1024 * 1024;
+
+/// For each of `pieces`, the byte of `file` at which its lines start and
+/// the byte after their end, or `None` for a piece that is text. `map` is
+/// the map of `file`.
+///
+/// Fails when a piece names lines the file does not have, or no line.
+fn ranges_of(
+    map: &FileMap,
+    file: &mut File,
+    pieces: &[Piece],
+) -> Result<Vec<Option<(u64, u64)>>> {
+    let doing = "save that file";
+    // The lines whose first byte has to be found: the first line of every
+    // piece of the file, and the line after its last.
+    let mut wanted = Vec::new();
+    for piece in pieces {
+        let Piece::File { first, lines, .. } = piece else {
+            continue;
+        };
+        let end = first.checked_add(*lines);
+        if *lines == 0 || end.is_none_or(|end| end > map.lines()) {
+            return Err(AppError::new(
+                "failed",
+                "The changed text names lines the file does not have.",
+            ));
+        }
+        wanted.push(*first);
+        wanted.push(first + lines);
+    }
+    wanted.sort_unstable();
+    wanted.dedup();
+    let starts = map
+        .starts_of(file, &wanted)
+        .map_err(|e| AppError::io(doing, e))?;
+    let start_of = |line: u64| {
+        let at = wanted.binary_search(&line).expect("the line was asked for");
+        starts[at]
+    };
+    let mut ranges = Vec::with_capacity(pieces.len());
+    for piece in pieces {
+        let Piece::File { first, lines, bare } = piece else {
+            ranges.push(None);
+            continue;
+        };
+        let start = start_of(*first);
+        let mut end = start_of(first + lines);
+        if *bare {
+            // The last two bytes say which line break the last line has.
+            let len = (end - start).min(2);
+            let mut tail = vec![0u8; len as usize];
+            file.seek(SeekFrom::Start(end - len))
+                .and_then(|_| file.read_exact(&mut tail))
+                .map_err(|e| AppError::io(doing, e))?;
+            if tail.ends_with(b"\r\n") {
+                end -= 2;
+            } else if tail.ends_with(b"\n") {
+                end -= 1;
+            }
+        }
+        ranges.push(Some((start, end)));
+    }
+    Ok(ranges)
+}
+
+/// Writes `pieces` to `temporary`, gives that file `permissions` when
+/// there are some, and renames it to `target`. `ranges` is what
+/// [`ranges_of`] gave for `pieces`, and `source` is the file the lines of
+/// the pieces of the file are copied from. The bytes are flushed to the
+/// disk before the rename, so that the renamed file is complete.
+fn write_pieces_then_rename(
+    temporary: &Path,
+    target: &Path,
+    source: &mut File,
+    pieces: &[Piece],
+    ranges: &[Option<(u64, u64)>],
+    permissions: Option<fs::Permissions>,
+) -> io::Result<()> {
+    let mut file = File::create(temporary)?;
+    let mut buffer = vec![0u8; COPY_STEP_BYTES];
+    for (piece, range) in pieces.iter().zip(ranges) {
+        if let Piece::Text { text } = piece {
+            file.write_all(text.as_bytes())?;
+        }
+        let Some((start, end)) = range else {
+            continue;
+        };
+        source.seek(SeekFrom::Start(*start))?;
+        let mut left = end - start;
+        while left > 0 {
+            let step = left.min(buffer.len() as u64) as usize;
+            source.read_exact(&mut buffer[..step])?;
+            file.write_all(&buffer[..step])?;
+            left -= step as u64;
+        }
+    }
+    if let Some(permissions) = permissions {
+        file.set_permissions(permissions)?;
+    }
+    file.sync_all()?;
+    drop(file);
+    fs::rename(temporary, target)
+}
+
+impl Workspace {
+    /// Writes the changed text of the large file `rel`, and returns what
+    /// the source view needs to know of the file after that (see
+    /// `Workspace::open_lines`).
+    ///
+    /// `pieces` is the changed text, in order (see [`Piece`]). `stamp` is
+    /// the stamp `open_lines` gave for the file the pieces name lines of,
+    /// and `bytes` is the size `open_lines` gave for it.
+    ///
+    /// The file is written only when it still is that file. Three things
+    /// must hold.
+    ///   - The map with that stamp is kept.
+    ///   - That map is of a file of `bytes` bytes. A map that was made
+    ///     longer since, because the file was added to at its end, has the
+    ///     same stamp and another size.
+    ///   - The file on disk is the file the map was made from (see
+    ///     `FileMap::is_of`).
+    ///
+    /// Otherwise the save fails with the code `changed_on_disk` and the
+    /// file stays as it is. So a file that was added to at its end counts
+    /// as changed. The pieces do not name the added lines, and a program
+    /// that still writes to the file would lose what it writes after the
+    /// save.
+    ///
+    /// A file the user may not write to is not saved, and fails with the
+    /// code `permission_denied`.
+    ///
+    /// The text goes to a temporary file in the same folder, which is then
+    /// renamed over the file, as `save_text` does it. The old file is
+    /// complete until the rename. The new file has the permissions of the
+    /// old one, and a path that is a symbolic link stays a link. The disk
+    /// needs room for the new file beside the old one.
+    ///
+    /// What is read. The chunks that hold the first line of a piece of the
+    /// file, or the line after its last, are read once to find where
+    /// those lines start. The lines of the pieces of the file are read
+    /// once to copy them. The new file is read once to map it.
+    pub fn save_pieces(
+        &self,
+        rel: &str,
+        pieces: &[Piece],
+        stamp: &str,
+        bytes: u64,
+    ) -> Result<LinesInfo> {
+        let doing = "save that file";
+        let path = self.resolve(rel)?;
+        // The file a symbolic link points to, so that the rename below
+        // replaces that file and not the link.
+        let target = fs::canonicalize(&path).unwrap_or(path.clone());
+        let Some(map) = self.kept_map(&path, stamp) else {
+            return Err(changed_on_disk());
+        };
+        if map.bytes() != bytes {
+            return Err(changed_on_disk());
+        }
+        let mut source = match File::open(&target) {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Err(changed_on_disk());
+            }
+            Err(e) => return Err(AppError::io(doing, e)),
+        };
+        if !map.is_of(&mut source) {
+            return Err(changed_on_disk());
+        }
+        let permissions =
+            source.metadata().ok().map(|facts| facts.permissions());
+        if permissions.as_ref().is_some_and(|p| p.readonly()) {
+            return Err(AppError::new(
+                "permission_denied",
+                "This file is read-only, so it was not saved.",
+            ));
+        }
+        let ranges = ranges_of(&map, &mut source, pieces)?;
+        let temporary = temporary_beside(&target);
+        let written = write_pieces_then_rename(
+            &temporary,
+            &target,
+            &mut source,
+            pieces,
+            &ranges,
+            permissions,
+        );
+        if let Err(e) = written {
+            // The temporary file is left behind only when the rename did
+            // not happen.
+            let _ = fs::remove_file(&temporary);
+            return Err(AppError::io(doing, e));
+        }
+        drop(source);
+        let map = self.remap(&path)?;
+        Ok(Self::lines_info(rel, &path, &map))
     }
 }
 
@@ -407,6 +634,239 @@ mod tests {
             "one\n"
         );
         assert_eq!(names_in(&dir, ""), ["locked.txt", "run.sh"]);
+    }
+
+    /// A piece of the file: `lines` lines from line `first` on.
+    fn of_file(first: u64, lines: u64) -> Piece {
+        Piece::File {
+            first,
+            lines,
+            bare: false,
+        }
+    }
+
+    fn text(text: &str) -> Piece {
+        Piece::Text {
+            text: text.to_string(),
+        }
+    }
+
+    /// A workspace whose maps have chunks of at most 16 bytes, with the
+    /// file `a.txt` that holds `bytes`.
+    fn small_chunks(bytes: &[u8]) -> (tempfile::TempDir, Workspace) {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("a.txt"), bytes).unwrap();
+        let ws = Workspace::open_with_chunks(dir.path(), 16).unwrap();
+        (dir, ws)
+    }
+
+    #[test]
+    fn a_save_from_pieces_writes_the_lines_of_the_file_and_the_text() {
+        // Ten lines of six bytes each, so the chunks of 16 bytes hold two
+        // lines each and most pieces start in the middle of a chunk.
+        let old: String = (0..10).map(|n| format!("line{n}\n")).collect();
+        let (dir, ws) = small_chunks(old.as_bytes());
+        let info = ws.open_lines("a.txt").unwrap();
+        assert!(info.final_feed);
+        assert!(info.chunks.len() > 3);
+        let pieces = [
+            text("first\n"),
+            of_file(0, 3),
+            text("changed 3\nadded\n"),
+            // Line 4 is removed, and the lines 7 and 5 change places.
+            of_file(7, 1),
+            of_file(6, 1),
+            of_file(5, 1),
+            of_file(8, 2),
+        ];
+        let saved = ws
+            .save_pieces("a.txt", &pieces, &info.stamp, info.bytes)
+            .unwrap();
+        let now = fs::read_to_string(dir.path().join("a.txt")).unwrap();
+        assert_eq!(
+            now,
+            "first\nline0\nline1\nline2\nchanged 3\nadded\nline7\nline6\n\
+             line5\nline8\nline9\n"
+        );
+        // The answer is of the file as it is now, with another stamp.
+        assert_eq!(saved.lines, 11);
+        assert_eq!(saved.bytes, now.len() as u64);
+        assert_ne!(saved.stamp, info.stamp);
+        assert_eq!(names_in(&dir, ""), ["a.txt"]);
+        // A second save from the new stamp works, and the old stamp does
+        // not save any more.
+        let again = [of_file(10, 1), of_file(0, 1)];
+        let refused = ws.save_pieces("a.txt", &again, &info.stamp, info.bytes);
+        assert_eq!(refused.unwrap_err().code, "changed_on_disk");
+        ws.save_pieces("a.txt", &again, &saved.stamp, saved.bytes)
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+            "line9\nfirst\n"
+        );
+    }
+
+    #[test]
+    fn a_save_from_pieces_keeps_or_leaves_out_the_last_line_break() {
+        let (dir, ws) = small_chunks(b"one\r\ntwo\r\nthree\nfour");
+        let path = dir.path().join("a.txt");
+        let info = ws.open_lines("a.txt").unwrap();
+        assert!(!info.final_feed);
+        assert_eq!(info.lines, 4);
+        // The last line has no line break, so text that follows it brings
+        // one. A line that becomes the last one is written without its
+        // line break.
+        let pieces = [
+            of_file(3, 1),
+            text("\r\n"),
+            of_file(2, 1),
+            Piece::File {
+                first: 0,
+                lines: 2,
+                bare: true,
+            },
+        ];
+        let saved = ws
+            .save_pieces("a.txt", &pieces, &info.stamp, info.bytes)
+            .unwrap();
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            b"four\r\nthree\none\r\ntwo".to_vec()
+        );
+        assert!(!saved.final_feed);
+        // `bare` leaves out a line feed alone as well, and nothing of a
+        // line that has no line break.
+        let pieces = [
+            Piece::File {
+                first: 3,
+                lines: 1,
+                bare: true,
+            },
+            text("\n"),
+            Piece::File {
+                first: 1,
+                lines: 1,
+                bare: true,
+            },
+        ];
+        ws.save_pieces("a.txt", &pieces, &saved.stamp, saved.bytes)
+            .unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"two\nthree".to_vec());
+        // No piece at all leaves an empty file.
+        let info = ws.open_lines("a.txt").unwrap();
+        let saved = ws
+            .save_pieces("a.txt", &[], &info.stamp, info.bytes)
+            .unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"".to_vec());
+        assert_eq!(saved.lines, 1);
+    }
+
+    #[test]
+    fn a_save_from_pieces_copies_a_line_longer_than_a_chunk_whole() {
+        let long = "x".repeat(100);
+        let old = format!("a\n{long}\nb\n");
+        let (dir, ws) = small_chunks(old.as_bytes());
+        let info = ws.open_lines("a.txt").unwrap();
+        let pieces = [of_file(2, 1), of_file(1, 1), text("c\n"), of_file(0, 1)];
+        ws.save_pieces("a.txt", &pieces, &info.stamp, info.bytes)
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+            format!("b\n{long}\nc\na\n")
+        );
+    }
+
+    #[test]
+    fn a_save_from_pieces_does_not_write_over_a_changed_file() {
+        let (dir, ws) = small_chunks(b"one\ntwo\nthree\n");
+        let path = dir.path().join("a.txt");
+        let info = ws.open_lines("a.txt").unwrap();
+        let pieces = [of_file(0, 1), text("mine\n"), of_file(2, 1)];
+        // Another program adds to the end of the file.
+        let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        file.write_all(b"four\n").unwrap();
+        drop(file);
+        let refused = ws.save_pieces("a.txt", &pieces, &info.stamp, info.bytes);
+        assert_eq!(refused.unwrap_err().code, "changed_on_disk");
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "one\ntwo\nthree\nfour\n"
+        );
+        // The file is opened again, which makes its map longer. The map
+        // has the stamp it had, and the save is still refused, because
+        // the pieces were made for the shorter file.
+        let longer = ws.open_lines("a.txt").unwrap();
+        assert_eq!(longer.stamp, info.stamp);
+        let refused = ws.save_pieces("a.txt", &pieces, &info.stamp, info.bytes);
+        assert_eq!(refused.unwrap_err().code, "changed_on_disk");
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "one\ntwo\nthree\nfour\n"
+        );
+        // Another program writes other bytes of the same number.
+        let info = ws.open_lines("a.txt").unwrap();
+        fs::write(&path, "ONE\ntwo\nthree\nfour\n").unwrap();
+        let refused = ws.save_pieces("a.txt", &pieces, &info.stamp, info.bytes);
+        assert_eq!(refused.unwrap_err().code, "changed_on_disk");
+        // The file is gone.
+        let info = ws.open_lines("a.txt").unwrap();
+        fs::remove_file(&path).unwrap();
+        let refused = ws.save_pieces("a.txt", &pieces, &info.stamp, info.bytes);
+        assert_eq!(refused.unwrap_err().code, "changed_on_disk");
+        assert!(!path.exists());
+        assert_eq!(names_in(&dir, ""), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_save_from_pieces_refuses_lines_the_file_does_not_have() {
+        let (dir, ws) = small_chunks(b"one\ntwo\n");
+        let info = ws.open_lines("a.txt").unwrap();
+        for pieces in [[of_file(1, 2)], [of_file(2, 1)], [of_file(0, 0)]] {
+            let refused =
+                ws.save_pieces("a.txt", &pieces, &info.stamp, info.bytes);
+            assert_eq!(refused.unwrap_err().code, "failed");
+        }
+        assert_eq!(
+            fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+            "one\ntwo\n"
+        );
+        assert_eq!(names_in(&dir, ""), ["a.txt"]);
+        let refused = ws.save_pieces("../b.txt", &[], &info.stamp, info.bytes);
+        assert_eq!(refused.unwrap_err().code, "outside_workspace");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_save_from_pieces_keeps_the_permissions_and_a_symbolic_link() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("real")).unwrap();
+        let real = dir.path().join("real/run.sh");
+        fs::write(&real, "#!/bin/sh\necho one\n").unwrap();
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o750)).unwrap();
+        let link = dir.path().join("link.sh");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let ws = Workspace::open(dir.path()).unwrap();
+        let info = ws.open_lines("link.sh").unwrap();
+        let pieces = [of_file(0, 1), text("echo two\n")];
+        ws.save_pieces("link.sh", &pieces, &info.stamp, info.bytes)
+            .unwrap();
+        assert!(fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(fs::read_to_string(&real).unwrap(), "#!/bin/sh\necho two\n");
+        let mode = fs::metadata(&real).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o750);
+        assert_eq!(names_in(&dir, "real"), ["run.sh"]);
+
+        // A file the user may not write to stays as it is.
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o444)).unwrap();
+        let info = ws.open_lines("link.sh").unwrap();
+        let refused =
+            ws.save_pieces("link.sh", &pieces, &info.stamp, info.bytes);
+        assert_eq!(refused.unwrap_err().code, "permission_denied");
+        assert_eq!(fs::read_to_string(&real).unwrap(), "#!/bin/sh\necho two\n");
     }
 
     /// What `git check-attr -z text eol` prints for a file with these

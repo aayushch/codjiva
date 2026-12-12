@@ -1,7 +1,8 @@
 // What the keys that change a file do in the source view
 // (SourceView.svelte), kept apart from the component so that it can be
-// tested. `Editor` holds the caret and changes the lines of an
-// `EditBuffer` (edit-text.ts).
+// tested. `Editor` holds the caret and changes the lines of a buffer: an
+// `EditBuffer` (edit-text.ts), or for a large file a `WindowBuffer`
+// (window-buffer.ts).
 //
 // Two ways of editing. Which one is used depends on the setting
 // `vimKeys`.
@@ -46,6 +47,7 @@ import {
   firstNonBlank,
   indentOf,
   kindOf,
+  type LineBuffer,
   nextWordInLine,
   type Pos,
   runEnd,
@@ -110,7 +112,7 @@ const ARROWS: Record<string, string> = {
   ArrowRight: 'l',
 };
 
-export class Editor {
+export class Editor<Buffer extends LineBuffer = EditBuffer> {
   mode: 'normal' | 'insert';
   // Where the caret is. In the normal mode it is on a character, so `col`
   // is less than the length of the line, or 0 in an empty line. In the
@@ -133,7 +135,7 @@ export class Editor {
   private wantCol = 0;
 
   constructor(
-    readonly buffer: EditBuffer,
+    readonly buffer: Buffer,
     vim: boolean,
     pos: Pos,
   ) {

@@ -115,6 +115,8 @@ const completeIn = (text: string) =>
 //     answer starts at that byte of the file.
 //   - `open`, `colour` and `close` are `openColours`, `colourBlocks` and
 //     `closeColours` of highlight-blocks.ts.
+//   - `colourText` is `colourText` of highlight-blocks.ts. Without it, the
+//     lines the user changed get no colours.
 export type SourceDeps = {
   chunk: (
     path: string,
@@ -130,6 +132,12 @@ export type SourceDeps = {
     wanted: boolean[],
   ) => Promise<BlockResult | null>;
   close: (session: number) => void;
+  colourText?: (
+    session: number,
+    block: number,
+    text: string,
+    from: number,
+  ) => Promise<string[] | null>;
 };
 
 export class SourceFile {
@@ -237,6 +245,24 @@ export class SourceFile {
   htmlOf(index: number): string | undefined {
     const found = this.at(index);
     return found && (found[0].html?.[found[1]] ?? found[0].plain[found[1]]);
+  }
+
+  // The lines of `text` from position `from` on, counted from 0, as HTML.
+  // `text` is coloured as text that starts where chunk `chunk` starts.
+  // `LargeEdit.colour` (state/large-edit.svelte.ts) asks this for the
+  // lines the user changed.
+  //
+  // Null when the text cannot be coloured now: the file has no colours,
+  // or the highlighter has not read the file as far as that chunk yet.
+  colourText(
+    chunk: number,
+    text: string,
+    from: number,
+  ): Promise<string[] | null> {
+    const colour = this.deps.colourText;
+    if (this.session == null || !colour || chunk > this.reached)
+      return Promise.resolve(null);
+    return colour(this.session, chunk, text, from);
   }
 
   // Takes over what the core says of the file now, after the file was

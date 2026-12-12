@@ -78,6 +78,24 @@ export function joinText(lines: readonly string[], form: TextForm): string {
 // an emoji takes two columns.
 export type Pos = { line: number; col: number };
 
+// What `Editor` (edit-keys.ts) needs of the lines it changes. `EditBuffer`
+// has these for a file that is held as a list of all its lines.
+// `WindowBuffer` (window-buffer.ts) has them for a large file, of which
+// `lines` holds only the lines around the caret.
+//   - `lines` is the lines the keys read. Only the buffer changes the list.
+//   - `start` opens a step of undo unless one is open, `replace` changes
+//     lines as a change of the open step, and `finish` closes the step.
+//   - `undo` takes the last step back and `redo` makes it again. Both
+//     return where the caret goes, or null when there is no such step.
+export type LineBuffer = {
+  readonly lines: readonly string[];
+  start(before: Pos): void;
+  replace(at: number, count: number, added: readonly string[]): void;
+  finish(after: Pos): void;
+  undo(at: Pos): Pos | null;
+  redo(at: Pos): Pos | null;
+};
+
 // How many steps the app lets one `EditBuffer` keep for undo (`stepsKept`).
 // A step in which a few words were typed takes about 520 bytes, so the
 // steps of one file take about 5 MB when there are this many. A step holds

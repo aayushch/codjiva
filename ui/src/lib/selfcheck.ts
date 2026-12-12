@@ -13,6 +13,7 @@ import { api, type NavLookup } from './ipc';
 import { nextSearchTicket } from './source-file';
 import { app } from './state/app.svelte';
 import { diffs } from './state/diffs.svelte';
+import { edits } from './state/edits.svelte';
 import { terminals } from './state/terminals.svelte';
 
 // A skipped check could not be carried out in this environment. It does not
@@ -108,11 +109,13 @@ async function sourceScrollChecks(
 // and the window took. With `copy` true, the whole file is also copied to
 // the system clipboard, which replaces what the clipboard holds. With
 // `grow` true, lines are added to the end of the file while it is open
-// (see `growTour`).
+// (see `growTour`). With `edit` true, the file is changed in the view and
+// saved (see `largeEditTour`).
 async function largeFileTour(
   path: string,
   copy: boolean,
   grow: boolean,
+  edit: boolean,
   record: (name: string, ok: boolean, detail?: string) => void,
   shot: (name: string) => Promise<void>,
 ) {
@@ -227,6 +230,203 @@ async function largeFileTour(
     await growTour(path, last, count, searched, scrollTo, codeOf, record);
   window.dispatchEvent(
     new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+  );
+  if (edit) await largeEditTour(path, record, shot);
+}
+
+// The source view of a large file, as the tours below look at it.
+const largeView = {
+  source: () =>
+    document.querySelector<HTMLElement>('.source[data-reader="chunks"]'),
+  row: (line: number) =>
+    largeView
+      .source()
+      ?.querySelector<HTMLElement>(`.source-line[data-line="${line}"]`) ?? null,
+  // The code of line `line`, or an empty text while the line is not in
+  // the page.
+  codeOf: (line: number) =>
+    largeView.row(line)?.querySelector('.source-text')?.textContent ?? '',
+  // The web engine tells a page that it scrolled only while it draws the
+  // window, so the view is told here.
+  scrollTo: (top: number) => {
+    const view = largeView.source();
+    if (!view) return;
+    view.scrollTop = top;
+    view.dispatchEvent(new Event('scroll'));
+  },
+};
+
+// Clicks behind the end of the code of line `line` of the large file on
+// screen, as the pointer does, and returns the text field the view then
+// puts over that line. Null when the line is not in the page, and when no
+// text field appears.
+async function clickLargeLine(
+  line: number,
+): Promise<HTMLTextAreaElement | null> {
+  const code = largeView.row(line)?.querySelector('.source-text');
+  if (!code) return null;
+  const box = code.getBoundingClientRect();
+  const at = {
+    bubbles: true,
+    cancelable: true,
+    button: 0,
+    detail: 1,
+    clientX: box.right + 6,
+    clientY: box.top + box.height / 2,
+  };
+  window.getSelection()?.removeAllRanges();
+  for (const kind of ['mousedown', 'mouseup', 'click'])
+    largeView.row(line)?.dispatchEvent(new MouseEvent(kind, at));
+  return until(
+    () => document.querySelector<HTMLTextAreaElement>('.source-field'),
+    5000,
+  );
+}
+
+// Types `text` at the end of the line the text field `field` is over, as
+// the web engine does for a key: the field has the new text, and the view
+// is told with an `input` event. Returns how many milliseconds the view
+// took to handle that event.
+function typeIntoField(field: HTMLTextAreaElement, text: string): number {
+  field.value += text;
+  field.setSelectionRange(field.value.length, field.value.length);
+  const began = performance.now();
+  field.dispatchEvent(new Event('input', { bubbles: true }));
+  return performance.now() - began;
+}
+
+// What `largeEditTour` and `stormTour` type into the second line of the
+// large file.
+const TYPED_BY_TOUR = ' typed by the self-check';
+
+// Changes the large file at `path` in the source view, as a user does, and
+// saves it (`config.edit`). The file is on screen when this is called.
+//   - It types TYPED_BY_TOUR at the end of line 2, one character at a
+//     time.
+//   - It pastes PASTED_LINES lines, about 1 MB, takes the paste back and
+//     makes it again.
+//   - It scrolls to the end of the file, which is in a chunk that the
+//     changes did not touch.
+//   - It saves, and reads the saved file from the core.
+// The details of the checks say how long each step took, and the longest
+// time the page did not run meanwhile. The limit for that is the one of
+// `stormTour`.
+const PASTED_LINES = 16_000;
+async function largeEditTour(
+  path: string,
+  record: (name: string, ok: boolean, detail?: string) => void,
+  shot: (name: string) => Promise<void>,
+) {
+  const ms = (since: number) => `${Math.round(performance.now() - since)} ms`;
+  const { codeOf, scrollTo } = largeView;
+  const before = await api.fileOpen(path).catch(() => null);
+  if (!before) return record('the large file can be changed', false);
+  scrollTo(0);
+  const second = await until(() => codeOf(2) || null);
+  const field = second ? await clickLargeLine(2) : null;
+  if (!second || !field)
+    return record(
+      'a click in the large file puts a text field over the line',
+      false,
+    );
+
+  const probe = answerProbe();
+  let slowestKey = 0;
+  for (const character of TYPED_BY_TOUR) {
+    slowestKey = Math.max(slowestKey, typeIntoField(field, character));
+    await new Promise(requestAnimationFrame);
+  }
+  const typed = probe.read();
+  const unsavedMark = () => !!document.querySelector('.file-tab.on .unsaved');
+  record(
+    'what is typed goes into the line of the large file, and the tab shows that it is not saved',
+    codeOf(2) === second + TYPED_BY_TOUR &&
+      unsavedMark() &&
+      typed.pause < STORM_ANSWER_LIMIT,
+    `${TYPED_BY_TOUR.length} characters, the slowest took ` +
+      `${slowestKey.toFixed(1)} ms, longest pause of the page ${typed.pause} ms`,
+  );
+
+  // The paste, as the web engine reports one to the text field.
+  const pastedLine = 'a line of text that the self-check pasted into it';
+  const pasted = `${pastedLine}\n`.repeat(PASTED_LINES);
+  const data = new DataTransfer();
+  data.setData('text/plain', pasted);
+  const countNow = () => edits.large(path)?.count ?? 0;
+  const linesTyped = countNow();
+  let began = performance.now();
+  field.dispatchEvent(
+    new ClipboardEvent('paste', {
+      clipboardData: data,
+      bubbles: true,
+      cancelable: true,
+    }),
+  );
+  const pasteTook = performance.now() - began;
+  await until(() => codeOf(3) === pastedLine || null, 5000);
+  const linesPasted = countNow();
+  const key = (name: string, shift: boolean) =>
+    field.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: name,
+        metaKey: true,
+        shiftKey: shift,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  began = performance.now();
+  key('z', false);
+  const undoTook = performance.now() - began;
+  const linesUndone = countNow();
+  key('z', true);
+  const linesRedone = countNow();
+  await sleep(300);
+  const pastePause = probe.read();
+  record(
+    'text of 1 MB is pasted into the large file, taken back and put in again',
+    linesPasted === linesTyped + PASTED_LINES &&
+      linesUndone === linesTyped &&
+      linesRedone === linesPasted &&
+      pastePause.pause < STORM_ANSWER_LIMIT,
+    `${pasted.length} characters in ${PASTED_LINES} lines: the paste took ` +
+      `${pasteTook.toFixed(1)} ms and taking it back ${undoTook.toFixed(1)} ms, ` +
+      `longest pause of the page ${pastePause.pause} ms; ` +
+      `lines ${linesTyped}, ${linesPasted}, ${linesUndone}, ${linesRedone}`,
+  );
+  await shot('03e-large-file-changed');
+
+  // The last line of the file has its number in the changed text.
+  began = performance.now();
+  scrollTo(largeView.source()?.scrollHeight ?? 0);
+  const lastNumber = before.lines + PASTED_LINES;
+  const last = await until(() => codeOf(lastNumber) || null);
+  record(
+    'the end of the changed large file is shown with the line numbers of the changed text',
+    !!last && !codeOf(lastNumber + 1),
+    `line ${lastNumber} after ${ms(began)}: ${last?.slice(0, 60)}`,
+  );
+
+  began = performance.now();
+  const saved = await app.saveFile(path);
+  const saveTook = ms(began);
+  await until(() => !edits.large(path) || null, 20000);
+  const after = await api.fileOpen(path).catch(() => null);
+  const start = after ? await api.fileChunk(path, 0, after.stamp) : null;
+  const startLines = start?.text.split('\n') ?? [];
+  const savePause = await probe.stop();
+  record(
+    'the changed large file is saved, and the view shows the saved file',
+    saved &&
+      !edits.large(path) &&
+      !unsavedMark() &&
+      after?.lines === lastNumber &&
+      startLines[1] === second + TYPED_BY_TOUR &&
+      startLines[2] === pastedLine &&
+      savePause.pause < STORM_ANSWER_LIMIT,
+    `${before.bytes} bytes became ${after?.bytes} bytes, ${before.lines} ` +
+      `lines became ${after?.lines}; the save took ${saveTook}, longest ` +
+      `pause of the page ${savePause.pause} ms`,
   );
 }
 
@@ -1422,6 +1622,7 @@ type SelfCheckConfig = {
   large: string | null;
   copy: boolean;
   grow: boolean;
+  edit: boolean;
   storm: boolean;
   terminal: boolean;
 };
@@ -1504,9 +1705,15 @@ const STORM_ANSWER_LIMIT = 1000;
 // It records how long the app took to answer while the folder opened and
 // while the files changed, and that only the film of the selected file was
 // checked.
+//
+// `large` is a file of more than 2 MiB that is not under `src/`, or null.
+// With it, the tour first types into that file in the source view and
+// does not save it. After the files changed, it checks that the typed
+// text is still there, and then drops it, so that the app can quit.
 async function stormTour(
   probe: ReturnType<typeof answerProbe>,
   record: (name: string, ok: boolean, detail?: string) => void,
+  large: string | null,
 ) {
   await until(() => app.artifacts.length > 0, 120000);
   await sleep(1000);
@@ -1518,6 +1725,22 @@ async function stormTour(
       `longest pause of the page ${opened.pause} ms, ` +
       `the page was shown ${opened.shown}% of the time`,
   );
+
+  let largeBefore = '';
+  if (large) {
+    await app.selectFile(large);
+    await app.setTab('source');
+    largeBefore = (await until(() => largeView.codeOf(2) || null)) ?? '';
+    const field = largeBefore ? await clickLargeLine(2) : null;
+    if (field) typeIntoField(field, TYPED_BY_TOUR);
+    await sleep(300);
+    record(
+      'the large file has a change that is not saved before the files change',
+      !!edits.large(large)?.dirty &&
+        largeView.codeOf(2) === largeBefore + TYPED_BY_TOUR,
+      `${edits.large(large)?.count} lines`,
+    );
+  }
 
   const film = app.artifacts.find((one) => one.subject[0]?.startsWith('src/'));
   if (!film) return record('the folder has a film of a file under src/', false);
@@ -1568,6 +1791,20 @@ async function stormTour(
     checked >= 1 && checked <= 3,
     `${checked} of ${app.artifacts.length} films are shown as stale`,
   );
+
+  if (large) {
+    await app.selectFile(large);
+    await app.setTab('source');
+    const kept = await until(
+      () => largeView.codeOf(2) === largeBefore + TYPED_BY_TOUR || null,
+    );
+    record(
+      'the change of the large file that is not saved is still there after every file changed',
+      !!kept && !!edits.large(large)?.dirty && !edits.large(large)?.diskChanged,
+      largeView.codeOf(2).slice(-60),
+    );
+    edits.close(large);
+  }
 }
 
 // How many lines the tour of the terminal has a command print to measure
@@ -1797,7 +2034,7 @@ async function runSelfCheck(config: SelfCheckConfig): Promise<void> {
       await until(() => document.visibilityState === 'visible', 10000);
       const probe = answerProbe();
       await app.openWorkspace(config.workspace);
-      await stormTour(probe, record);
+      await stormTour(probe, record, config.edit ? config.large : null);
     } else if (config.workspace) {
       await app.openWorkspace(config.workspace);
       await tick();
@@ -1890,7 +2127,14 @@ async function runSelfCheck(config: SelfCheckConfig): Promise<void> {
     }
 
     if (config.workspace && config.large)
-      await largeFileTour(config.large, config.copy, config.grow, record, shot);
+      await largeFileTour(
+        config.large,
+        config.copy,
+        config.grow,
+        config.edit,
+        record,
+        shot,
+      );
 
     if (config.workspace && config.visualise)
       await visualiseTour(

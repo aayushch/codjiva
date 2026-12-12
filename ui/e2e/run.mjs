@@ -399,6 +399,23 @@ check(
       `${atPlace}, ${ticks} ticks, ${JSON.stringify(marked)}`,
     );
     await page.keyboard.press('Escape');
+    // A file the user treats as a log cannot be changed: a click in its
+    // text puts no text field over the line, and a typed character does
+    // not go into the line.
+    {
+      const logLine = page.locator('.source-line .source-text').first();
+      const logText = await logLine.textContent();
+      const logBox = await logLine.boundingBox();
+      await page.mouse.click(logBox.x + 30, logBox.y + logBox.height / 2);
+      await page.keyboard.type('x');
+      await page.waitForTimeout(100);
+      check(
+        (await page.locator('.source-field').count()) === 0 &&
+          (await page.locator('.file-tab .unsaved').count()) === 0 &&
+          (await logLine.textContent()) === logText,
+        'a file in the log view cannot be changed',
+      );
+    }
     await page.keyboard.press('Alt+v');
     await page.getByRole('button', { name: 'Close debug.log' }).click();
     await page.locator('.file-tab').first().waitFor({ state: 'detached' });
@@ -431,6 +448,248 @@ check(
         (await codeOf(40_005).textContent()) === 'still the comment',
       'a large file of code is coloured, and a comment that crosses two chunks is a comment in both',
     );
+    // ---- Changing a large file (see "Changing the file" in
+    // LargeSourceView.svelte). big.go has 45,000 lines.
+    {
+      const lineOf = (at) =>
+        `func f${at}() int { return ${at} } // one line of many`;
+      const textAt = (line) => codeOf(line).textContent();
+      const scrollTo = (line) =>
+        source.evaluate((view, top) => (view.scrollTop = top), (line - 1) * 20);
+      // Clicks behind the end of the code of `line`.
+      const clickEnd = async (line) => {
+        const box = await codeOf(line).boundingBox();
+        await page.mouse.click(box.x + box.width + 6, box.y + 10);
+      };
+      const place = page.locator('.source-frame .source-place');
+      const unsaved = () => page.locator('.file-tab.on .unsaved').count();
+      const bigSaves = () =>
+        page.evaluate(() =>
+          (window.__mockSaves ?? [])
+            .filter((save) => save.relPath === 'big.go')
+            .map((save) => save.text),
+        );
+      const tabOf = page.locator('.file-tab', { hasText: 'big.go' });
+
+      // A click puts the caret into the line, and what is typed goes into
+      // the text. The tab shows that the file is not saved.
+      await scrollTo(1);
+      await codeOf(3).waitFor();
+      await clickEnd(3);
+      await page.locator('.source-field').waitFor();
+      const clickedAt = (await place.innerText()).trim();
+      await page.keyboard.type(' needle');
+      await codeOf(3).filter({ hasText: 'needle' }).waitFor();
+      check(
+        /^3:\d+ · \d+$/.test(clickedAt) &&
+          (await textAt(3)) === lineOf(3) + ' needle' &&
+          (await unsaved()) === 1 &&
+          (await source.getAttribute('data-reader')) === 'chunks',
+        'a click in a large file puts the caret there, what is typed goes into the line, and the tab shows that the file is not saved',
+        `${clickedAt} ${await textAt(3)}`,
+      );
+      // The changed line gets its colours from the highlighter: the typed
+      // word is part of the comment at the end of the line.
+      await codeOf(3)
+        .locator('.tk-comment', { hasText: 'one line of many needle' })
+        .waitFor();
+      // Enter makes a new line, and the lines below it have their numbers
+      // one higher.
+      await page.keyboard.press('Enter');
+      await page.keyboard.type('added()');
+      await codeOf(4).filter({ hasText: 'added()' }).waitFor();
+      const afterEnter = [await textAt(4), await textAt(5)];
+      // One undo takes back the text of the new line. A second undo takes
+      // back the new line and the word that was typed in front of it. Redo
+      // makes both again.
+      await page.keyboard.press(`${mod}+z`);
+      await page.keyboard.press(`${mod}+z`);
+      await codeOf(4)
+        .filter({ hasText: lineOf(4) })
+        .waitFor();
+      const afterUndo = [await textAt(3), await textAt(4)];
+      await page.keyboard.press(`${mod}+Shift+z`);
+      await page.keyboard.press(`${mod}+Shift+z`);
+      await codeOf(4).filter({ hasText: 'added()' }).waitFor();
+      check(
+        afterEnter[0] === 'added()' &&
+          afterEnter[1] === lineOf(4) &&
+          afterUndo[0] === lineOf(3) &&
+          afterUndo[1] === lineOf(4) &&
+          (await textAt(5)) === lineOf(4),
+        'Enter adds a line to a large file, and undo and redo take the changes back and make them again',
+        JSON.stringify({ afterEnter, afterUndo }),
+      );
+
+      // The end of the file is in a chunk that was not in memory. The
+      // caret goes there, and the last line can be changed.
+      await page.keyboard.press('Control+End');
+      await codeOf(45_001).waitFor();
+      await page.keyboard.type('// the end');
+      await codeOf(45_001).filter({ hasText: '// the end' }).waitFor();
+      const lastLine = await textAt(45_001);
+
+      // The search counts the places in the changed lines and puts the
+      // places of the saved file on the lines they have now.
+      await page.keyboard.press(`${mod}+f`);
+      await page.locator('.source-find .input').fill('needle');
+      const findCount = page.locator('.source-find .find-count');
+      await findCount.filter({ hasText: '1 of 1' }).waitFor();
+      await page.locator('.source-find .input').fill('f41000()');
+      await findCount.filter({ hasText: '1 of 1' }).waitFor();
+      await codeOf(41_001).filter({ hasText: 'f41000()' }).waitFor();
+      await place.filter({ hasText: '41001' }).waitFor();
+      const foundAt = (await place.innerText()).trim();
+      check(
+        foundAt.startsWith('41001'),
+        'the search of a large file with changes finds text in the changed lines and shows the places of the saved file on the lines they have now',
+        foundAt,
+      );
+      await page.keyboard.press('Escape');
+
+      // Closing the tab asks about the changes, and Cancel keeps the tab.
+      await tabOf.locator('.file-tab-close').click();
+      await page.locator('.dialog.prompt').waitFor();
+      const bigAsked = await page.locator('.dialog.prompt h2').textContent();
+      await page.keyboard.press('Escape');
+      await page.locator('.dialog.prompt').waitFor({ state: 'detached' });
+      check(
+        bigAsked === 'Save the changes to big.go?' &&
+          (await tabOf.count()) === 1 &&
+          (await unsaved()) === 1,
+        'closing the tab of a large file with changes that are not saved asks about them',
+        bigAsked,
+      );
+
+      // The save writes the changed lines and copies the others.
+      const savesBefore = (await bigSaves()).length;
+      await codeOf(41_001).click();
+      await page.keyboard.press(`${mod}+s`);
+      await page
+        .locator('.file-tab.on .unsaved')
+        .waitFor({ state: 'detached' });
+      const written = (await bigSaves()).slice(savesBefore);
+      const writtenLines = (written[0] ?? '').split('\n');
+      check(
+        written.length === 1 &&
+          writtenLines.length === 45_002 &&
+          writtenLines[2] === lineOf(3) + ' needle' &&
+          writtenLines[3] === 'added()' &&
+          writtenLines[4] === lineOf(4) &&
+          writtenLines[45_000] === lastLine &&
+          writtenLines[45_001] === '' &&
+          (await source.getAttribute('data-reader')) === 'chunks',
+        'saving a large file writes the changed lines and every other line of the file',
+        `${written.length} ${writtenLines.length} ${writtenLines.slice(2, 5).join(' | ')}`,
+      );
+      // The view shows the saved file, and it can be changed again.
+      await scrollTo(1);
+      await codeOf(4).filter({ hasText: 'added()' }).waitFor();
+      await codeOf(3).locator('.tk-comment').waitFor();
+      await clickEnd(4);
+      await page.locator('.source-field').waitFor();
+      // A key does nothing until the view has read the saved file, so the
+      // key is typed until it goes into the line.
+      for (let tries = 0; tries < 20; tries++) {
+        await page.keyboard.type('0');
+        const went = await codeOf(4)
+          .filter({ hasText: 'added()0' })
+          .waitFor({ timeout: 500 })
+          .then(
+            () => true,
+            () => false,
+          );
+        if (went) break;
+      }
+      await codeOf(4).filter({ hasText: 'added()0' }).waitFor();
+
+      // The file changes on disk while it has changes that are not saved.
+      // The changes stay on screen, a bar says so, and the save is not
+      // made. "Load from disk" asks and then shows the file on disk.
+      await page.evaluate(() => {
+        const lines = [];
+        for (let at = 1; at <= 45_000; at++)
+          lines.push(`func g${at}() int { return ${at} } // another file`);
+        window.__mockSetFile('big.go', lines.join('\n') + '\n');
+        window.__mockEditFile('big.go');
+      });
+      const bigBar = page.locator('.source-changed');
+      await bigBar.waitFor();
+      const keptOnScreen = await textAt(4);
+      const savesAtChange = (await bigSaves()).length;
+      await page.keyboard.press(`${mod}+s`);
+      await page
+        .locator('.toast.error', { hasText: 'changed on disk' })
+        .first()
+        .waitFor();
+      const notSaved = (await bigSaves()).length === savesAtChange;
+      await bigBar.getByRole('button', { name: 'Load from disk' }).click();
+      await page.locator('.dialog.prompt').waitFor();
+      await page
+        .locator('.dialog.prompt')
+        .getByRole('button', { name: 'Load from disk', exact: true })
+        .click();
+      await codeOf(4).filter({ hasText: 'func g4()' }).waitFor();
+      check(
+        keptOnScreen === 'added()0' &&
+          notSaved &&
+          (await bigBar.count()) === 0 &&
+          (await unsaved()) === 0,
+        'a large file that changed on disk keeps the changes on screen and is not saved, and "Load from disk" shows the file on disk',
+        `${keptOnScreen} ${notSaved}`,
+      );
+
+      // With the Vim keys on, the keys of the normal mode change the text
+      // of a large file. `o` on the last line puts the caret on the new
+      // last line, which the page did not hold before, and `u` takes the
+      // changes back.
+      const vimKeys = async (on) => {
+        await page.keyboard.press(`${mod}+,`);
+        await page
+          .locator('.dialog.settings')
+          .getByRole('tab', { name: 'Keyboard shortcuts', exact: true })
+          .click();
+        const box = page
+          .locator('.dialog.settings label.check', { hasText: 'Vim keys' })
+          .getByRole('checkbox');
+        if (on) await box.check();
+        else await box.uncheck();
+        await page.waitForFunction(
+          (wanted) => window.__mockSettings().vimKeys === wanted,
+          on,
+        );
+        await page.getByRole('button', { name: 'Done' }).click();
+        await page.locator('.dialog.settings').waitFor({ state: 'detached' });
+      };
+      await vimKeys(true);
+      const secondLine = await textAt(2);
+      await codeOf(2).click();
+      await page.locator('.vim-block').waitFor();
+      await page.keyboard.type('x');
+      await page.locator('.file-tab.on .unsaved').waitFor();
+      const afterX = await textAt(2);
+      await page.keyboard.type('G');
+      await codeOf(45_000).waitFor();
+      await page.keyboard.type('oend');
+      await page.keyboard.press('Escape');
+      await codeOf(45_001).filter({ hasText: 'end' }).waitFor();
+      await place.filter({ hasText: '45001:' }).waitFor();
+      const vimLast = await textAt(45_001);
+      await page.keyboard.type('u');
+      await codeOf(45_001).waitFor({ state: 'detached' });
+      await page.keyboard.type('u');
+      await codeOf(2).filter({ hasText: secondLine }).waitFor();
+      await page
+        .locator('.file-tab.on .unsaved')
+        .waitFor({ state: 'detached' });
+      check(
+        afterX.length === secondLine.length - 1 && vimLast === 'end',
+        'the Vim keys change the text of a large file, a line opened below the last line gets the caret, and undo takes the changes back',
+        `${afterX} | ${vimLast}`,
+      );
+      await vimKeys(false);
+    }
+
     // When the file becomes small, the reader for whole files shows it.
     await page.evaluate(() => {
       window.__mockSetFile('big.go', 'package big\n');

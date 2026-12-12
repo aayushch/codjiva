@@ -249,6 +249,8 @@ export type FileContent = {
 //     file is right any more.
 //   - `chunks` has one entry for each chunk of the file: the number of the
 //     chunk's first line, counted from 0.
+//   - `finalFeed` is true when the last line of the file ends with a line
+//     feed.
 export type LinesInfo = {
   relPath: string;
   highlighter: string;
@@ -256,7 +258,20 @@ export type LinesInfo = {
   lines: number;
   stamp: string;
   chunks: number[];
+  finalFeed: boolean;
 };
+
+// One part of the changed text of a large file, as `fileSavePieces` takes
+// it. The parts are written one after the other.
+//   - 'file' is lines of the file as it is on disk: `lines` lines from the
+//     line `first` on, with lines counted from 0. Their bytes are copied
+//     as they are, with their line breaks. With `bare` true, the line
+//     break of the last of these lines is left out.
+//   - 'text' is text that is written as it is. It holds the line breaks
+//     of its lines.
+export type SavePiece =
+  | { kind: 'file'; first: number; lines: number; bare: boolean }
+  | { kind: 'text'; text: string };
 
 // One chunk of a large file, as one text.
 //   - `chunk` is the number of the chunk, counted from 0.
@@ -1793,6 +1808,20 @@ export interface Api {
     text: string,
     base: string | null,
   ): Promise<{ stamp: string }>;
+  // Writes the changed text of a large file and answers with what
+  // `fileOpen` says of the file after that. `pieces` is the changed text
+  // in order (`Pieces.forSave` in lib/pieces.ts). `stamp` and `bytes` are
+  // the stamp and the size `fileOpen` gave for the file the pieces name
+  // lines of. A file that is not that file any more, also one that was
+  // only added to, is not written, and the call fails with the code
+  // `changed_on_disk`. A file the user may not write to fails with
+  // `permission_denied`.
+  fileSavePieces(
+    relPath: string,
+    pieces: SavePiece[],
+    stamp: string,
+    bytes: number,
+  ): Promise<LinesInfo>;
   // The line break git is set up to put in the working tree for the file:
   // 'lf' for a line feed, 'crlf' for a carriage return and a line feed.
   // Null when git does not say, as for a folder that is not a repository.

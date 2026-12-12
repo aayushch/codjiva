@@ -248,3 +248,111 @@ fn a_very_large_log_file_is_read_in_parts() {
         began.elapsed()
     );
 }
+
+/// Timing check of the save of a large file from pieces
+/// (`Workspace::save_pieces`). It runs under the same condition as the
+/// test above, and prints how long a save takes with one changed line and
+/// with 10,000 changed lines spread over the file:
+///
+///   CODJIVA_BIG_FILE_MB=1024 cargo test --release -p codjiva-core --test
+///   large_file saved -- --nocapture
+#[test]
+fn a_very_large_file_is_saved_from_pieces() {
+    use codjiva_core::edit::Piece;
+    let Some(megabytes) = std::env::var("CODJIVA_BIG_FILE_MB")
+        .ok()
+        .and_then(|text| text.parse::<u64>().ok())
+    else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("big.txt");
+    let mut lines = 0u64;
+    {
+        let mut out = BufWriter::new(File::create(&path).unwrap());
+        let mut written = 0u64;
+        while written < megabytes * 1024 * 1024 {
+            lines += 1;
+            let line = format!(
+                "line {lines} of a made-up file that is long enough to \
+                 stand for a line of code or of a table\n"
+            );
+            out.write_all(line.as_bytes()).unwrap();
+            written += line.len() as u64;
+        }
+    }
+    let ws = Workspace::open(dir.path()).unwrap();
+    let began = Instant::now();
+    let info = ws.open_lines("big.txt").unwrap();
+    println!("mapped {} lines in {:?}", info.lines, began.elapsed());
+
+    // One changed line in the middle of the file.
+    let middle = lines / 2;
+    let pieces = vec![
+        Piece::File {
+            first: 0,
+            lines: middle,
+            bare: false,
+        },
+        Piece::Text {
+            text: "the one changed line\n".to_string(),
+        },
+        Piece::File {
+            first: middle + 1,
+            lines: lines - middle - 1,
+            bare: false,
+        },
+    ];
+    let began = Instant::now();
+    let saved = ws
+        .save_pieces("big.txt", &pieces, &info.stamp, info.bytes)
+        .unwrap();
+    println!(
+        "saved with one changed line, and mapped again, in {:?}",
+        began.elapsed()
+    );
+    assert_eq!(saved.lines, lines);
+    let chunk = info.chunks.partition_point(|first| *first <= middle) - 1;
+    let text = ws
+        .read_chunk("big.txt", chunk as u64, &saved.stamp, None)
+        .unwrap()
+        .text;
+    assert!(text.contains(&format!(
+        "line {middle} of a made-up file that is long enough to stand for \
+         a line of code or of a table\nthe one changed line\nline {} of",
+        middle + 2
+    )));
+
+    // 10,000 changed lines, spread evenly over the file.
+    let places = 10_000.min(lines / 2);
+    let step = lines / places;
+    let mut pieces = Vec::new();
+    for place in 0..places {
+        let first = place * step;
+        let end = if place + 1 == places {
+            lines
+        } else {
+            first + step
+        };
+        pieces.push(Piece::Text {
+            text: format!("changed line {place}\n"),
+        });
+        pieces.push(Piece::File {
+            first: first + 1,
+            lines: end - first - 1,
+            bare: false,
+        });
+    }
+    let began = Instant::now();
+    let again = ws
+        .save_pieces("big.txt", &pieces, &saved.stamp, saved.bytes)
+        .unwrap();
+    println!(
+        "saved with {places} changed lines, and mapped again, in {:?}",
+        began.elapsed()
+    );
+    assert_eq!(again.lines, lines);
+    let first = ws.read_chunk("big.txt", 0, &again.stamp, None).unwrap();
+    assert!(first.text.starts_with("changed line 0\nline 2 of"));
+    assert!(fs::read_dir(dir.path()).unwrap().count() == 1);
+}

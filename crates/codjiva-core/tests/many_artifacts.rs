@@ -31,17 +31,28 @@ fn text_of(i: usize, variant: usize, longer: bool) -> String {
     format!("package d\n\nfunc F{i}() int {{\n\treturn {variant}\n}}\n{more}")
 }
 
+/// The files that the film of file `i` was made from, in a folder of
+/// `files` files.
+fn sources_in(i: usize, files: usize) -> Vec<String> {
+    (0..SOURCES_EACH).map(|k| rel_of((i + k) % files)).collect()
+}
+
 /// The files that the film of file `i` was made from.
 fn sources_of(i: usize) -> Vec<String> {
-    (0..SOURCES_EACH).map(|k| rel_of((i + k) % FILES)).collect()
+    sources_in(i, FILES)
 }
 
 /// Records a version of the film of file `i`, made from the files as they
 /// are now.
 fn record(ws: &Workspace, i: usize, version: u32) -> String {
+    record_in(ws, i, version, FILES)
+}
+
+/// As `record`, in a folder of `files` files.
+fn record_in(ws: &Workspace, i: usize, version: u32, files: usize) -> String {
     let subject = vec![rel_of(i)];
     let id = artifacts::artifact_id(ArtifactKind::Film, &subject);
-    let sources: BTreeMap<String, String> = sources_of(i)
+    let sources: BTreeMap<String, String> = sources_in(i, files)
         .into_iter()
         .map(|path| {
             let hash = ws.hash_file(&path).expect("the file is there");
@@ -185,4 +196,38 @@ fn a_folder_full_of_films_reads_a_source_file_only_when_it_must() {
     write_all(root, 0);
     assert!(!artifacts::check(&ws, &ids[10]).unwrap().stale);
     assert_eq!(ws.files_hashed(), read + SOURCES_EACH as u64);
+}
+
+/// Makes a folder in which every file has a film, and keeps it. The
+/// self-check of the real app measures in such a folder how long the
+/// window pauses while every file changes (`STORM=1 scripts/selfcheck.sh`).
+///
+/// It only runs when the environment variable `CODJIVA_STORM_DIR` names
+/// the folder to make, which must not exist yet. `CODJIVA_STORM_FILES`
+/// gives how many files it gets under `src/`, and FILES when it is not
+/// set:
+///
+///   CODJIVA_STORM_DIR=/tmp/storm CODJIVA_STORM_FILES=10000 cargo test
+///   --release -p codjiva-core --test many_artifacts storm
+#[test]
+fn a_storm_folder_is_made() {
+    let Some(root) = std::env::var_os("CODJIVA_STORM_DIR") else {
+        return;
+    };
+    let root = Path::new(&root);
+    assert!(!root.exists(), "the folder is there already");
+    let files = std::env::var("CODJIVA_STORM_FILES")
+        .ok()
+        .and_then(|text| text.parse::<usize>().ok())
+        .unwrap_or(FILES);
+    for i in 0..files {
+        let path = root.join(rel_of(i));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text_of(i, 0, false)).unwrap();
+    }
+    let ws = Workspace::open(root).unwrap();
+    for i in 0..files {
+        record_in(&ws, i, 1, files);
+    }
+    assert_eq!(artifacts::list(&ws).len(), files);
 }

@@ -51,6 +51,7 @@ function fileOf(
     lines,
     stamp: 'a',
     chunks: chunksOf(),
+    finalFeed: true,
   });
   const deps: SourceDeps = {
     async chunk(_path, chunk, _stamp, from) {
@@ -259,6 +260,7 @@ describe('SourceFile with the real highlighter', () => {
         lines: lines.length,
         stamp: 's',
         chunks: [0, size],
+        finalFeed: true,
       },
       deps,
     );
@@ -389,6 +391,7 @@ describe('SourceFile.startOf', () => {
       lines,
       stamp: 'a',
       chunks: firstLines,
+      finalFeed: true,
     };
     return new SourceFile(info, {
       async chunk(_path, chunk) {

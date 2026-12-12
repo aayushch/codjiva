@@ -525,7 +525,18 @@
         >
         <!-- The buttons from here to the Source button are in the bar for
              every file, in the same places. A button that cannot be used
-             for what is on screen is disabled. -->
+             for what is on screen is disabled.
+
+             The buttons are in four groups, with a thin line (`tab-gap`)
+             between two groups.
+               - Save writes the file.
+               - Discuss and Bookmarks open what the user has noted about
+                 the file.
+               - Preview and Log show the file in another way than as its
+                 text.
+               - Changes, the marks for spaces and line endings, and Source
+                 belong to the code of the file. -->
+        <span class="tab-gap" aria-hidden="true"></span>
         <!-- Saves the changes the user made to the file in the source
              view. It is disabled while the file has none. -->
         <button
@@ -536,26 +547,7 @@
           onclick={() => app.selected && app.saveFile(app.selected)}
           ><Icon name="save" size={16} /></button
         >
-        <button
-          class="tab preview-tab tip-end"
-          class:on={!!app.rendered}
-          aria-pressed={!!app.rendered}
-          disabled={app.tab !== 'source' || !canPreview}
-          data-tip={app.rendered ? 'Show the text' : 'Preview'}
-          aria-label="Preview"
-          onclick={() => app.togglePreview()}
-          ><Icon name="eye" size={16} /></button
-        >
-        <button
-          class="tab diff-tab tip-end"
-          class:on={app.diffing}
-          aria-pressed={app.diffing}
-          disabled={app.tab !== 'source' || !canDiff}
-          data-tip={app.diffing ? 'Show the text' : 'Changes'}
-          aria-label="Changes"
-          onclick={() => app.toggleDiff()}
-          ><Icon name="diff" size={16} /></button
-        >
+        <span class="tab-gap" aria-hidden="true"></span>
         <button
           class="tab discuss-tab tip-end"
           disabled={!textShown}
@@ -581,6 +573,17 @@
               class="count">{bookmarks.length}</span
             >{/if}</button
         >
+        <span class="tab-gap" aria-hidden="true"></span>
+        <button
+          class="tab preview-tab tip-end"
+          class:on={!!app.rendered}
+          aria-pressed={!!app.rendered}
+          disabled={app.tab !== 'source' || !canPreview}
+          data-tip={app.rendered ? 'Show the text' : 'Preview'}
+          aria-label="Preview"
+          onclick={() => app.togglePreview()}
+          ><Icon name="eye" size={16} /></button
+        >
         <button
           class="tab log-tab tip-end"
           class:on={app.isLog(app.selected)}
@@ -592,6 +595,17 @@
           disabled={!textShown}
           onclick={() => app.selected && app.toggleLog(app.selected)}
           ><Icon name="log" size={16} /></button
+        >
+        <span class="tab-gap" aria-hidden="true"></span>
+        <button
+          class="tab diff-tab tip-end"
+          class:on={app.diffing}
+          aria-pressed={app.diffing}
+          disabled={app.tab !== 'source' || !canDiff}
+          data-tip={app.diffing ? 'Show the text' : 'Changes'}
+          aria-label="Changes"
+          onclick={() => app.toggleDiff()}
+          ><Icon name="diff" size={16} /></button
         >
         {@render whitespaceButton(!textShown)}
         <button

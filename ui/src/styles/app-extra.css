@@ -1710,18 +1710,20 @@ button.log-command:hover {
 .source-line.ref:hover {
   text-decoration: none;
 }
-/* The line that has the line cursor of the Vim keys in
-   LargeSourceView.svelte, whose `.source` element has the attribute
-   `data-reader`. That view draws no caret, so a thin frame around the line
-   shows where the line cursor is. The frame is an outline, so a line a jump
-   led to keeps its background and the bar at its left edge when the line
-   cursor is on it. SourceView.svelte draws no frame: its caret shows the
-   line. */
-.source[data-reader='chunks'] .source-line.vim-cursor {
+/* The line that has the line cursor of the Vim keys in a file that
+   LargeSourceView.svelte shows as a log. The `.source` element of that
+   view has the attribute `data-reader`, and for a file that can be changed
+   the attribute `data-caret` as well. A log has no caret, so a thin frame
+   around the line shows where the line cursor is. The frame is an outline,
+   so a line a jump led to keeps its background and the bar at its left
+   edge when the line cursor is on it. A file that can be changed has no
+   frame: its caret shows the line. */
+.source[data-reader='chunks']:not([data-caret]) .source-line.vim-cursor {
   outline: 1px solid color-mix(in srgb, var(--second) 30%, transparent);
   outline-offset: -1px;
 }
-/* The caret of the Vim keys in the normal mode (SourceView.svelte): a block
+/* The caret of the Vim keys in the normal mode (SourceView.svelte and
+   LargeSourceView.svelte): a block
    on the character the caret is on. It is see-through, so the character
    stays readable, and the pointer goes through it to the code. Without a
    width of its own it is one character wide, which is its width on an
@@ -5455,6 +5457,30 @@ button.outline-fold:hover {
 .tabs .tab.log-tab .ico {
   stroke: currentColor;
   fill: none;
+}
+/* The Save button of the toolbar. It holds an icon and no text. The icon is
+   in the middle of the button, and the button is as wide as the other
+   buttons of the toolbar that hold only an icon. */
+.tabs .tab.save-tab {
+  display: grid;
+  place-items: center;
+  padding: 0 9px;
+}
+.tabs .tab.save-tab .ico {
+  stroke: currentColor;
+  fill: none;
+}
+/* A thin vertical line between two groups of buttons of the toolbar
+   (Toolbar.svelte lists the groups). It is shorter than the buttons and has
+   the same room on both sides, so the buttons of one group are seen to
+   belong together. */
+.tabs .tab-gap {
+  flex: none;
+  align-self: center;
+  width: 1px;
+  height: 16px;
+  margin: 0 6px;
+  background: var(--shell-border);
 }
 /* The buttons of the toolbar that hold only an icon and can be on: the
    preview, the changes, the log view, the marks for spaces and line

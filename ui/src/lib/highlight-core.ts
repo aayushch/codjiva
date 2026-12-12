@@ -508,6 +508,40 @@ export class BlockColours {
       return null;
     }
   }
+
+  // Colours `text`, which is read as text that starts where block `block`
+  // of the file starts, and returns its lines from position `from` on,
+  // counted from 0, as HTML. Nothing is kept of it: the grammar states of
+  // the session stay as they are.
+  //
+  // LargeSourceView.svelte uses it for the lines the user changed (see
+  // `LargeEdit.colour` in state/large-edit.svelte.ts). `text` is then the
+  // changed text from the first line of a chunk up to the last line on
+  // screen.
+  //
+  // Returns null in the cases in which `colour` does.
+  async colourText(
+    session: number,
+    block: number,
+    text: string,
+    from: number,
+  ): Promise<string[] | null> {
+    const file = this.sessions.get(session);
+    if (!file || !GRAMMARS[file.language] || block >= file.starts.length)
+      return null;
+    try {
+      const [ready, name] = await highlighterFor(file.language);
+      const tokens = ready.codeToTokensBase(text, {
+        lang: name,
+        theme: CODE_THEME.name,
+        grammarState: file.starts[block],
+        tokenizeMaxLineLength: COLOUR_LINE_LIMIT,
+      });
+      return tokens.slice(from).map((line) => lineToHtml(line));
+    } catch {
+      return null;
+    }
+  }
 }
 
 // True when `colourLines` colours a file in `language` that has `chars`

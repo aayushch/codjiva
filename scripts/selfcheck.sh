@@ -23,11 +23,15 @@
 # LARGE names a file of the workspace of more than 2 MiB. The tour then opens it in the reader
 # for large files, scrolls to its end and searches it. With COPY=1 it also copies the whole file
 # to the system clipboard, which replaces what the clipboard holds. With GROW=1 it also adds lines
-# to the end of that file while it is open, which changes the file.
+# to the end of that file while it is open, which changes the file. With EDIT=1 it also changes
+# the file in the source view, as a user does: it types, pastes 1 MB of text, takes that back and
+# saves. It reports how long the window paused meanwhile. This changes the file.
 #
 # STORM=1 is for a workspace in which every file has a film. The tour then measures how long the
 # app takes to answer while the folder opens and while a command changes every file under src/,
-# which changes the files. It runs in place of the tour of the app's views.
+# which changes the files. It runs in place of the tour of the app's views. With LARGE and EDIT=1
+# as well, the large file has a change that is not saved while the files change, and the tour
+# checks that the change is still there afterwards, before it goes on to the tour of that file.
 #
 # TERMINAL=1 checks the terminal panel with your own shell, in place of the tour of the app's
 # views. It runs a few commands in that shell, one of which prints without end for some seconds,
@@ -63,6 +67,7 @@ if [ -n "${LARGE:-}" ]; then
   export CODJIVA_SELFCHECK_LARGE="$LARGE"
   export CODJIVA_SELFCHECK_COPY="${COPY:-}"
   export CODJIVA_SELFCHECK_GROW="${GROW:-}"
+  export CODJIVA_SELFCHECK_EDIT="${EDIT:-}"
 fi
 if [ -n "${STORM:-}" ]; then
   export CODJIVA_SELFCHECK_STORM="$STORM"

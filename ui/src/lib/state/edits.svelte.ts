@@ -19,6 +19,13 @@
 // of one text into the other, and components use them wherever a line
 // number crosses between the core and the screen. For a file that is not
 // being changed they return the number they were given.
+//
+// Large files. A file of more than 2 MiB is shown and changed by
+// LargeSourceView.svelte, and its changed text is a `LargeEdit`
+// (large-edit.svelte.ts) and not an `EditFile`. `Edits` keeps both kinds. A
+// file is one or the other, never both. `of` gives the `EditFile` of a
+// file and `large` its `LargeEdit`. The set of files with changes that are
+// not saved, and the functions that translate line numbers, work for both.
 
 import { SvelteSet } from 'svelte/reactivity';
 import { api, type AppError, type Settings } from '$lib/ipc';
@@ -37,6 +44,8 @@ import {
   UNDO_STEPS_KEPT,
 } from '$lib/edit-text';
 import { coloursFile } from '$lib/highlight-core';
+import type { SourceFile } from '$lib/source-file';
+import { LargeEdit } from './large-edit.svelte';
 
 const escaped = (text: string) =>
   text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -353,6 +362,9 @@ export class EditFile {
 export class Edits {
   // The files that are being changed, by their path in the workspace.
   private files = new Map<string, EditFile>();
+  // The large files that are being changed, by their path in the
+  // workspace. No path is in both maps.
+  private larges = new Map<string, LargeEdit>();
   // A number that is another one whenever a file was added to `files` or
   // removed from it.
   private count = $state(0);
@@ -394,13 +406,32 @@ export class Edits {
     return file;
   }
 
+  // The large file at `path` as it is being changed, or null when it is
+  // not.
+  large(path: string | null): LargeEdit | null {
+    void this.count;
+    return (path && this.larges.get(path)) || null;
+  }
+
+  // Starts changing the large file at `path`. `source` is the file as
+  // LargeSourceView.svelte shows it, and `vim` is true while the Vim keys
+  // are on.
+  openLarge(path: string, source: SourceFile, vim: boolean): LargeEdit {
+    this.close(path);
+    const file = new LargeEdit(path, source, vim, this);
+    this.larges.set(path, file);
+    this.count++;
+    return file;
+  }
+
   // Forgets the file at `path` with its changes. The source view then
   // shows the file as it is on disk.
   close(path: string) {
-    const file = this.files.get(path);
+    const file = this.files.get(path) ?? this.larges.get(path);
     if (!file) return;
     file.end();
     this.files.delete(path);
+    this.larges.delete(path);
     this.unsaved.delete(path);
     this.tell();
     this.count++;
@@ -408,12 +439,15 @@ export class Edits {
 
   // Forgets every file, when the folder is closed.
   closeAll() {
-    for (const path of [...this.files.keys()]) this.close(path);
+    const paths = [...this.files.keys(), ...this.larges.keys()];
+    for (const path of paths) this.close(path);
   }
 
-  // Keeps `unsaved` in line with `file.dirty`. `EditFile` calls it.
-  noteDirty(file: EditFile) {
-    if (this.files.get(file.path) !== file) return;
+  // Keeps `unsaved` in line with `file.dirty`. `EditFile` and `LargeEdit`
+  // call it.
+  noteDirty(file: EditFile | LargeEdit) {
+    const kept = this.files.get(file.path) ?? this.larges.get(file.path);
+    if (kept !== file) return;
     if (file.dirty) this.unsaved.add(file.path);
     else this.unsaved.delete(file.path);
     this.tell();
@@ -421,8 +455,8 @@ export class Edits {
 
   // The file at `path` when the source view draws its changed text, or
   // null. Reading it makes the caller run again after every change.
-  private changed(path: string | null): EditFile | null {
-    const file = this.of(path);
+  private changed(path: string | null): EditFile | LargeEdit | null {
+    const file = this.of(path) ?? this.large(path);
     if (!file?.changed) return null;
     void file.rev;
     return file;
@@ -472,7 +506,9 @@ export class Edits {
   // not being changed.
   lineCount(path: string | null): number | null {
     const file = this.changed(path);
-    return file ? file.buffer.lines.length : null;
+    if (!file) return null;
+    if (file instanceof LargeEdit) return file.count;
+    return file.buffer.lines.length;
   }
 }
 

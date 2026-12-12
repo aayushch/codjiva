@@ -17,11 +17,15 @@ import { BlockColours, type BlockResult } from './highlight-core';
 
 export type { BlockResult } from './highlight-core';
 
+// What the worker answers: chunks as `colourBlocks` returns them, or lines
+// as `colourText` returns them.
+type Answer = BlockResult | string[] | null;
+
 // A question the worker has not answered yet: how to answer it on this
 // thread instead, and the function that takes the answer.
 type Waiting = {
-  local: () => Promise<BlockResult | null>;
-  resolve: (answer: BlockResult | null | Promise<BlockResult | null>) => void;
+  local: () => Promise<Answer>;
+  resolve: (answer: Answer | Promise<Answer>) => void;
 };
 
 // The worker, started on first use. It is null when no worker can run.
@@ -49,12 +53,16 @@ function workerOf(): Worker | null {
     return (worker = null);
   }
   worker.onmessage = (
-    event: MessageEvent<{ id: number; blocks: BlockResult | null }>,
+    event: MessageEvent<{
+      id: number;
+      blocks?: BlockResult | null;
+      lines?: string[] | null;
+    }>,
   ) => {
     const asked = waiting.get(event.data.id);
     if (!asked) return;
     waiting.delete(event.data.id);
-    asked.resolve(event.data.blocks);
+    asked.resolve(event.data.blocks ?? event.data.lines ?? null);
   };
   worker.onerror = () => {
     worker?.terminate();
@@ -100,7 +108,32 @@ export function colourBlocks(
   if (!thread) return local();
   return new Promise((resolve) => {
     const id = ++lastId;
-    waiting.set(id, { local, resolve });
+    waiting.set(id, {
+      local,
+      resolve: (answer) => resolve(answer as Promise<BlockResult | null>),
+    });
     thread.postMessage({ kind: 'blocks', id, session, first, texts, wanted });
+  });
+}
+
+// Colours text the user changed in the file of `session`. See
+// `BlockColours.colourText` in highlight-core.ts for the arguments and the
+// answer.
+export function colourText(
+  session: number,
+  block: number,
+  text: string,
+  from: number,
+): Promise<string[] | null> {
+  const local = () => here.colourText(session, block, text, from);
+  const thread = workerOf();
+  if (!thread) return local();
+  return new Promise((resolve) => {
+    const id = ++lastId;
+    waiting.set(id, {
+      local,
+      resolve: (answer) => resolve(answer as Promise<string[] | null>),
+    });
+    thread.postMessage({ kind: 'text', id, session, block, text, from });
   });
 }

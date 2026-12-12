@@ -11,6 +11,9 @@
 //   - { kind: 'blocks', id, session, first, texts, wanted } asks for chunks
 //     of that file. The answer is { id, blocks }, with what
 //     `BlockColours.colour` returns.
+//   - { kind: 'text', id, session, block, text, from } asks for the
+//     colours of text the user changed. The answer is { id, lines }, with
+//     what `BlockColours.colourText` returns.
 //   - { kind: 'close', session } ends a session. It has no answer.
 // `id` is the number of the message that an answer belongs to.
 
@@ -26,6 +29,14 @@ type Message =
       texts: string[];
       wanted: boolean[];
     }
+  | {
+      kind: 'text';
+      id: number;
+      session: number;
+      block: number;
+      text: string;
+      from: number;
+    }
   | { kind: 'close'; session: number };
 
 const blocks = new BlockColours();
@@ -36,6 +47,14 @@ self.onmessage = async (event: MessageEvent<Message>) => {
     blocks.open(message.session, message.language);
   } else if (message.kind === 'close') {
     blocks.close(message.session);
+  } else if (message.kind === 'text') {
+    const lines = await blocks.colourText(
+      message.session,
+      message.block,
+      message.text,
+      message.from,
+    );
+    self.postMessage({ id: message.id, lines });
   } else {
     const result = await blocks.colour(
       message.session,

@@ -17,7 +17,7 @@ mod selfcheck;
 mod terminal;
 mod threads;
 
-use codjiva_core::edit::{self, LineBreak, Saved};
+use codjiva_core::edit::{self, LineBreak, Piece, Saved};
 use codjiva_core::error::{AppError, Result};
 use codjiva_core::lines::{ChunkMatches, FileChunk, FindSummary, LinesInfo};
 use codjiva_core::names;
@@ -311,6 +311,27 @@ async fn file_save(
 ) -> Result<Saved> {
     off_thread(app, move |workspace| {
         workspace.save_text(&rel_path, &text, base.as_deref())
+    })
+    .await
+}
+
+/// Writes the changed text of a large file, on a thread of its own, and
+/// answers with what `file_open` would say of the file after that.
+/// `pieces` is the changed text in order: lines of the file on disk by
+/// their numbers, and text the user put in. `stamp` is the stamp
+/// `file_open` gave for the file those numbers count in, and `bytes` the
+/// size it gave. A file that changed on disk since then is not written
+/// (see `Workspace::save_pieces`).
+#[tauri::command]
+async fn file_save_pieces(
+    rel_path: String,
+    pieces: Vec<Piece>,
+    stamp: String,
+    bytes: u64,
+    app: AppHandle,
+) -> Result<LinesInfo> {
+    off_thread(app, move |workspace| {
+        workspace.save_pieces(&rel_path, &pieces, &stamp, bytes)
     })
     .await
 }
@@ -888,6 +909,7 @@ pub fn run() {
             file_info,
             file_read,
             file_save,
+            file_save_pieces,
             git_line_ending,
             unsaved_set,
             quit_now,

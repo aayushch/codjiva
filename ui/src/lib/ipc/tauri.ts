@@ -121,6 +121,8 @@ export const tauriApi: Api = {
   fileRead: (relPath) => invoke('file_read', { relPath }),
   fileSave: (relPath, text, base) =>
     invoke('file_save', { relPath, text, base }),
+  fileSavePieces: (relPath, pieces, stamp, bytes) =>
+    invoke('file_save_pieces', { relPath, pieces, stamp, bytes }),
   gitLineEnding: (relPath) => invoke('git_line_ending', { relPath }),
   fileOpen: (relPath) => invoke('file_open', { relPath }),
   fileChunk: (relPath, chunk, stamp, from) =>
