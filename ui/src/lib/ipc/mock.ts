@@ -56,6 +56,7 @@ import type {
   NavLookup,
   NavReference,
   NavTarget,
+  Relocated,
   Scope,
   ScopeCandidates,
   Settings,
@@ -342,6 +343,7 @@ const DEFAULT_SETTINGS: Settings = {
   vimKeys: false,
   showIgnoredFiles: false,
   diffScrollAsOne: true,
+  diffColours: 'red-green',
   lineEnding: 'git',
   detectIndent: true,
   indentWith: 'spaces',
@@ -447,6 +449,46 @@ const extras = new Map<
 // The discussions of the made-up workspace, the one that was added to last
 // first. A mock question adds to this list.
 let threads: Thread[] = [];
+
+// Gives the artifacts and the discussions that name the file or folder
+// `from`, or something inside it, the path under `to`, and returns how many
+// of each that were. The app also gives such an artifact another id. The
+// mock leaves the ids as they are.
+function mockRelocate(from: string, to: string): Relocated {
+  const names = (path: string) => path === from || path.startsWith(from + '/');
+  const now = (path: string) => {
+    if (!names(path)) return path;
+    return to + path.slice(from.length);
+  };
+  let moved = 0;
+  artifacts = artifacts.map((artifact) => {
+    const scoped = artifact.scope != null && names(artifact.scope.path);
+    const named =
+      scoped || artifact.subject.some(names) || artifact.sources.some(names);
+    if (!named) return artifact;
+    moved++;
+    const after = {
+      ...artifact,
+      subject: artifact.subject.map(now),
+      sources: artifact.sources.map(now),
+      staleSources: artifact.staleSources.map(now),
+    };
+    if (artifact.scope)
+      after.scope = { ...artifact.scope, path: now(artifact.scope.path) };
+    return after;
+  });
+  let talked = 0;
+  threads = threads.map((thread) => {
+    const scoped = thread.scope != null && names(thread.scope.path);
+    if (!scoped && !names(thread.path)) return thread;
+    talked++;
+    const after = { ...thread, path: now(thread.path) };
+    if (thread.scope)
+      after.scope = { ...thread.scope, path: now(thread.scope.path) };
+    return after;
+  });
+  return { artifacts: moved, threads: talked, ids: {}, kept: [] };
+}
 let mockAsksStarted = 0;
 
 // The scope for lines `start` to `end` of the file at `path`, with the
@@ -1359,6 +1401,21 @@ export const mockApi: Api = {
   },
   async workspaceClose() {
     opened = false;
+  },
+  // The browser has one window. The end-to-end test names a folder in
+  // `window.__mockOtherWindow` to stand for a folder that another window
+  // has open, and reads in `window.__mockFocused` which folders the app
+  // brought the window of to the front.
+  async workspaceFocus(path) {
+    const w = window as any;
+    if (w.__mockOtherWindow !== path) return false;
+    w.__mockFocused = [...(w.__mockFocused ?? []), path];
+    return true;
+  },
+  // `window.__mockNewWindows` counts the windows the interface asked for.
+  async windowNew() {
+    const w = window as any;
+    w.__mockNewWindows = (w.__mockNewWindows ?? 0) + 1;
   },
   async workspaceSessionGet() {
     return (
@@ -2293,8 +2350,73 @@ export const mockApi: Api = {
     settings = { ...next };
     return settings;
   },
+  // The end-to-end test calls `window.__mockSettingsChanged(change)` as
+  // the app does when another window saved the settings. `change` holds
+  // the settings that window changed.
+  async onSettingsChanged(handler) {
+    (window as any).__mockSettingsChanged = (change: Partial<Settings>) => {
+      settings = { ...settings, ...change };
+      handler(settings);
+    };
+    return () => {};
+  },
   async openExternal() {},
   async reveal() {},
+  // As the app does, the mock moves a file, or a folder with the files in
+  // it, overwrites nothing, and gives the artifacts and the discussions of
+  // what was moved its new path.
+  async entryMove(relPath, toDir) {
+    const from = relPath.replace(/\/$/, '');
+    const name = from.split('/').pop() ?? from;
+    const dir = toDir.replace(/\/$/, '');
+    const to = dir ? `${dir}/${name}` : name;
+    const nothing = { artifacts: 0, threads: 0, ids: {}, kept: [] };
+    if (to === from) return { path: to, followed: nothing, problem: null };
+    const taken = Object.keys(FILES).some(
+      (path) => path === to || path.startsWith(to + '/'),
+    );
+    if (taken)
+      throw fail('exists', `${to} already exists, so nothing was moved.`);
+    for (const path of Object.keys(FILES)) {
+      const inside = path === from || path.startsWith(from + '/');
+      if (!inside) continue;
+      FILES[to + path.slice(from.length)] = FILES[path];
+      delete FILES[path];
+    }
+    return { path: to, followed: mockRelocate(from, to), problem: null };
+  },
+  // The mock does not keep what a file held when an artifact was made of
+  // it. It gives every file that has the name of the file that is gone.
+  async artifactFileCandidates(path) {
+    if (path.endsWith('/') || FILES[path] != null) return [];
+    const name = path.split('/').pop();
+    return Object.keys(FILES)
+      .filter((file) => file.split('/').pop() === name)
+      .sort();
+  },
+  async artifactLocate(from, to) {
+    const gone = from.replace(/\/$/, '');
+    const isThere = (path: string) =>
+      Object.keys(FILES).some(
+        (file) => file === path || file.startsWith(path + '/'),
+      );
+    if (isThere(gone)) throw fail('still_there', `${gone} is still there.`);
+    if (!isThere(to)) throw fail('not_found', `There is no ${to}.`);
+    return mockRelocate(gone, to);
+  },
+  // The end-to-end test puts the path the user is to have chosen into
+  // `window.__mockPicked`.
+  async pickInWorkspace() {
+    return (window as any).__mockPicked ?? null;
+  },
+  // `window.__mockTrashed` lists what the interface moved to the trash.
+  async entryTrash(relPath) {
+    const gone = relPath.replace(/\/$/, '');
+    for (const path of Object.keys(FILES))
+      if (path === gone || path.startsWith(gone + '/')) delete FILES[path];
+    const w = window as any;
+    w.__mockTrashed = [...(w.__mockTrashed ?? []), gone];
+  },
   async setFullscreen() {},
   async setWindowTheme() {},
   async agentsDetect() {
@@ -3135,17 +3257,31 @@ export const mockApi: Api = {
   // The end-to-end test reads what the app was told in
   // `window.__mockUnsaved`, and calls `window.__mockQuit()` as the app
   // does when the user closes the window with changes that are not
-  // saved. `window.__mockQuitted` counts the times the app was ended.
+  // saved. `window.__mockQuit(lost)` asks with the sentence `lost`.
+  // `window.__mockQuitted` counts the times the interface answered that
+  // the window may be closed, and `window.__mockKept` the times it
+  // answered that the changes must be kept.
   async unsavedSet(unsaved) {
     (window as any).__mockUnsaved = unsaved;
   },
-  async quitNow() {
-    const w = window as any;
-    w.__mockQuitted = (w.__mockQuitted ?? 0) + 1;
-  },
-  async onQuitAsked(handler) {
-    (window as any).__mockQuit = handler;
+  async onUnsavedAsked(handler) {
+    (window as any).__mockQuit = (lost?: string) =>
+      handler({ token: 'mock-ask', lost: lost ?? null });
     return () => {};
+  },
+  async unsavedSettled(_token, goOn) {
+    const w = window as any;
+    if (goOn) w.__mockQuitted = (w.__mockQuitted ?? 0) + 1;
+    else w.__mockKept = (w.__mockKept ?? 0) + 1;
+  },
+  // The browser has no other window. The end-to-end test sets
+  // `window.__mockOthersKeep` to true to stand for another window whose
+  // user answered "Cancel", and reads in `window.__mockOthersAsked` the
+  // sentences the other windows were asked with.
+  async unsavedSettleOthers(lost) {
+    const w = window as any;
+    w.__mockOthersAsked = [...(w.__mockOthersAsked ?? []), lost];
+    return w.__mockOthersKeep !== true;
   },
   // The browser has no menu bar, so the handler is never called.
   async onMenuOpenFolder() {

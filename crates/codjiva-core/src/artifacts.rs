@@ -396,7 +396,7 @@ pub fn version_dir(ws: &Workspace, id: &str, version: u32) -> Result<PathBuf> {
 
 /// The version numbers that exist for an artifact, in order. A version exists
 /// once its folder does, whether or not its job has finished.
-fn version_numbers(ws: &Workspace, id: &str) -> Result<Vec<u32>> {
+pub(crate) fn version_numbers(ws: &Workspace, id: &str) -> Result<Vec<u32>> {
     let mut numbers: Vec<u32> = fs::read_dir(artifact_dir(ws, id)?)
         .into_iter()
         .flatten()
@@ -649,7 +649,11 @@ pub fn list(ws: &Workspace) -> Vec<ArtifactSummary> {
 /// memory up to date, after this module wrote the artifact. With `check`,
 /// whether it is stale is worked out as well. An artifact that no longer
 /// exists is taken out. Returns the artifact as it is now.
-fn refresh(ws: &Workspace, id: &str, check: bool) -> Option<ArtifactSummary> {
+pub(crate) fn refresh(
+    ws: &Workspace,
+    id: &str,
+    check: bool,
+) -> Option<ArtifactSummary> {
     let summary = summarise(ws, id, check).ok();
     let mut catalog = ws.catalog.lock().expect("the lock is not poisoned");
     if let Some(catalog) = catalog.as_mut() {

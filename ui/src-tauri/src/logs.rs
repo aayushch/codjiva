@@ -21,9 +21,10 @@ use codjiva_core::watch::DirWatcher;
 use codjiva_core::workspace::PaintedChunk;
 use serde::Serialize;
 use tauri::ipc::Channel;
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 
 use crate::jobs::agent_for_next_job;
+use crate::windows::{self, WindowState};
 use crate::AppState;
 
 /// The name of the event the interface gets when a syntax file or the
@@ -57,8 +58,8 @@ pub fn watch_syntaxes(app: &AppHandle) {
 /// Every syntax: the ones that ship with the app and the files of the
 /// user.
 #[tauri::command]
-pub async fn syntax_list(app: AppHandle) -> Result<Vec<SyntaxInfo>> {
-    off_thread(app, |state| Ok(state.syntaxes.list())).await
+pub async fn syntax_list(window: WebviewWindow) -> Result<Vec<SyntaxInfo>> {
+    off_thread(window, |state, _| Ok(state.syntaxes.list())).await
 }
 
 /// The text of a syntax file, for the editor in Settings.
@@ -72,8 +73,11 @@ pub struct SyntaxText {
 }
 
 #[tauri::command]
-pub async fn syntax_text(id: String, app: AppHandle) -> Result<SyntaxText> {
-    off_thread(app, move |state| {
+pub async fn syntax_text(
+    id: String,
+    window: WebviewWindow,
+) -> Result<SyntaxText> {
+    off_thread(window, move |state, _| {
         let (text, builtin) = state.syntaxes.text_of(&id)?;
         Ok(SyntaxText { text, builtin })
     })
@@ -112,10 +116,10 @@ pub fn syntax_check(text: String) -> Result<SyntaxCheck> {
 pub async fn syntax_save(
     id: Option<String>,
     text: String,
-    app: AppHandle,
+    window: WebviewWindow,
 ) -> Result<String> {
-    let emitter = app.clone();
-    off_thread(app, move |state| {
+    let emitter = window.app_handle().clone();
+    off_thread(window, move |state, _| {
         let id = match id {
             Some(id) => id,
             None => state.syntaxes.free_id(&Syntax::parse(&text)?.name),
@@ -130,9 +134,9 @@ pub async fn syntax_save(
 /// Removes the file of the user for the syntax `id` (see
 /// `SyntaxStore::delete`).
 #[tauri::command]
-pub async fn syntax_delete(id: String, app: AppHandle) -> Result<()> {
-    let emitter = app.clone();
-    off_thread(app, move |state| {
+pub async fn syntax_delete(id: String, window: WebviewWindow) -> Result<()> {
+    let emitter = window.app_handle().clone();
+    off_thread(window, move |state, _| {
         state.syntaxes.delete(&id)?;
         let _ = emitter.emit(SYNTAX_CHANGED, ());
         Ok(())
@@ -142,17 +146,19 @@ pub async fn syntax_delete(id: String, app: AppHandle) -> Result<()> {
 
 /// The list that says which file gets which syntax.
 #[tauri::command]
-pub async fn syntax_associations(app: AppHandle) -> Result<Vec<Association>> {
-    off_thread(app, |state| Ok(state.syntaxes.associations())).await
+pub async fn syntax_associations(
+    window: WebviewWindow,
+) -> Result<Vec<Association>> {
+    off_thread(window, |state, _| Ok(state.syntaxes.associations())).await
 }
 
 #[tauri::command]
 pub async fn syntax_associations_set(
     list: Vec<Association>,
-    app: AppHandle,
+    window: WebviewWindow,
 ) -> Result<()> {
-    let emitter = app.clone();
-    off_thread(app, move |state| {
+    let emitter = window.app_handle().clone();
+    off_thread(window, move |state, _| {
         state.syntaxes.set_associations(&list)?;
         let _ = emitter.emit(SYNTAX_CHANGED, ());
         Ok(())
@@ -178,10 +184,10 @@ pub struct SyntaxOf {
 pub async fn syntax_of(
     rel_path: String,
     coloured: bool,
-    app: AppHandle,
+    window: WebviewWindow,
 ) -> Result<SyntaxOf> {
-    off_thread(app, move |state| {
-        let path = state.workspace()?.resolve(&rel_path)?;
+    off_thread(window, move |state, win| {
+        let path = win.workspace()?.resolve(&rel_path)?;
         Ok(SyntaxOf {
             association: state
                 .syntaxes
@@ -196,9 +202,12 @@ pub async fn syntax_of(
 /// a syntax for it (see `syntax_agent::sample`). The interface shows the
 /// user how large it is before anything is sent.
 #[tauri::command]
-pub async fn syntax_sample(rel_path: String, app: AppHandle) -> Result<Sample> {
-    off_thread(app, move |state| {
-        syntax_agent::sample(&*state.workspace()?, &rel_path)
+pub async fn syntax_sample(
+    rel_path: String,
+    window: WebviewWindow,
+) -> Result<Sample> {
+    off_thread(window, move |_, win| {
+        syntax_agent::sample(&*win.workspace()?, &rel_path)
     })
     .await
 }
@@ -215,10 +224,9 @@ pub async fn syntax_generate(
     rel_path: String,
     ask_id: String,
     on_event: Channel<AskEvent>,
-    app: AppHandle,
-    state: State<'_, AppState>,
+    window: WebviewWindow,
 ) -> Result<Draft> {
-    syntax_from_agent(Some(rel_path), None, ask_id, on_event, app, state).await
+    syntax_from_agent(Some(rel_path), None, ask_id, on_event, window).await
 }
 
 /// Lets the agent that is chosen in Settings change the syntax
@@ -233,11 +241,9 @@ pub async fn syntax_refine(
     change: Change,
     ask_id: String,
     on_event: Channel<AskEvent>,
-    app: AppHandle,
-    state: State<'_, AppState>,
+    window: WebviewWindow,
 ) -> Result<Draft> {
-    syntax_from_agent(rel_path, Some(change), ask_id, on_event, app, state)
-        .await
+    syntax_from_agent(rel_path, Some(change), ask_id, on_event, window).await
 }
 
 /// Runs the agent for `syntax_generate` (`change` is `None`) and for
@@ -247,19 +253,20 @@ async fn syntax_from_agent(
     change: Option<Change>,
     ask_id: String,
     on_event: Channel<AskEvent>,
-    app: AppHandle,
-    state: State<'_, AppState>,
+    window: WebviewWindow,
 ) -> Result<Draft> {
-    let workspace = state.workspace()?;
+    let app = window.app_handle();
+    let state = app.state::<AppState>();
+    let workspace = windows::of(&window)?.workspace()?;
     let settings = state.settings();
-    let (backend, model) = agent_for_next_job(&app, &settings).await?;
+    let (backend, model) = agent_for_next_job(app, &settings).await?;
     let options = AskOptions {
         model,
         effort: jobs::effort_for(settings.effort, JobKind::Visualise)
             .map(|effort| effort.as_str().to_string()),
         customizations: settings.agent_customizations,
     };
-    let cancel = state.jobs.track(&ask_id);
+    let cancel = state.jobs.track(&ask_id, window.label());
     let emit = |event| {
         let _ = on_event.send(event);
     };
@@ -301,9 +308,12 @@ async fn syntax_from_agent(
 /// file inside the workspace (see `spool::unpack`). The interface then
 /// shows that file as a log.
 #[tauri::command]
-pub async fn log_unpack(rel_path: String, app: AppHandle) -> Result<String> {
-    off_thread(app, move |state| {
-        spool::unpack(&*state.workspace()?, &rel_path)
+pub async fn log_unpack(
+    rel_path: String,
+    window: WebviewWindow,
+) -> Result<String> {
+    off_thread(window, move |_, win| {
+        spool::unpack(&*win.workspace()?, &rel_path)
     })
     .await
 }
@@ -329,19 +339,20 @@ struct CommandEnded {
 pub async fn log_command_start(
     command: String,
     dir: String,
-    app: AppHandle,
+    window: WebviewWindow,
 ) -> Result<String> {
-    let emitter = app.clone();
-    off_thread(app, move |state| {
+    let emitter = window.app_handle().clone();
+    off_thread(window, move |state, win| {
         let env = state.jobs.env();
-        state.commands.start(
-            &*state.workspace()?,
+        let label = win.label.clone();
+        win.commands.start(
+            &*win.workspace()?,
             env.vars(),
             &command,
             &dir,
             move |rel_path, code| {
-                let _ = emitter
-                    .emit(COMMAND_ENDED, CommandEnded { rel_path, code });
+                let ended = CommandEnded { rel_path, code };
+                windows::tell(&emitter, &label, COMMAND_ENDED, ended);
             },
         )
     })
@@ -353,18 +364,21 @@ pub async fn log_command_start(
 #[tauri::command]
 pub fn log_command_status(
     rel_path: String,
-    state: State<'_, AppState>,
+    window: WebviewWindow,
 ) -> Option<CommandStatus> {
-    state.commands.status(&rel_path)
+    windows::of(&window).ok()?.commands.status(&rel_path)
 }
 
 /// Stops the command whose output is the file at `rel_path`. The command
 /// is stopped on a thread of its own, because on Windows another program
 /// is run to stop it, and that program is waited for.
 #[tauri::command]
-pub async fn log_command_stop(rel_path: String, app: AppHandle) -> Result<()> {
-    off_thread(app, move |state| {
-        state.commands.stop(&rel_path);
+pub async fn log_command_stop(
+    rel_path: String,
+    window: WebviewWindow,
+) -> Result<()> {
+    off_thread(window, move |_, win| {
+        win.commands.stop(&rel_path);
         Ok(())
     })
     .await
@@ -377,10 +391,10 @@ pub async fn log_command_stop(rel_path: String, app: AppHandle) -> Result<()> {
 #[tauri::command]
 pub async fn log_merge(
     rel_paths: Vec<String>,
-    app: AppHandle,
+    window: WebviewWindow,
 ) -> Result<String> {
-    off_thread(app, move |state| {
-        let workspace = state.workspace()?;
+    off_thread(window, move |state, win| {
+        let workspace = win.workspace()?;
         let mut sources = Vec::new();
         for rel in rel_paths {
             let path = workspace.resolve(&rel)?;
@@ -405,15 +419,19 @@ pub async fn log_merge(
     .await
 }
 
-/// Runs `work` on a thread of its own with the state of the app, and not
-/// on the thread of the interface.
+/// Runs `work` on a thread of its own, and not on the thread of the
+/// interface. `work` gets the state all windows share, and the state of
+/// `window`, which is the window the command was called from.
 async fn off_thread<T: Send + 'static>(
-    app: AppHandle,
-    work: impl FnOnce(&AppState) -> Result<T> + Send + 'static,
+    window: WebviewWindow,
+    work: impl FnOnce(&AppState, &WindowState) -> Result<T> + Send + 'static,
 ) -> Result<T> {
-    tauri::async_runtime::spawn_blocking(move || work(&app.state::<AppState>()))
-        .await
-        .map_err(|e| AppError::new("failed", e.to_string()))?
+    tauri::async_runtime::spawn_blocking(move || {
+        let win = windows::of(&window)?;
+        work(&window.state::<AppState>(), &win)
+    })
+    .await
+    .map_err(|e| AppError::new("failed", e.to_string()))?
 }
 
 /// What the rules of the syntax `syntax` match in chunk `chunk` of a file
@@ -426,12 +444,11 @@ pub async fn file_paint(
     syntax: String,
     from: Option<u64>,
     carried: Option<u16>,
-    app: AppHandle,
+    window: WebviewWindow,
 ) -> Result<PaintedChunk> {
-    off_thread(app, move |state| {
+    off_thread(window, move |state, win| {
         let syntax: Arc<Syntax> = state.syntaxes.get(&syntax)?;
-        state
-            .workspace()?
+        win.workspace()?
             .paint_chunk(&rel_path, chunk, &stamp, &syntax, from, carried)
     })
     .await
@@ -447,14 +464,14 @@ pub async fn file_filter(
     spec: FilterSpec,
     ticket: u64,
     syntax: Option<String>,
-    app: AppHandle,
+    window: WebviewWindow,
 ) -> Result<FilterSummary> {
-    off_thread(app, move |state| {
+    off_thread(window, move |state, win| {
         let syntax = match syntax {
             Some(id) => Some(state.syntaxes.get(&id)?),
             None => None,
         };
-        state.workspace()?.filter_lines(
+        win.workspace()?.filter_lines(
             &rel_path,
             &stamp,
             &spec,
@@ -476,14 +493,14 @@ pub async fn file_filter_rows(
     first: u64,
     count: u64,
     syntax: Option<String>,
-    app: AppHandle,
+    window: WebviewWindow,
 ) -> Result<Vec<FilterRow>> {
-    off_thread(app, move |state| {
+    off_thread(window, move |state, win| {
         let syntax = match syntax {
             Some(id) => Some(state.syntaxes.get(&id)?),
             None => None,
         };
-        state.workspace()?.filter_rows(
+        win.workspace()?.filter_rows(
             &rel_path,
             &stamp,
             &spec,
@@ -502,10 +519,10 @@ pub async fn file_filter_row(
     rel_path: String,
     spec: FilterSpec,
     line: u64,
-    app: AppHandle,
+    window: WebviewWindow,
 ) -> Result<Option<u64>> {
-    off_thread(app, move |state| {
-        state.workspace()?.filter_row_of(&rel_path, &spec, line)
+    off_thread(window, move |_, win| {
+        win.workspace()?.filter_row_of(&rel_path, &spec, line)
     })
     .await
 }
@@ -518,12 +535,11 @@ pub async fn file_marks(
     stamp: String,
     syntax: String,
     ticket: u64,
-    app: AppHandle,
+    window: WebviewWindow,
 ) -> Result<LogMarks> {
-    off_thread(app, move |state| {
+    off_thread(window, move |state, win| {
         let syntax = state.syntaxes.get(&syntax)?;
-        state
-            .workspace()?
+        win.workspace()?
             .log_marks(&rel_path, &stamp, &syntax, ticket)
     })
     .await
@@ -538,12 +554,11 @@ pub async fn log_fields(
     stamp: String,
     syntax: String,
     ticket: u64,
-    app: AppHandle,
+    window: WebviewWindow,
 ) -> Result<LogFields> {
-    off_thread(app, move |state| {
+    off_thread(window, move |state, win| {
         let syntax = state.syntaxes.get(&syntax)?;
-        state
-            .workspace()?
+        win.workspace()?
             .log_fields(&rel_path, &stamp, &syntax, ticket)
     })
     .await
@@ -556,11 +571,11 @@ pub async fn log_span(
     rel_path: String,
     stamp: String,
     syntax: String,
-    app: AppHandle,
+    window: WebviewWindow,
 ) -> Result<LogSpan> {
-    off_thread(app, move |state| {
+    off_thread(window, move |state, win| {
         let syntax = state.syntaxes.get(&syntax)?;
-        state.workspace()?.log_span(&rel_path, &stamp, &syntax)
+        win.workspace()?.log_span(&rel_path, &stamp, &syntax)
     })
     .await
 }
@@ -573,8 +588,8 @@ pub const WATCHES_CHANGED: &str = "log-watches-changed";
 /// The watches of every watched file of the workspace (see
 /// `log_watch.rs`).
 #[tauri::command]
-pub async fn watches_list(app: AppHandle) -> Result<Vec<FileWatches>> {
-    off_thread(app, |state| Ok(state.workspace()?.watches_list())).await
+pub async fn watches_list(window: WebviewWindow) -> Result<Vec<FileWatches>> {
+    off_thread(window, |_, win| Ok(win.workspace()?.watches_list())).await
 }
 
 /// Makes `specs` the watches of the file at `rel_path` (see
@@ -583,10 +598,10 @@ pub async fn watches_list(app: AppHandle) -> Result<Vec<FileWatches>> {
 pub async fn watches_set(
     rel_path: String,
     specs: Vec<WatchSpec>,
-    app: AppHandle,
+    window: WebviewWindow,
 ) -> Result<FileWatches> {
-    off_thread(app, move |state| {
-        state.workspace()?.watches_set(&rel_path, specs)
+    off_thread(window, move |_, win| {
+        win.workspace()?.watches_set(&rel_path, specs)
     })
     .await
 }
@@ -598,10 +613,10 @@ pub async fn watches_set(
 pub async fn watch_seen(
     rel_path: String,
     id: String,
-    app: AppHandle,
+    window: WebviewWindow,
 ) -> Result<Option<FileWatches>> {
-    off_thread(app, move |state| {
-        Ok(state.workspace()?.watch_seen(&rel_path, &id))
+    off_thread(window, move |_, win| {
+        Ok(win.workspace()?.watch_seen(&rel_path, &id))
     })
     .await
 }
@@ -613,11 +628,11 @@ pub async fn table_open(
     rel_path: String,
     stamp: String,
     syntax: String,
-    app: AppHandle,
+    window: WebviewWindow,
 ) -> Result<TableInfo> {
-    off_thread(app, move |state| {
+    off_thread(window, move |state, win| {
         let syntax = state.syntaxes.get(&syntax)?;
-        state.workspace()?.table_open(&rel_path, &stamp, &syntax)
+        win.workspace()?.table_open(&rel_path, &stamp, &syntax)
     })
     .await
 }
@@ -631,11 +646,10 @@ pub async fn table_rows(
     first: u64,
     count: u64,
     ticket: u64,
-    app: AppHandle,
+    window: WebviewWindow,
 ) -> Result<TablePage> {
-    off_thread(app, move |state| {
-        state
-            .workspace()?
+    off_thread(window, move |_, win| {
+        win.workspace()?
             .table_rows(&rel_path, &view, first, count, ticket)
     })
     .await
@@ -649,11 +663,10 @@ pub async fn table_stats(
     view: TableView,
     column: usize,
     ticket: u64,
-    app: AppHandle,
+    window: WebviewWindow,
 ) -> Result<ColumnStats> {
-    off_thread(app, move |state| {
-        state
-            .workspace()?
+    off_thread(window, move |_, win| {
+        win.workspace()?
             .table_stats(&rel_path, &view, column, ticket)
     })
     .await
@@ -665,10 +678,10 @@ pub async fn table_stats(
 pub async fn table_record(
     rel_path: String,
     row: u64,
-    app: AppHandle,
+    window: WebviewWindow,
 ) -> Result<TableRecord> {
-    off_thread(app, move |state| {
-        state.workspace()?.table_record(&rel_path, row)
+    off_thread(window, move |_, win| {
+        win.workspace()?.table_record(&rel_path, row)
     })
     .await
 }

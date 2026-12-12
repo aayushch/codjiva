@@ -3,19 +3,20 @@
 //! top of that file for the threads and for what keeps a program that
 //! prints without end from keeping the window busy).
 //!
-//! A terminal belongs to the open workspace: its shell starts in the
-//! folder of the workspace. Every terminal is ended when another folder is
-//! opened, when the folder is closed and when the app ends (see
-//! `Terminals::close_all` in `lib.rs`).
+//! A terminal belongs to the folder that is open in a window: its shell
+//! starts in that folder. Every terminal of a window is ended when another
+//! folder is opened in the window, when the folder is closed, when the
+//! window is closed and when the app ends (see the callers of
+//! `Terminals::close_all`).
 
 use codjiva_core::error::{AppError, Result};
 use codjiva_core::terminal::{default_shell, terminal_env, Launch, Output};
 use serde::Serialize;
 use tauri::ipc::{Channel, InvokeResponseBody};
-use tauri::{AppHandle, State};
+use tauri::WebviewWindow;
 use tauri_plugin_clipboard_manager::ClipboardExt;
 
-use crate::AppState;
+use crate::windows;
 
 /// What `terminal_open` answers.
 #[derive(Serialize)]
@@ -54,17 +55,17 @@ pub async fn terminal_open(
     cols: u16,
     rows: u16,
     on_output: Channel<InvokeResponseBody>,
-    app: AppHandle,
+    window: WebviewWindow,
 ) -> Result<TerminalOpened> {
-    crate::off_main(app, move |_, state| {
-        let cwd = state.workspace()?.root().to_path_buf();
+    crate::off_main(window, move |_, state, win| {
+        let cwd = win.workspace()?.root().to_path_buf();
         // The environment of the user's login shell. Reading it the first
         // time starts that shell, which can take a few seconds.
         let base = state.jobs.env();
         let shell = default_shell(base.vars());
         let env = terminal_env(base.vars(), &cwd, env!("CARGO_PKG_VERSION"));
         let name = shell.name();
-        let id = state.terminals.open(
+        let id = win.terminals.open(
             Launch {
                 shell,
                 cwd,
@@ -107,14 +108,14 @@ pub async fn terminal_write(
     id: u32,
     data: String,
     binary: bool,
-    app: AppHandle,
+    window: WebviewWindow,
 ) -> Result<()> {
-    crate::off_main(app, move |_, state| {
+    crate::off_main(window, move |_, _, win| {
         if binary {
             let bytes: Vec<u8> = data.chars().map(|c| c as u32 as u8).collect();
-            state.terminals.write(id, &bytes)
+            win.terminals.write(id, &bytes)
         } else {
-            state.terminals.write(id, data.as_bytes())
+            win.terminals.write(id, data.as_bytes())
         }
     })
     .await
@@ -126,10 +127,12 @@ pub async fn terminal_resize(
     id: u32,
     cols: u16,
     rows: u16,
-    app: AppHandle,
+    window: WebviewWindow,
 ) -> Result<()> {
-    crate::off_main(app, move |_, state| state.terminals.resize(id, cols, rows))
-        .await
+    crate::off_main(window, move |_, _, win| {
+        win.terminals.resize(id, cols, rows)
+    })
+    .await
 }
 
 /// The interface has drawn `bytes` more bytes of the output of terminal
@@ -140,17 +143,17 @@ pub async fn terminal_resize(
 pub async fn terminal_ack(
     id: u32,
     bytes: usize,
-    state: State<'_, AppState>,
+    window: WebviewWindow,
 ) -> Result<()> {
-    state.terminals.ack(id, bytes);
+    windows::of(&window)?.terminals.ack(id, bytes);
     Ok(())
 }
 
 /// Ends terminal `id` and its shell.
 #[tauri::command]
-pub async fn terminal_close(id: u32, app: AppHandle) -> Result<()> {
-    crate::off_main(app, move |_, state| {
-        state.terminals.close(id);
+pub async fn terminal_close(id: u32, window: WebviewWindow) -> Result<()> {
+    crate::off_main(window, move |_, _, win| {
+        win.terminals.close(id);
         Ok(())
     })
     .await
@@ -160,8 +163,8 @@ pub async fn terminal_close(id: u32, app: AppHandle) -> Result<()> {
 /// interface asks for it here because not every webview lets a page read
 /// the clipboard. Fails when the clipboard holds no text.
 #[tauri::command]
-pub async fn clipboard_text(app: AppHandle) -> Result<String> {
-    crate::off_main(app, |app, _| {
+pub async fn clipboard_text(window: WebviewWindow) -> Result<String> {
+    crate::off_main(window, |app, _, _| {
         app.clipboard().read_text().map_err(|error| {
             AppError::new(
                 "clipboard_failed",

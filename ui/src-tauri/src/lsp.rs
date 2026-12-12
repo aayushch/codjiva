@@ -4,9 +4,10 @@
 //! at the top of that file for which servers there are, when one runs and
 //! which threads there are).
 //!
-//! The language servers belong to the open workspace. They are ended when
-//! another folder is opened, when the folder is closed and when the app
-//! ends (see `end` and its callers in `lib.rs`).
+//! The language servers belong to the folder that is open in a window.
+//! They are ended when another folder is opened in the window, when the
+//! folder is closed, when the window is closed and when the app ends (see
+//! `end` and its callers in `lib.rs` and `windows.rs`).
 //!
 //! Where a name is defined and where it is used is also asked of a
 //! language server. That is part of the navigation commands (see
@@ -17,8 +18,9 @@ use codjiva_core::lsp::{
     Change, Completions, Hover, Lsp, Opened, ServerStatus,
 };
 use codjiva_core::workspace::Workspace;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager, WebviewWindow};
 
+use crate::windows::{self, WindowState};
 use crate::AppState;
 
 /// The event that tells the interface which diagnostics changed and what
@@ -26,21 +28,20 @@ use crate::AppState;
 pub const LSP_CHANGED: &str = "lsp-changed";
 
 /// Makes the language servers of the workspace `ws`, which the caller is
-/// about to make the open workspace, and looks for the installed servers
-/// on a thread of its own. Looking for them reads the environment of the
-/// user's login shell, which can take a few seconds the first time, and
-/// starts each program that is found once.
-pub fn begin(app: &AppHandle, state: &AppState, ws: &Workspace) {
+/// about to make the folder of the window `win`, and looks for the
+/// installed servers on a thread of its own. Looking for them reads the
+/// environment of the user's login shell, which can take a few seconds the
+/// first time, and starts each program that is found once.
+pub fn begin(app: &AppHandle, win: &WindowState, ws: &Workspace) {
     let emitter = app.clone();
+    let label = win.label.clone();
     let lsp = Lsp::new(
         ws.root(),
         Box::new(move |report| {
-            // A send fails when the window is gone. There is then nobody
-            // to tell.
-            let _ = emitter.emit(LSP_CHANGED, report);
+            windows::tell(&emitter, &label, LSP_CHANGED, report);
         }),
     );
-    let old = state
+    let old = win
         .lsp
         .lock()
         .expect("the lock is not poisoned")
@@ -58,18 +59,18 @@ pub fn begin(app: &AppHandle, state: &AppState, ws: &Workspace) {
         .expect("a thread can be started");
 }
 
-/// Ends the language servers of the open workspace.
-pub fn end(state: &AppState) {
-    let old = state.lsp.lock().expect("the lock is not poisoned").take();
+/// Ends the language servers of the folder that is open in the window
+/// `win`.
+pub fn end(win: &WindowState) {
+    let old = win.lsp.lock().expect("the lock is not poisoned").take();
     if let Some(old) = old {
         old.close_all();
     }
 }
 
-/// The language servers of the open workspace.
-pub fn of(state: &AppState) -> Result<Lsp> {
-    state
-        .lsp
+/// The language servers of the folder that is open in the window `win`.
+pub fn of(win: &WindowState) -> Result<Lsp> {
+    win.lsp
         .lock()
         .expect("the lock is not poisoned")
         .clone()
@@ -79,8 +80,8 @@ pub fn of(state: &AppState) -> Result<Lsp> {
 /// The state of the language server of every family of languages, for
 /// the settings and for the source view.
 #[tauri::command]
-pub async fn lsp_status(app: AppHandle) -> Result<Vec<ServerStatus>> {
-    crate::off_main(app, |_, state| Ok(of(state)?.status())).await
+pub async fn lsp_status(window: WebviewWindow) -> Result<Vec<ServerStatus>> {
+    crate::off_main(window, |_, _, win| Ok(of(win)?.status())).await
 }
 
 /// Tells the language server of the file's language that the file at
@@ -91,11 +92,11 @@ pub async fn lsp_status(app: AppHandle) -> Result<Vec<ServerStatus>> {
 pub async fn lsp_open(
     rel_path: String,
     text: String,
-    app: AppHandle,
+    window: WebviewWindow,
 ) -> Result<Opened> {
-    crate::off_main(app, move |_, state| {
-        state.workspace()?.resolve(&rel_path)?;
-        Ok(of(state)?.open(&rel_path, &text))
+    crate::off_main(window, move |_, _, win| {
+        win.workspace()?.resolve(&rel_path)?;
+        Ok(of(win)?.open(&rel_path, &text))
     })
     .await
 }
@@ -112,10 +113,10 @@ pub async fn lsp_change(
     rel_path: String,
     version: i32,
     changes: Vec<Change>,
-    app: AppHandle,
+    window: WebviewWindow,
 ) -> Result<()> {
-    crate::off_main(app, move |_, state| {
-        of(state)?.change(&rel_path, version, changes);
+    crate::off_main(window, move |_, _, win| {
+        of(win)?.change(&rel_path, version, changes);
         Ok(())
     })
     .await
@@ -123,9 +124,9 @@ pub async fn lsp_change(
 
 /// Tells the language server that the file was saved.
 #[tauri::command]
-pub async fn lsp_save(rel_path: String, app: AppHandle) -> Result<()> {
-    crate::off_main(app, move |_, state| {
-        of(state)?.save(&rel_path);
+pub async fn lsp_save(rel_path: String, window: WebviewWindow) -> Result<()> {
+    crate::off_main(window, move |_, _, win| {
+        of(win)?.save(&rel_path);
         Ok(())
     })
     .await
@@ -134,9 +135,9 @@ pub async fn lsp_save(rel_path: String, app: AppHandle) -> Result<()> {
 /// Tells the language server that the file is no longer shown and has no
 /// changes that are not saved.
 #[tauri::command]
-pub async fn lsp_close(rel_path: String, app: AppHandle) -> Result<()> {
-    crate::off_main(app, move |_, state| {
-        of(state)?.close(&rel_path);
+pub async fn lsp_close(rel_path: String, window: WebviewWindow) -> Result<()> {
+    crate::off_main(window, move |_, _, win| {
+        of(win)?.close(&rel_path);
         Ok(())
     })
     .await
@@ -150,10 +151,10 @@ pub async fn lsp_hover(
     rel_path: String,
     line: u32,
     column: u32,
-    app: AppHandle,
+    window: WebviewWindow,
 ) -> Result<Option<Hover>> {
-    crate::off_main(app, move |_, state| {
-        Ok(of(state)?.hover(&rel_path, line, column))
+    crate::off_main(window, move |_, _, win| {
+        Ok(of(win)?.hover(&rel_path, line, column))
     })
     .await
 }
@@ -168,10 +169,10 @@ pub async fn lsp_completion(
     column: u32,
     prefix: String,
     trigger: Option<String>,
-    app: AppHandle,
+    window: WebviewWindow,
 ) -> Result<Completions> {
-    crate::off_main(app, move |_, state| {
-        Ok(of(state)?.completion(
+    crate::off_main(window, move |_, _, win| {
+        Ok(of(win)?.completion(
             &rel_path,
             line,
             column,

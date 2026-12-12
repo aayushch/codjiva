@@ -17,7 +17,7 @@
 //! name in such a version. They never ask a language server, because a
 //! server knows only the files as they are now.
 
-use crate::AppState;
+use crate::windows;
 use codjiva_core::error::{AppError, Result};
 use codjiva_core::git_diff::{self, Side};
 use codjiva_core::nav::{
@@ -29,7 +29,7 @@ use serde::Deserialize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::ipc::Channel;
-use tauri::{AppHandle, Manager, State};
+use tauri::WebviewWindow;
 
 /// What the navigation commands share: two switches, each of which stops a
 /// search that is running.
@@ -127,12 +127,12 @@ pub async fn nav_lookup(
     column: u32,
     declaration: Option<bool>,
     shown: Option<Shown>,
-    app: AppHandle,
+    window: WebviewWindow,
 ) -> Result<Option<Lookup>> {
     // A lookup reads and parses files, so it runs off the interface's thread.
     tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<AppState>();
-        let workspace = state.workspace()?;
+        let win = windows::of(&window)?;
+        let workspace = win.workspace()?;
         workspace.resolve(&rel_path)?;
         let declaration = declaration.unwrap_or(false);
         let found =
@@ -142,7 +142,7 @@ pub async fn nav_lookup(
             return Ok(Some(found));
         }
         let at = shown.unwrap_or(Shown { line, column });
-        let located = crate::lsp::of(&state).ok().and_then(|lsp| {
+        let located = crate::lsp::of(&win).ok().and_then(|lsp| {
             lsp.definition(&rel_path, at.line, at.column, declaration)
         });
         Ok(Some(match located {
@@ -188,13 +188,13 @@ pub async fn nav_references(
     column: u32,
     shown: Option<Shown>,
     on_event: Channel<RefsEvent>,
-    app: AppHandle,
+    window: WebviewWindow,
 ) -> Result<()> {
     tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<AppState>();
-        let workspace = state.workspace()?;
+        let win = windows::of(&window)?;
+        let workspace = win.workspace()?;
         workspace.resolve(&rel_path)?;
-        let cancel = state.nav.next_search();
+        let cancel = win.nav.next_search();
         let mut report = |event| {
             // A search that was stopped has been replaced by another
             // one, and its results must not be mixed into that one's.
@@ -209,7 +209,7 @@ pub async fn nav_references(
         let places = if local {
             None
         } else {
-            crate::lsp::of(&state)
+            crate::lsp::of(&win)
                 .ok()
                 .and_then(|lsp| lsp.references(&rel_path, at.line, at.column))
         };
@@ -255,13 +255,13 @@ pub async fn nav_lookup_version(
     line: u32,
     column: u32,
     declaration: Option<bool>,
-    app: AppHandle,
+    window: WebviewWindow,
 ) -> Result<Option<Lookup>> {
     // A lookup runs git and parses the version, so it runs off the
     // interface's thread.
     tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<AppState>();
-        let workspace = state.workspace()?;
+        let win = windows::of(&window)?;
+        let workspace = win.workspace()?;
         let declaration = declaration.unwrap_or(false);
         let index = workspace.nav();
         if side.commit.is_none() {
@@ -274,7 +274,7 @@ pub async fn nav_lookup_version(
                 declaration,
             ));
         }
-        let Some(parsed) = state.nav.version(&workspace, &side)? else {
+        let Some(parsed) = win.nav.version(&workspace, &side)? else {
             return Ok(None);
         };
         Ok(nav::lookup_in(
@@ -306,12 +306,12 @@ pub async fn nav_references_version(
     line: u32,
     column: u32,
     on_event: Channel<RefsEvent>,
-    app: AppHandle,
+    window: WebviewWindow,
 ) -> Result<()> {
     tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<AppState>();
-        let workspace = state.workspace()?;
-        let cancel = state.nav.next_search();
+        let win = windows::of(&window)?;
+        let workspace = win.workspace()?;
+        let cancel = win.nav.next_search();
         let mut report = |event| {
             // A search that was stopped has been replaced by another
             // one, and its results must not be mixed into that one's.
@@ -332,7 +332,7 @@ pub async fn nav_references_version(
             );
             return Ok(());
         }
-        match state.nav.version(&workspace, &side)? {
+        match win.nav.version(&workspace, &side)? {
             Some(parsed) => nav::references_in(
                 index,
                 &side.path,
@@ -368,9 +368,9 @@ pub async fn nav_references_version(
 pub async fn nav_import(
     rel_path: String,
     specifier: String,
-    app: AppHandle,
+    window: WebviewWindow,
 ) -> Result<Vec<String>> {
-    crate::off_thread(app, move |workspace| {
+    crate::off_thread(window, move |workspace| {
         let names = workspace.nav().file_names();
         Ok(names
             .resolve(&specifier, &rel_path)
@@ -383,8 +383,10 @@ pub async fn nav_import(
 
 /// Stops the running search for references, if there is one.
 #[tauri::command]
-pub fn nav_cancel(state: State<'_, AppState>) {
-    state.nav.next_search();
+pub fn nav_cancel(window: WebviewWindow) {
+    if let Ok(win) = windows::of(&window) {
+        win.nav.next_search();
+    }
 }
 
 /// Lists what a file defines, in the order of the file, for the outline of
@@ -393,12 +395,12 @@ pub fn nav_cancel(state: State<'_, AppState>) {
 #[tauri::command]
 pub async fn nav_outline(
     rel_path: String,
-    app: AppHandle,
+    window: WebviewWindow,
 ) -> Result<Option<Vec<OutlineEntry>>> {
     // An outline reads and parses a file, so it runs off the interface's
     // thread.
     tauri::async_runtime::spawn_blocking(move || {
-        let workspace = app.state::<AppState>().workspace()?;
+        let workspace = windows::of(&window)?.workspace()?;
         workspace.resolve(&rel_path)?;
         Ok(workspace.nav().outline(&rel_path))
     })
@@ -411,9 +413,9 @@ pub async fn nav_outline(
 pub async fn nav_symbols(
     query: String,
     limit: Option<usize>,
-    app: AppHandle,
+    window: WebviewWindow,
 ) -> Result<Vec<SymbolHit>> {
-    crate::off_thread(app, move |workspace| {
+    crate::off_thread(window, move |workspace| {
         Ok(workspace.nav().search(&query, limit.unwrap_or(50).min(200)))
     })
     .await
@@ -424,8 +426,8 @@ pub async fn nav_symbols(
 /// the front, because the user may have changed files in another program
 /// meanwhile.
 #[tauri::command]
-pub fn nav_refresh(state: State<'_, AppState>) -> Result<()> {
-    state.workspace()?.start_indexing();
+pub fn nav_refresh(window: WebviewWindow) -> Result<()> {
+    windows::of(&window)?.workspace()?.start_indexing();
     Ok(())
 }
 
@@ -442,14 +444,14 @@ pub fn nav_refresh(state: State<'_, AppState>) -> Result<()> {
 pub async fn text_search(
     query: TextQuery,
     on_event: Channel<TextEvent>,
-    app: AppHandle,
+    window: WebviewWindow,
 ) -> Result<()> {
     tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<AppState>();
-        let workspace = state.workspace()?;
+        let win = windows::of(&window)?;
+        let workspace = win.workspace()?;
         // A new query replaces the one that is being searched for, also when
         // the new one cannot be read.
-        let cancel = state.nav.next_text_search();
+        let cancel = win.nav.next_text_search();
         let pattern = nav::text_pattern(&query).map_err(|reason| {
             AppError::new(
                 "bad_pattern",
@@ -487,6 +489,8 @@ pub async fn text_search(
 
 /// Stops the running search for text, if there is one.
 #[tauri::command]
-pub fn text_search_cancel(state: State<'_, AppState>) {
-    state.nav.next_text_search();
+pub fn text_search_cancel(window: WebviewWindow) {
+    if let Ok(win) = windows::of(&window) {
+        win.nav.next_text_search();
+    }
 }

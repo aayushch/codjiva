@@ -5,7 +5,7 @@
   import { GIT_LETTER, gitTitle, statusOf } from '$lib/gitStatus';
   import { isPicture, previewKindOf } from '$lib/preview';
   import { app, rowHeight, type MenuItem } from '$lib/state/app.svelte';
-  import { ancestorsOf, type TreeRow } from '$lib/tree';
+  import { ancestorsOf, isAt, parentOf, type TreeRow } from '$lib/tree';
   import FileIcon from './FileIcon.svelte';
   import { watches } from '$lib/state/watches.svelte';
   import Icon from './Icon.svelte';
@@ -184,6 +184,9 @@
   //
   // Both kinds of row can copy their path: the full path on this computer,
   // or the path inside the workspace.
+  //
+  // The last command, Delete, moves the file or the folder to the trash of
+  // the operating system, after the user confirmed it (`app.trashEntry`).
   function menuFor(row: TreeRow): MenuItem[] {
     const isDir = row.entry.kind === 'dir';
     // A folder is selected by its path with a slash at the end.
@@ -275,8 +278,210 @@
       'separator',
       { label: 'Copy path', action: () => app.copyPath(path, true) },
       { label: 'Copy relative path', action: () => app.copyPath(path) },
+      'separator',
+      { label: 'Delete…', action: () => void app.trashEntry(path) },
     );
     return items;
+  }
+
+  // Dragging a file or a folder into another folder.
+  //
+  // A drag starts when the pointer has moved `DRAG_START` pixels from where
+  // the main button was pressed on a row. While it goes on, the name of
+  // what is dragged follows the pointer, and the folder it would be moved
+  // into is highlighted.
+  //   - Over the row of a folder, that folder is the target.
+  //   - Over the row of a file, the folder that contains the file is the
+  //     target.
+  //   - Over the empty part of the tree, the workspace folder is the
+  //     target, and the whole tree is outlined.
+  //   - There is no target outside the tree, over the folder the dragged
+  //     row is in already, and over the dragged folder or anything inside
+  //     it.
+  // Releasing the button over a target asks the user to confirm and then
+  // moves the file or folder (`app.moveEntry`). Releasing it anywhere else,
+  // or pressing Escape, ends the drag and moves nothing.
+  //
+  // Scrolling. While the pointer is over the tree and within `SCROLL_EDGE`
+  // pixels of its top or bottom edge, the tree scrolls towards that edge,
+  // so that a folder that is out of view can be reached. It scrolls faster
+  // the closer the pointer is to the edge, up to `SCROLL_SPEED` pixels a
+  // second at the edge itself. It stops when the pointer leaves that strip
+  // and when the tree has reached its first or last row.
+  const DRAG_START = 5;
+  // The height of the strip at the top and at the bottom of the tree in
+  // which a drag scrolls the tree, in pixels. It is a little more than one
+  // row. A tree lower than four of these strips has strips of a quarter of
+  // its height.
+  const SCROLL_EDGE = 35;
+  // The fastest a drag scrolls the tree, in pixels a second. That is about
+  // 23 rows a second.
+  const SCROLL_SPEED = 600;
+  // The row the main button was pressed on, and where. Null while the
+  // button is up.
+  let pressed: {
+    path: string;
+    name: string;
+    isDir: boolean;
+    x: number;
+    y: number;
+  } | null = null;
+  // The drag that is going on, or null. `x` and `y` are where the pointer
+  // is. `into` is the path of the target folder, which is empty for the
+  // workspace folder, or null while there is no target.
+  let drag = $state<{
+    path: string;
+    name: string;
+    isDir: boolean;
+    x: number;
+    y: number;
+    into: string | null;
+  } | null>(null);
+  // True from the end of a drag until the click that the release of the
+  // button causes has been handled, so that this click does not open the
+  // row under the pointer.
+  let dragJustEnded = false;
+
+  // While a drag goes on, the root element has the class `dragging-handle`.
+  // With it no text can be selected, and the frames of blueprints and films
+  // ignore the pointer, so this window still hears the pointer while it is
+  // over one of them (see app-extra.css).
+  const dragging = $derived(drag != null);
+  $effect(() => {
+    if (!dragging) return;
+    document.documentElement.classList.add('dragging-handle');
+    return () => document.documentElement.classList.remove('dragging-handle');
+  });
+
+  function pressRow(event: PointerEvent, row: TreeRow) {
+    if (event.button !== 0) return;
+    pressed = {
+      path: row.entry.relPath,
+      name: row.entry.name,
+      isDir: row.entry.kind === 'dir',
+      x: event.clientX,
+      y: event.clientY,
+    };
+  }
+
+  // The folder that the dragged row `path` would be moved into at the point
+  // (`x`, `y`) of the window, or null when there is no target there.
+  function targetAt(path: string, x: number, y: number): string | null {
+    const under = document.elementFromPoint(x, y);
+    if (!under || !viewport?.contains(under)) return null;
+    const row = under.closest<HTMLElement>('.row');
+    let folder = '';
+    if (row) {
+      const rowPath = row.dataset.path ?? '';
+      const rowIsDir = row.dataset.kind === 'dir';
+      if (rowIsDir) folder = rowPath;
+      else folder = parentOf(rowPath);
+    }
+    const alreadyThere = folder === parentOf(path);
+    const insideItself = isAt(folder, path);
+    if (alreadyThere || insideItself) return null;
+    return folder;
+  }
+
+  // How fast the tree scrolls while the pointer of a drag is at the point
+  // (`x`, `y`) of the window, in pixels a second. A negative number scrolls
+  // towards the first row. It is 0 while the pointer is outside the tree
+  // and while it is in neither strip.
+  function scrollSpeedAt(x: number, y: number): number {
+    if (!viewport) return 0;
+    const box = viewport.getBoundingClientRect();
+    const outside =
+      x < box.left || x > box.right || y < box.top || y > box.bottom;
+    if (outside) return 0;
+    const edge = Math.min(SCROLL_EDGE, box.height / 4);
+    const fromTop = y - box.top;
+    const fromBottom = box.bottom - y;
+    if (fromTop < edge) return -SCROLL_SPEED * (1 - fromTop / edge);
+    if (fromBottom < edge) return SCROLL_SPEED * (1 - fromBottom / edge);
+    return 0;
+  }
+
+  // The scrolling of a drag runs once for each frame the window draws, and
+  // only while there is something to scroll. `scrollFrame` is the request
+  // for the next frame, or 0 while it does not run. `scrollAt` is the time
+  // of the frame before. `scrollRest` is the part of a pixel that was left
+  // over, because the tree scrolls by whole pixels.
+  let scrollFrame = 0;
+  let scrollAt = 0;
+  let scrollRest = 0;
+
+  function scrollWhileDragging(now: number) {
+    scrollFrame = 0;
+    if (!drag || !viewport) return;
+    const speed = scrollSpeedAt(drag.x, drag.y);
+    if (speed === 0) return;
+    // A frame that comes late, for example after the window was hidden,
+    // counts as 50 milliseconds at most, so that the tree does not jump.
+    const elapsed = Math.min(now - scrollAt, 50);
+    scrollAt = now;
+    const wanted = scrollRest + (speed * elapsed) / 1000;
+    const whole = Math.trunc(wanted);
+    scrollRest = wanted - whole;
+    const before = viewport.scrollTop;
+    viewport.scrollTop = before + whole;
+    const atItsEnd = whole !== 0 && viewport.scrollTop === before;
+    if (atItsEnd) return;
+    // Other rows are under the pointer now, so the target is worked out
+    // again.
+    drag.into = targetAt(drag.path, drag.x, drag.y);
+    scrollFrame = requestAnimationFrame(scrollWhileDragging);
+  }
+
+  function endDrag() {
+    pressed = null;
+    drag = null;
+    cancelAnimationFrame(scrollFrame);
+    scrollFrame = 0;
+  }
+
+  function movePointer(event: PointerEvent) {
+    if (!pressed) return;
+    if (!drag) {
+      const moved = Math.hypot(
+        event.clientX - pressed.x,
+        event.clientY - pressed.y,
+      );
+      if (moved < DRAG_START) return;
+    }
+    drag = {
+      path: pressed.path,
+      name: pressed.name,
+      isDir: pressed.isDir,
+      x: event.clientX,
+      y: event.clientY,
+      into: targetAt(pressed.path, event.clientX, event.clientY),
+    };
+    const startsScrolling =
+      scrollFrame === 0 && scrollSpeedAt(event.clientX, event.clientY) !== 0;
+    if (startsScrolling) {
+      scrollAt = performance.now();
+      scrollRest = 0;
+      scrollFrame = requestAnimationFrame(scrollWhileDragging);
+    }
+  }
+
+  function releasePointer() {
+    const ended = drag;
+    endDrag();
+    if (!ended) return;
+    dragJustEnded = true;
+    setTimeout(() => (dragJustEnded = false), 0);
+    if (ended.into == null) return;
+    // A folder is named by its path with a slash at the end.
+    let path = ended.path;
+    if (ended.isDir) path += '/';
+    void app.moveEntry(path, ended.into);
+  }
+
+  function cancelDrag(event: KeyboardEvent) {
+    if (event.key !== 'Escape' || !drag) return;
+    event.preventDefault();
+    endDrag();
   }
 
   function onKey(event: KeyboardEvent) {
@@ -312,8 +517,16 @@
   }
 </script>
 
+<svelte:window
+  onpointermove={movePointer}
+  onpointerup={releasePointer}
+  onpointercancel={releasePointer}
+  onkeydowncapture={cancelDrag}
+/>
+
 <div
   class="tree"
+  class:drop-root={drag?.into === ''}
   role="tree"
   tabindex="0"
   aria-label="Files"
@@ -333,14 +546,21 @@
           class:selected={row.entry.relPath === selectedPath}
           class:cursor={index === cursor}
           class:ignored={row.entry.ignored}
+          class:dragged={drag?.path === row.entry.relPath}
+          class:drop={drag?.into === row.entry.relPath}
           style:--depth={row.depth}
           data-git={git}
+          data-path={row.entry.relPath}
+          data-kind={row.entry.kind}
           role="treeitem"
           aria-selected={row.entry.relPath === selectedPath}
           aria-expanded={row.entry.kind === 'dir' ? row.expanded : undefined}
           tabindex="-1"
           title={titleOf(row, inside)}
-          onclick={() => activate(index)}
+          onpointerdown={(event) => pressRow(event, row)}
+          onclick={() => {
+            if (!dragJustEnded) activate(index);
+          }}
           onkeydown={() => {}}
           oncontextmenu={(event) => {
             cursor = index;
@@ -392,3 +612,12 @@
     </div>
   </div>
 </div>
+{#if drag}
+  <div
+    class="tree-drag"
+    style:left="{drag.x + 12}px"
+    style:top="{drag.y + 8}px"
+  >
+    {drag.name}
+  </div>
+{/if}

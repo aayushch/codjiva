@@ -4,10 +4,10 @@
   import { PIPELINE_PREFIX } from '$lib/artifacts';
   import { isChangeTab, shortHash } from '$lib/changes';
   import { api } from '$lib/ipc';
-  import { app, type MenuItem } from '$lib/state/app.svelte';
+  import { app, type MenuItem, type MenuSwatches } from '$lib/state/app.svelte';
   import { changes } from '$lib/state/changes.svelte';
   import { edits } from '$lib/state/edits.svelte';
-  import { labelsOf } from '$lib/tabs';
+  import { labelsOf, TAB_COLOURS, type OpenFile } from '$lib/tabs';
   import { watches } from '$lib/state/watches.svelte';
   import Icon from './Icon.svelte';
 
@@ -57,6 +57,14 @@
   // small dot in the colour of its name while the user has changed its
   // file in the source view and not saved it (see edits.svelte.ts).
   // Closing such a tab asks about the changes first.
+  //
+  // The user can give a tab a colour, to find it again among many tabs. The
+  // context menu of a tab has a row of round buttons under its commands, one
+  // for each colour of `TAB_COLOURS` and one that takes the colour away. A
+  // tab with a colour has a line of that colour along its bottom and a
+  // faint tint of it as its background. The amber line along the top still
+  // shows which tab is on screen. The colour is kept with the tab when the
+  // folder is opened again (see `app.colourOpenFile`).
   const titles = $derived(
     Object.fromEntries(
       app.artifacts
@@ -193,6 +201,28 @@
     return words.join(' · ');
   }
 
+  // The row of colours in the context menu of the tab `file`.
+  function coloursFor(file: OpenFile): MenuSwatches {
+    const choices = TAB_COLOURS.map((colour) => ({
+      colour: `var(--tab-${colour})`,
+      label: `Mark this tab ${colour}`,
+      chosen: file.colour === colour,
+      action: () => app.colourOpenFile(file.path, colour),
+    }));
+    return {
+      label: 'Colour',
+      choices: [
+        {
+          colour: null,
+          label: 'No colour',
+          chosen: !file.colour,
+          action: () => app.colourOpenFile(file.path, null),
+        },
+        ...choices,
+      ],
+    };
+  }
+
   function menuFor(path: string): MenuItem[] {
     const items: MenuItem[] = [
       { label: 'Close', action: () => app.closeOpenFile(path) },
@@ -261,6 +291,7 @@
       class:on
       class:change={isChangeTab(file.path)}
       class:kept
+      data-colour={file.colour}
       style:width={kept ? `${kept.width}px` : null}
       animate:slide
       role="tab"
@@ -279,7 +310,8 @@
         event.preventDefault();
         app.showOpenFile(file.path);
       }}
-      oncontextmenu={(event) => app.openMenu(event, menuFor(file.path))}
+      oncontextmenu={(event) =>
+        app.openMenu(event, menuFor(file.path), coloursFor(file))}
     >
       <button
         class="file-tab-close"

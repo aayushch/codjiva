@@ -5,6 +5,8 @@ import {
   flattenTree,
   formatBytes,
   formatTime,
+  isAt,
+  movedPath,
   parentOf,
 } from './tree';
 
@@ -79,5 +81,30 @@ describe('path helpers', () => {
       '1:15',
       '4:30',
     ]);
+  });
+});
+
+describe('isAt and movedPath', () => {
+  it('finds a path at an entry or inside it', () => {
+    expect(isAt('src/orders', 'src/orders')).toBe(true);
+    expect(isAt('src/orders/', 'src/orders')).toBe(true);
+    expect(isAt('src/orders/handler.go', 'src/orders')).toBe(true);
+    expect(isAt('src/orders2/handler.go', 'src/orders')).toBe(false);
+    expect(isAt('src', 'src/orders')).toBe(false);
+  });
+
+  it('gives the path a file, a folder and a file inside it have after a move', () => {
+    expect(movedPath('notes.md', 'notes.md', 'docs/notes.md')).toBe(
+      'docs/notes.md',
+    );
+    expect(movedPath('src/orders/', 'src/orders', 'docs/orders')).toBe(
+      'docs/orders/',
+    );
+    expect(
+      movedPath('src/orders/handler.go', 'src/orders', 'docs/orders'),
+    ).toBe('docs/orders/handler.go');
+    expect(movedPath('src/other.go', 'src/orders', 'docs/orders')).toBe(
+      'src/other.go',
+    );
   });
 });

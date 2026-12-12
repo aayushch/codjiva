@@ -66,6 +66,18 @@
     ['updates', 'Updates', 'Newer versions of Codjiva.'],
   ] as const;
   type Section = (typeof SECTIONS)[number][0];
+  // The list on the left shows the sections in four groups, with a thin
+  // line between one group and the next. The first group is what makes
+  // blueprints and films: the agent and the API keys. The second is how they
+  // are made: jobs, films and companion files. The third is the source view
+  // and the log view. The fourth is the app itself, and it ends with the
+  // sections that are opened least. `GROUP_STARTS` holds the first section
+  // of the second, the third and the fourth group.
+  const GROUP_STARTS: ReadonlySet<Section> = new Set<Section>([
+    'jobs',
+    'editor',
+    'appearance',
+  ]);
   // The dialog opens on the section `app.openSettings` named, or on its
   // first section.
   let section = $state<Section>(
@@ -129,6 +141,11 @@
     ['dark', 'Dark'],
   ];
 
+  const diffColours: [Settings['diffColours'], string][] = [
+    ['red-green', 'Red and green'],
+    ['blue-orange', 'Blue and orange'],
+  ];
+
   // The Updates section. `checked` is what the check the user asked for
   // found: 'latest' if this app is the newest version, 'failed' if the
   // release could not be asked, and null before a check and when a newer
@@ -177,6 +194,9 @@
       <h2 id="settings-title">Settings</h2>
       <div role="tablist" aria-orientation="vertical">
         {#each SECTIONS as [id, name] (id)}
+          {#if GROUP_STARTS.has(id)}
+            <div class="group-line" role="presentation"></div>
+          {/if}
           <button
             class="section"
             class:on={section === id}
@@ -679,6 +699,22 @@
               panel on the right.
             </div>
           </div>
+          <div class="field">
+            <span class="label">Diff colours</span>
+            <div class="seg">
+              {#each diffColours as [value, label] (value)}<button
+                  class="btn"
+                  class:on={s.diffColours === value}
+                  aria-pressed={s.diffColours === value}
+                  onclick={() => set('diffColours', value)}>{label}</button
+                >{/each}
+            </div>
+            <div class="why">
+              The colours of removed and added lines in the diff view. Choose
+              blue and orange if red and green are hard to tell apart: added
+              lines are then blue and removed lines are orange.
+            </div>
+          </div>
         {:else if section === 'shortcuts'}
           <!-- The list is lib/shortcuts.ts. Each line shows the keys of the
                system the app runs on. -->
@@ -844,6 +880,12 @@
   .sections [role='tablist'] {
     display: grid;
     gap: 2px;
+  }
+  /* The line between two groups of sections. */
+  .group-line {
+    height: 1px;
+    margin: 6px 10px;
+    background: var(--shell-border-soft);
   }
   .section {
     height: 32px;

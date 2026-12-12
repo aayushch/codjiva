@@ -1,32 +1,32 @@
 <script lang="ts">
   import { shortHash } from '$lib/changes';
   import { changeLinesLabel, type Target } from '$lib/discuss';
-  import {
-    app,
-    SOURCE_SPLIT_MAX,
-    SOURCE_SPLIT_MIN,
-  } from '$lib/state/app.svelte';
+  import { app } from '$lib/state/app.svelte';
   import { discuss } from '$lib/state/discuss.svelte';
   import AskPanel from './AskPanel.svelte';
   import Icon from './Icon.svelte';
-  import Splitter from './Splitter.svelte';
+  import PanelSections, { type PanelSection } from './PanelSections.svelte';
   import SymbolPanel from './SymbolPanel.svelte';
 
   // The panel on the right of the diff view. It takes the place that
   // SourcePanel.svelte has beside the text of a file. It holds the
-  // discussions about the change on screen (`app.shownChange`).
+  // discussions about the change on screen (`app.shownChange`), in a
+  // section "Discussion". PanelSections.svelte draws the headings and the
+  // bodies of the sections of this panel, closes a section when the user
+  // clicks its heading, and shares the height between the sections.
   //
   // References. While a name is selected (`app.symbol`), a section
   // "References" is above the discussions. It says where the name is
   // defined and where it is used (SymbolPanel.svelte). The user selects a
   // name by a click on it in the diff view. While no name is selected,
-  // the panel has no such section.
-  //   - A click on the heading of the section closes it to the heading
-  //     alone, and opens it again. Selecting another name opens it.
-  //   - While the section is open, it has `app.sourceSplit` percent of
-  //     the height of the panel, which is the share the references have
-  //     in SourcePanel.svelte. Dragging the line under it changes that
-  //     share.
+  // the panel has no such section. Selecting another name opens the
+  // section when the user had closed it.
+  //
+  // The section "Discussion" opens again, when the user had closed it,
+  // each time the number `app.changeFocus` changes. `app.discussChange`
+  // changes that number, and so does the button in the heading that
+  // starts another discussion. Both put the keyboard focus in the
+  // question box, which is in this section.
   //
   // Two buttons under the heading choose what the discussions are about.
   //   - "This file": what the change did to the one file on screen.
@@ -68,91 +68,62 @@
       : fileName,
   );
 
-  let panel: HTMLElement | undefined = $state();
   // The name whose references the first section lists, or null.
   const symbol = $derived(app.symbol);
-  // True after the user closed the section of the references by a click
-  // on its heading. Selecting another name opens the section again.
-  let refsClosed = $state(false);
+  // The sections the user closed by a click on their heading
+  // (PanelSections.svelte writes it).
+  let closed = $state<Record<string, boolean>>({ refs: false, talk: false });
   $effect(() => {
     void app.symbol;
-    refsClosed = false;
+    closed.refs = false;
   });
-  const refsOpen = $derived(!!symbol && !refsClosed);
-  // How much of the panel's height the section of the references has: its
-  // share while it is open, and its heading alone while it is closed.
-  const refsFlex = $derived.by(() => {
-    if (refsOpen) return `0 0 ${app.sourceSplit}%`;
-    return '0 0 auto';
+  $effect(() => {
+    void app.changeFocus;
+    closed.talk = false;
   });
 
-  let splitAtDragStart = 0;
-  // `moved` is how far down the pointer is from where the drag began.
-  function dragSplit(moved: number) {
-    const height = panel?.clientHeight ?? 0;
-    if (!height) return;
-    app.sourceSplit = Math.min(
-      SOURCE_SPLIT_MAX,
-      Math.max(SOURCE_SPLIT_MIN, splitAtDragStart + (moved / height) * 100),
-    );
-  }
+  // The sections, the upper one first: the references while a name is
+  // selected, and the discussions.
+  const sections = $derived.by<PanelSection[]>(() => {
+    const talk: PanelSection = {
+      key: 'talk',
+      title: 'Discussion',
+      what,
+      has: true,
+      bodyClass: 'scope',
+    };
+    if (!symbol) return [talk];
+    const refs: PanelSection = {
+      key: 'refs',
+      title: 'References',
+      what: symbol.lookup.name,
+      has: true,
+    };
+    return [refs, talk];
+  });
 </script>
 
-<aside class="inspector source-panel" bind:this={panel}>
-  {#if symbol}
-    <section
-      class="sp-section first"
-      class:open={refsOpen}
-      style:flex={refsFlex}
-    >
-      <div class="sp-head">
-        <button
-          class="sp-toggle"
-          aria-expanded={refsOpen}
-          onclick={() => (refsClosed = refsOpen)}
-        >
-          <span class="chev">{refsOpen ? '▾' : '▸'}</span>
-          References<span class="sp-what">{symbol.lookup.name}</span>
-        </button>
-      </div>
-      {#if refsOpen}
-        <div class="sp-body">
-          <SymbolPanel />
-        </div>
-      {/if}
-    </section>
-    {#if refsOpen}
-      <div class="sp-split">
-        <Splitter
-          axis="y"
-          label="Resize the two sections of the panel"
-          onstart={() => (splitAtDragStart = app.sourceSplit)}
-          ondrag={dragSplit}
-        />
-      </div>
-    {/if}
-  {/if}
-  <section class="sp-section open" class:first={!symbol} style:flex="1 1 0">
-    <div class="sp-head">
-      <span class="sp-toggle"
-        >Discussion<span class="sp-what">{what}</span></span
+<PanelSections {sections} bind:closed>
+  {#snippet actions(key)}
+    {#if key === 'talk' && target}
+      {@const about = target}
+      {@const label = `New discussion about ${what}`}
+      <button
+        class="tb-btn tip-end"
+        data-tip={label}
+        aria-label={label}
+        disabled={!discuss.shown(about)}
+        onclick={() => {
+          discuss.startNew(about);
+          app.changeFocus++;
+        }}><Icon name="chat-new" /></button
       >
-      {#if target}
-        {@const about = target}
-        {@const label = `New discussion about ${what}`}
-        <button
-          class="tb-btn tip-end"
-          data-tip={label}
-          aria-label={label}
-          disabled={!discuss.shown(about)}
-          onclick={() => {
-            discuss.startNew(about);
-            app.changeFocus++;
-          }}><Icon name="chat-new" /></button
-        >
-      {/if}
-    </div>
-    <div class="sp-body scope">
+    {/if}
+  {/snippet}
+  {#snippet body(key)}
+    {#if key === 'refs'}
+      <SymbolPanel />
+    {:else}
       {#if shown?.whole}
         <div class="scope-kinds" role="group" aria-label="What to discuss">
           <button
@@ -188,6 +159,6 @@
       {:else}
         <p class="muted">Nothing is compared yet.</p>
       {/if}
-    </div>
-  </section>
-</aside>
+    {/if}
+  {/snippet}
+</PanelSections>

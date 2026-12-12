@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { app, type MenuItem } from '$lib/state/app.svelte';
+  import { app, type MenuItem, type MenuSwatch } from '$lib/state/app.svelte';
   import Icon from './Icon.svelte';
 
   // The app's menu: a short list of commands. It is used as the context menu,
@@ -15,9 +15,15 @@
   // presses the pointer anywhere outside it, scrolls, resizes the window or
   // switches to another window.
   //
-  // Keys. The arrow keys move through the commands that are not disabled, and
-  // Enter or Space runs the one that has focus. The first such command has
-  // focus when the menu opens.
+  // Keys. The up and down arrow keys move through the commands that are not
+  // disabled, and Enter or Space runs the one that has focus. The first such
+  // command has focus when the menu opens.
+  //
+  // A menu can have a row of colours under its commands (`app.menu.swatches`).
+  // Each colour is a round button, and a click on one closes the menu and
+  // runs the action of that colour. The up and down arrow keys reach the
+  // buttons after the last command. While a button of the row has focus, the
+  // left and right arrow keys move along the row as well.
   //
   // A command can have a short word, `mark`, which is drawn at the right end
   // of its label.
@@ -76,7 +82,7 @@
       box?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? [],
     );
 
-  function choose(item: Exclude<MenuItem, 'separator'>) {
+  function choose(item: Exclude<MenuItem, 'separator'> | MenuSwatch) {
     app.closeMenu();
     item.action();
   }
@@ -88,15 +94,24 @@
       app.closeMenu();
       return;
     }
-    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+    const focused = document.activeElement;
+    const onSwatch = focused?.classList.contains('menu-swatch') ?? false;
+    const forward =
+      event.key === 'ArrowDown' || (onSwatch && event.key === 'ArrowRight');
+    const back =
+      event.key === 'ArrowUp' || (onSwatch && event.key === 'ArrowLeft');
+    if (!forward && !back) return;
     event.preventDefault();
     const list = commands();
     if (!list.length) return;
-    const at = list.indexOf(document.activeElement as HTMLButtonElement);
-    const step = event.key === 'ArrowDown' ? 1 : -1;
+    const at = list.indexOf(focused as HTMLButtonElement);
+    const step = forward ? 1 : -1;
     const next = list[(at + step + list.length) % list.length];
     next.focus();
-    explained = Number(next.dataset.at);
+    // A button of the row of colours has no `data-at` and no sentence.
+    const position = next.dataset.at;
+    if (position == null) explained = null;
+    else explained = Number(position);
   }
 
   // A press of the pointer outside the menu closes it. The listener is on the
@@ -155,5 +170,30 @@
         >
       {/if}
     {/each}
+    {#if app.menu.swatches}
+      {#if app.menu.items.length}
+        <div class="menu-line" role="separator"></div>
+      {/if}
+      <div
+        class="menu-swatches"
+        role="group"
+        aria-label={app.menu.swatches.label}
+      >
+        <span class="menu-swatches-label">{app.menu.swatches.label}</span>
+        {#each app.menu.swatches.choices as swatch (swatch.label)}
+          <button
+            class="menu-swatch"
+            class:none={swatch.colour == null}
+            class:chosen={swatch.chosen}
+            role="menuitemradio"
+            aria-checked={swatch.chosen}
+            aria-label={swatch.label}
+            title={swatch.label}
+            style:--swatch={swatch.colour}
+            onclick={() => choose(swatch)}
+          ></button>
+        {/each}
+      </div>
+    {/if}
   </div>
 {/if}

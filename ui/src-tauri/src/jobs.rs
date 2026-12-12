@@ -2,6 +2,7 @@
 //! a job have its result checked in the app's own web engine.
 
 use crate::capture::{self, Rect};
+use crate::windows;
 use crate::AppState;
 use async_trait::async_trait;
 use codjiva_core::agents::api::catalog::{self, ProviderStatus};
@@ -16,6 +17,7 @@ use codjiva_core::jobs::{self, JobContext, JobEvent, JobRequest, Validator};
 use codjiva_core::settings::Settings;
 use codjiva_core::suggest;
 use codjiva_core::timing::{self, Estimate, Timing};
+use codjiva_core::workspace::Workspace;
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -24,7 +26,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::ipc::Channel;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, State, WebviewWindow};
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
@@ -46,7 +48,9 @@ pub struct JobState {
     /// first looked for.
     cli_backends: Mutex<Option<Vec<Arc<dyn Backend>>>>,
     keys: Keys,
-    running: Mutex<HashMap<String, CancellationToken>>,
+    /// What is running and can be cancelled, by its id: the switch that
+    /// cancels it, and the label of the window that started it.
+    running: Mutex<HashMap<String, (CancellationToken, String)>>,
     /// Self-tests in progress, by the token sent to the window. The sender
     /// delivers the report back to the waiting job.
     validations: Arc<Mutex<HashMap<String, oneshot::Sender<Value>>>>,
@@ -80,16 +84,30 @@ impl Default for JobState {
 }
 
 impl JobState {
-    /// Registers something that can be cancelled under `id`, and returns
-    /// the token that `job_cancel` triggers for that id. `forget` removes it
-    /// when the work has ended.
-    pub(crate) fn track(&self, id: &str) -> CancellationToken {
+    /// Registers something that the window `window` started and that can
+    /// be cancelled under `id`, and returns the token that `job_cancel`
+    /// triggers for that id. `forget` removes it when the work has ended.
+    pub(crate) fn track(&self, id: &str, window: &str) -> CancellationToken {
         let cancel = CancellationToken::new();
         self.running
             .lock()
             .expect("the jobs lock is not poisoned")
-            .insert(id.to_string(), cancel.clone());
+            .insert(id.to_string(), (cancel.clone(), window.to_string()));
         cancel
+    }
+
+    /// Cancels everything the window `window` started and that is still
+    /// running. It is called when the window is closed: nobody would see
+    /// the result, and a self-test that a job asks of a window that is
+    /// gone would keep the jobs of the other windows waiting for it.
+    pub(crate) fn cancel_window(&self, window: &str) {
+        let running =
+            self.running.lock().expect("the jobs lock is not poisoned");
+        for (cancel, of) in running.values() {
+            if of == window {
+                cancel.cancel();
+            }
+        }
     }
 
     pub(crate) fn forget(&self, id: &str) {
@@ -100,10 +118,16 @@ impl JobState {
     }
 
     /// The validator that checks a built version in a hidden frame of the
-    /// app's window.
-    pub(crate) fn validator(&self, app: &AppHandle) -> Arc<dyn Validator> {
+    /// window `window`, which is the window that shows the folder of the
+    /// version.
+    pub(crate) fn validator(
+        &self,
+        app: &AppHandle,
+        window: &str,
+    ) -> Arc<dyn Validator> {
         Arc::new(WindowValidator {
             app: app.clone(),
+            window: window.to_string(),
             pending: Arc::clone(&self.validations),
             turn: Arc::clone(&self.validation_turn),
         })
@@ -256,13 +280,13 @@ pub async fn api_check(
 #[tauri::command]
 pub async fn companions_suggest(
     rel_path: String,
-    app: AppHandle,
+    window: WebviewWindow,
 ) -> Result<Vec<Suggestion>> {
     // The search reads many files, so it runs off the interface's thread.
     tauri::async_runtime::spawn_blocking(move || {
         use tauri::Manager;
-        let state = app.state::<AppState>();
-        let workspace = state.workspace()?;
+        let state = window.state::<AppState>();
+        let workspace = windows::of(&window)?.workspace()?;
         // The list of files is made in the background when a workspace opens. A
         // request that arrives before it is complete waits for it, but not for
         // long.
@@ -296,13 +320,11 @@ pub async fn companions_suggest(
 pub async fn companions_ignore_check(
     patterns: Vec<String>,
     paths: Vec<String>,
-    app: AppHandle,
+    window: WebviewWindow,
 ) -> Result<IgnoreCheck> {
     tauri::async_runtime::spawn_blocking(move || {
-        use tauri::Manager;
-        let state = app.state::<AppState>();
-        let files = state
-            .workspace()
+        let files = windows::of(&window)
+            .and_then(|win| win.workspace())
             .map(|workspace| workspace.indexed_files())
             .unwrap_or_default();
         companions::check_ignore(&patterns, &files, &paths)
@@ -327,9 +349,9 @@ pub struct ComposeProposal {
 #[tauri::command]
 pub async fn compose_propose(
     artifact_ids: Vec<String>,
-    app: AppHandle,
+    window: WebviewWindow,
 ) -> Result<ComposeProposal> {
-    crate::off_thread(app, move |workspace| {
+    crate::off_thread(window, move |workspace| {
         let parts = compose::artifact_ports(&workspace, &artifact_ids)?;
         let joins = compose::propose_joins(&workspace, &parts);
         Ok(ComposeProposal { parts, joins })
@@ -342,12 +364,10 @@ pub async fn compose_propose(
 #[tauri::command]
 pub async fn folder_info(
     rel_path: String,
-    app: AppHandle,
+    window: WebviewWindow,
 ) -> Result<FolderInfo> {
     tauri::async_runtime::spawn_blocking(move || {
-        use tauri::Manager;
-        let state = app.state::<AppState>();
-        let workspace = state.workspace()?;
+        let workspace = windows::of(&window)?.workspace()?;
         workspace.resolve(rel_path.trim_matches('/'))?;
         let began = std::time::Instant::now();
         while !workspace.index_complete()
@@ -374,12 +394,11 @@ pub async fn folder_info(
 #[tauri::command]
 pub async fn feedback_capture(
     rect: Rect,
-    app: AppHandle,
-    state: State<'_, AppState>,
+    window: WebviewWindow,
 ) -> Result<Option<String>> {
-    let workspace = state.workspace()?;
+    let workspace = windows::of(&window)?.workspace()?;
     let Ok(png) =
-        capture::capture_png(&app, Some(rect), Some(FEEDBACK_IMAGE_WIDTH))
+        capture::capture_png(&window, Some(rect), Some(FEEDBACK_IMAGE_WIDTH))
             .await
     else {
         return Ok(None);
@@ -427,10 +446,14 @@ struct ValidateRequest {
     version: u32,
 }
 
-/// Asks the app window to load a built version in a hidden frame, run its
-/// self-test there and send the report back.
+/// Asks the window `window` to load a built version in a hidden frame, run
+/// its self-test there and send the report back.
+///
+/// One self-test runs at a time in the whole app, also when the jobs
+/// belong to different windows: a job that needs one waits for `turn`.
 struct WindowValidator {
     app: AppHandle,
+    window: String,
     pending: Arc<Mutex<HashMap<String, oneshot::Sender<Value>>>>,
     turn: Arc<tokio::sync::Mutex<()>>,
 }
@@ -448,7 +471,9 @@ impl Validator for WindowValidator {
             .lock()
             .expect("the validations lock is not poisoned")
             .insert(token.clone(), tx);
-        let sent = self.app.emit(
+        windows::tell(
+            &self.app,
+            &self.window,
             "validate-request",
             ValidateRequest {
                 token: token.clone(),
@@ -456,20 +481,16 @@ impl Validator for WindowValidator {
                 version,
             },
         );
-        let report = match sent {
-            Err(e) => Err(AppError::new(
-                "validation_failed",
-                "The result could not be handed to the window for checking.",
-            )
-            .with_detail(e)),
-            Ok(()) => match tokio::time::timeout(VALIDATION_WAIT, rx).await {
-                Ok(Ok(report)) => Ok(report),
-                _ => Err(AppError::new(
-                    "validation_timeout",
-                    "The self-test did not finish. The result was not shown \
-                     because it could not be checked.",
-                )),
-            },
+        // A window that is closed while its job waits here does not
+        // answer. The job is cancelled then (see `cancel_window`), and
+        // the wait below ends after `VALIDATION_WAIT` at the latest.
+        let report = match tokio::time::timeout(VALIDATION_WAIT, rx).await {
+            Ok(Ok(report)) => Ok(report),
+            _ => Err(AppError::new(
+                "validation_timeout",
+                "The self-test did not finish. The result was not shown \
+                 because it could not be checked.",
+            )),
         };
         self.pending
             .lock()
@@ -515,19 +536,17 @@ pub(crate) async fn agent_for_next_job(
 /// model Settings names for the agent. Without one, the agent's own default
 /// model is recorded.
 async fn shape_of(
-    app: &AppHandle,
+    workspace: &Arc<Workspace>,
     request: &JobRequest,
     backend: &Arc<dyn Backend>,
     model: Option<String>,
 ) -> Result<timing::JobShape> {
     let info = backend.info();
     let model = model.or(info.default_model);
-    let app = app.clone();
+    let workspace = Arc::clone(workspace);
     let request = request.clone();
     // Measuring the code reads every file the agent would read.
     tauri::async_runtime::spawn_blocking(move || {
-        use tauri::Manager;
-        let workspace = app.state::<AppState>().workspace()?;
         Ok(timing::shape(&workspace, &request, &info.id, model))
     })
     .await
@@ -544,13 +563,15 @@ async fn shape_of(
 pub async fn job_estimate(
     request: JobRequest,
     app: AppHandle,
+    window: WebviewWindow,
     state: State<'_, AppState>,
 ) -> Result<Option<Estimate>> {
+    let workspace = windows::of(&window)?.workspace()?;
     let settings = state.settings();
     let Ok((backend, model)) = agent_for_next_job(&app, &settings).await else {
         return Ok(None);
     };
-    let shape = shape_of(&app, &request, &backend, model).await?;
+    let shape = shape_of(&workspace, &request, &backend, model).await?;
     let history = timing::load(&state.config_dir);
     Ok(Some(timing::estimate(&shape, &history)))
 }
@@ -567,21 +588,22 @@ pub async fn job_start(
     request: JobRequest,
     on_event: Channel<JobEvent>,
     app: AppHandle,
+    window: WebviewWindow,
     state: State<'_, AppState>,
 ) -> Result<String> {
-    let workspace = state.workspace()?;
+    let workspace = windows::of(&window)?.workspace()?;
     let settings = state.settings();
     let (backend, model) = agent_for_next_job(&app, &settings).await?;
     // The shape is read before the job runs, because it says whether a
     // version existed before this job. A job is not held up when the code
     // cannot be measured. Its time is then not recorded.
-    let shape = shape_of(&app, &request, &backend, model.clone())
+    let shape = shape_of(&workspace, &request, &backend, model.clone())
         .await
         .ok()
         .filter(|_| backend.info().kind != "replay");
 
     let job_id = jobs::new_job_id();
-    let cancel = state.jobs.track(&job_id);
+    let cancel = state.jobs.track(&job_id, window.label());
 
     // Set when the job reports that it saved a version.
     let saved = Arc::new(AtomicBool::new(false));
@@ -589,7 +611,7 @@ pub async fn job_start(
     let ctx = JobContext {
         workspace,
         backend,
-        validator: state.jobs.validator(&app),
+        validator: state.jobs.validator(&app, window.label()),
         cancel,
         emit: Arc::new(move |event| {
             if matches!(event, JobEvent::Result { .. }) {
@@ -631,9 +653,9 @@ pub async fn job_start(
 #[tauri::command]
 pub async fn suggest_cached(
     rel_path: String,
-    app: AppHandle,
+    window: WebviewWindow,
 ) -> Result<Option<suggest::Suggestion>> {
-    crate::off_thread(app, move |workspace| {
+    crate::off_thread(window, move |workspace| {
         Ok(suggest::cached(&workspace, &rel_path))
     })
     .await
@@ -650,9 +672,10 @@ pub async fn suggest_cached(
 pub async fn suggest_views(
     rel_path: String,
     app: AppHandle,
+    window: WebviewWindow,
     state: State<'_, AppState>,
 ) -> Result<suggest::Suggestion> {
-    let workspace = state.workspace()?;
+    let workspace = windows::of(&window)?.workspace()?;
     let settings = state.settings();
     let (backend, model) = agent_for_next_job(&app, &settings).await?;
     let model = backend.info().quick_model.or(model);
@@ -672,7 +695,7 @@ pub async fn suggest_views(
 /// the id the interface gave it (see `threads::thread_ask`).
 #[tauri::command]
 pub fn job_cancel(job_id: String, state: State<'_, AppState>) {
-    if let Some(cancel) = state
+    if let Some((cancel, _)) = state
         .jobs
         .running
         .lock()

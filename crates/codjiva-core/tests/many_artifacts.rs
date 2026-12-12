@@ -10,6 +10,7 @@
 use codjiva_core::artifacts::{
     self, AgentRecord, ArtifactKind, Manifest, ValidationRecord, SCHEMA_VERSION,
 };
+use codjiva_core::relocate;
 use codjiva_core::threads;
 use codjiva_core::watch::Changes;
 use codjiva_core::workspace::Workspace;
@@ -230,4 +231,61 @@ fn a_storm_folder_is_made() {
         record_in(&ws, i, 1, files);
     }
     assert_eq!(artifacts::list(&ws).len(), files);
+}
+
+/// Moving a file or a folder gives the new path to the films that name it
+/// and changes no other film.
+///
+/// `CODJIVA_MOVE_FILES` gives how many files the folder has, and FILES
+/// when it is not set. With it set, the test also prints how long the two
+/// moves took:
+///
+///   CODJIVA_MOVE_FILES=10000 cargo test --release -p codjiva-core
+///   --test many_artifacts moved -- --nocapture
+#[test]
+fn a_moved_file_changes_only_the_films_that_name_it() {
+    let asked = std::env::var("CODJIVA_MOVE_FILES")
+        .ok()
+        .and_then(|text| text.parse::<usize>().ok());
+    let files = asked.unwrap_or(FILES);
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for i in 0..files {
+        let path = root.join(rel_of(i));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text_of(i, 0, false)).unwrap();
+    }
+    let ws = Workspace::open(root).unwrap();
+    let ids: Vec<String> =
+        (0..files).map(|i| record_in(&ws, i, 1, files)).collect();
+    std::fs::create_dir_all(root.join("moved")).unwrap();
+
+    // File 7 is the subject of one film and a source of the four films
+    // before it.
+    std::fs::rename(root.join(rel_of(7)), root.join("moved/f0007.go")).unwrap();
+    let began = Instant::now();
+    let one = relocate::relocate(&ws, &rel_of(7), "moved/f0007.go").unwrap();
+    let one_took = began.elapsed();
+    assert_eq!(one.artifacts, SOURCES_EACH);
+    assert_eq!(one.ids.keys().collect::<Vec<_>>(), [&ids[7]]);
+    assert!(!artifacts::check(&ws, &one.ids[&ids[7]]).unwrap().stale);
+    assert!(!artifacts::check(&ws, &ids[3]).unwrap().stale);
+
+    // The folder d01 holds the files 20 to 39. Their films, and the four
+    // films before them, name a file in it.
+    std::fs::rename(root.join("src/d01"), root.join("moved/d01")).unwrap();
+    let began = Instant::now();
+    let folder = relocate::relocate(&ws, "src/d01", "moved/d01").unwrap();
+    let folder_took = began.elapsed();
+    assert_eq!(folder.artifacts, 20 + SOURCES_EACH - 1);
+    assert_eq!(folder.ids.len(), 20);
+    assert_eq!(artifacts::list(&ws).len(), files);
+    assert!(!artifacts::check(&ws, &folder.ids[&ids[25]]).unwrap().stale);
+
+    if asked.is_some() {
+        eprintln!(
+            "{files} films: the move of a file took {one_took:?}, the move \
+             of a folder of 20 files took {folder_took:?}"
+        );
+    }
 }

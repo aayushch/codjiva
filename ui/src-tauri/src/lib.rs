@@ -1,8 +1,13 @@
-//! The Tauri shell: the app window and the commands its interface calls.
+//! The Tauri shell: the windows of the app and the commands their
+//! interfaces call.
 //!
 //! Each command is a thin wrapper over one function of `codjiva-core`. This
 //! file owns only what needs Tauri: the shared state, the events sent to the
 //! interface, and the URL scheme that serves artifacts to the sandboxed frame.
+//!
+//! The app can have several windows, each with a folder of its own (see
+//! `windows.rs`). A command works with the folder of the window it was
+//! called from. It gets that window from Tauri as the argument `window`.
 
 mod artifacts;
 mod blame;
@@ -16,20 +21,22 @@ mod nav;
 mod protocol;
 mod selfcheck;
 mod terminal;
+#[cfg(target_os = "macos")]
+mod terminate;
 mod threads;
+mod windows;
 
 use codjiva_core::edit::{self, LineBreak, Piece, Saved};
 use codjiva_core::error::{AppError, Result};
 use codjiva_core::lines::{ChunkMatches, FileChunk, FindSummary, LinesInfo};
 use codjiva_core::names;
 use codjiva_core::poll::{FilePoll, Seen, POLL_EVERY};
+use codjiva_core::relocate::{self, Relocated};
 use codjiva_core::settings::{
     self, Bookmark, RecentWorkspace, Settings, WorkspaceSession,
 };
-use codjiva_core::spool::Commands;
 use codjiva_core::store::{self, GitignoreChoice, StoreStatus};
 use codjiva_core::syntax::SyntaxStore;
-use codjiva_core::terminal::Terminals;
 use codjiva_core::watch::DirWatcher;
 use codjiva_core::workspace::{
     FileContent, FileHit, FileInfo, FollowedLines, ImageContent, TreeEntry,
@@ -37,59 +44,28 @@ use codjiva_core::workspace::{
 };
 use serde::Serialize;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Manager, State, WebviewWindow};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_opener::OpenerExt;
+use windows::WindowState;
 
-/// Everything the commands share. One workspace is open at a time.
+/// What the commands of all windows share. What belongs to one window, such
+/// as the folder that is open in it, is in the `WindowState` of that window
+/// (see `windows`).
 pub struct AppState {
     config_dir: PathBuf,
-    workspace: RwLock<Option<Arc<Workspace>>>,
-    watcher: Mutex<Option<DirWatcher>>,
-    /// The log file the source view follows, by its path inside the
-    /// workspace, and the thread that looks at it. `None` while no file is
-    /// followed (see `file_watch`).
-    followed: Mutex<Option<(String, FilePoll)>>,
-    /// The commands whose output is written to a file for the log view
-    /// (see `logs::log_command_start`). They are stopped when another
-    /// folder is opened, when the folder is closed, and when the app
-    /// ends.
-    commands: Arc<Commands>,
-    /// The shells of the terminal panel (see `terminal.rs`). They are
-    /// ended when another folder is opened, when the folder is closed,
-    /// and when the app ends.
-    terminals: Terminals,
+    /// The windows that are open, each with its folder.
+    windows: windows::Windows,
     settings: RwLock<Settings>,
     /// The syntaxes that colour the lines of logs (see `logs.rs`).
     syntaxes: SyntaxStore,
     /// Watches the folder of the syntax files (see `logs::watch_syntaxes`).
     syntax_watcher: Mutex<Option<DirWatcher>>,
     jobs: jobs::JobState,
-    nav: nav::NavState,
-    /// The language servers of the open workspace (see `lsp.rs`). `None`
-    /// while no workspace is open. They are ended when another folder is
-    /// opened, when the folder is closed, and when the app ends.
-    lsp: Mutex<Option<codjiva_core::lsp::Lsp>>,
-    /// True while the interface holds changes of files that are not saved
-    /// (see `unsaved_set`).
-    unsaved: AtomicBool,
 }
 
 impl AppState {
-    /// The open workspace, or the error the interface shows when a command
-    /// needs one and none is open.
-    pub fn workspace(&self) -> Result<Arc<Workspace>> {
-        self.workspace
-            .read()
-            .expect("the workspace lock is not poisoned")
-            .clone()
-            .ok_or_else(|| {
-                AppError::new("no_workspace", "Open a folder first.")
-            })
-    }
-
     /// A copy of the current settings.
     pub fn settings(&self) -> Settings {
         self.settings
@@ -131,23 +107,30 @@ fn app_info() -> AppInfo {
     }
 }
 
+/// Opens the folder at `path` in the window that asks, in place of the
+/// folder that was open in it. What ran for that folder is ended. The
+/// title of the window becomes the name of the folder, which is how the
+/// user tells the windows apart in the lists of the operating system.
 #[tauri::command]
-async fn workspace_open(path: String, app: AppHandle) -> Result<WorkspaceInfo> {
-    off_main(app, move |app, state| {
+async fn workspace_open(
+    path: String,
+    window: WebviewWindow,
+) -> Result<WorkspaceInfo> {
+    let titled = window.clone();
+    off_main(window, move |app, state, win| {
         let ws = Arc::new(Workspace::open(Path::new(&path))?);
         ws.start_indexing();
-        state.commands.stop_all();
-        state.terminals.close_all();
-        lsp::begin(app, state, &ws);
+        win.commands.stop_all();
+        win.terminals.close_all();
+        lsp::begin(app, win, &ws);
         let root = ws.root().to_string_lossy().into_owned();
         // Recent workspaces are a convenience. Failing to record one must
         // not stop the folder opening.
         let _ =
             settings::remember_workspace(&state.config_dir, &root, ws.name());
-        let _ =
-            settings::remember_last_workspace(&state.config_dir, Some(&root));
 
         let emitter = app.clone();
+        let label = win.label.clone();
         let indexed = Arc::clone(&ws);
         let watcher = DirWatcher::new(ws.root(), move |changes| {
             // A file the user treats as a log is written to many times a
@@ -167,31 +150,36 @@ async fn workspace_open(path: String, app: AppHandle) -> Result<WorkspaceInfo> {
                 &indexed,
                 &changes.paths,
             );
-            let _ = emitter.emit("fs-changed", FsChanged { changes, git });
+            let changed = FsChanged { changes, git };
+            windows::tell(&emitter, &label, "fs-changed", changed);
         })?;
         // The watches of log files are looked at on a thread of their own,
         // which tells the interface what they found.
         let emitter = app.clone();
+        let label = win.label.clone();
         let watched = Arc::downgrade(&ws);
         ws.watches_start(move |found| {
             // A folder that was closed, or that another folder took the
             // place of, can still be in use by a running command for a
             // moment. What its watches find is not told to the interface,
             // which shows the other folder by then.
-            let open = emitter.state::<AppState>().workspace().ok();
+            let open = emitter
+                .state::<AppState>()
+                .windows
+                .of(&label)
+                .and_then(|window| window.workspace())
+                .ok();
             let same = open
                 .zip(watched.upgrade())
                 .is_some_and(|(open, mine)| Arc::ptr_eq(&open, &mine));
             if same {
-                let _ = emitter.emit(logs::WATCHES_CHANGED, found);
+                windows::tell(&emitter, &label, logs::WATCHES_CHANGED, found);
             }
         });
-        *state
-            .followed
+        *win.followed
             .lock()
             .expect("the followed file lock is not poisoned") = None;
-        *state
-            .watcher
+        *win.watcher
             .lock()
             .expect("the watcher lock is not poisoned") = Some(watcher);
 
@@ -200,55 +188,56 @@ async fn workspace_open(path: String, app: AppHandle) -> Result<WorkspaceInfo> {
             name: ws.name().to_string(),
             store: store::status(&ws)?,
         };
-        *state
-            .workspace
+        let _ =
+            titled.set_title(&format!("{} — {}", ws.name(), names::APP_NAME));
+        *win.workspace
             .write()
             .expect("the workspace lock is not poisoned") = Some(ws);
+        win.started();
+        windows::save_list(state);
         Ok(info)
     })
     .await
 }
 
+/// Closes the folder that is open in the window that asks, and ends what
+/// ran for it. The window then shows the welcome screen, and the next
+/// start of the app does not open the folder again.
 #[tauri::command]
-async fn workspace_close(app: AppHandle) -> Result<()> {
-    off_main(app, |_, state| {
-        state.commands.stop_all();
-        state.terminals.close_all();
-        lsp::end(state);
-        // The user closed the folder, so the next start of the app shows
-        // the welcome screen and does not open it again.
-        let _ = settings::remember_last_workspace(&state.config_dir, None);
-        *state
-            .watcher
+async fn workspace_close(window: WebviewWindow) -> Result<()> {
+    let titled = window.clone();
+    off_main(window, move |_, state, win| {
+        win.end_programs();
+        *win.watcher
             .lock()
             .expect("the watcher lock is not poisoned") = None;
-        *state
-            .followed
+        *win.followed
             .lock()
             .expect("the followed file lock is not poisoned") = None;
-        *state
-            .workspace
+        *win.workspace
             .write()
             .expect("the workspace lock is not poisoned") = None;
+        win.started();
+        let _ = titled.set_title(names::APP_NAME);
+        windows::save_list(state);
         Ok(())
     })
     .await
 }
 
-/// The path of the folder that was open when the app last stopped, for the
-/// interface to open again at the start. Nothing when the user had closed
-/// the folder, or the folder no longer exists.
+/// The path of the folder the interface of a window opens when it starts
+/// (see `WindowState::start_folder`). Nothing for a window that starts
+/// with the welcome screen.
 #[tauri::command]
-async fn workspace_last(app: AppHandle) -> Result<Option<String>> {
-    off_main(app, |_, state| {
-        Ok(settings::last_workspace(&state.config_dir))
-    })
-    .await
+async fn workspace_last(window: WebviewWindow) -> Result<Option<String>> {
+    off_main(window, |_, _, win| Ok(win.start_folder())).await
 }
 
 #[tauri::command]
-async fn workspace_recent(app: AppHandle) -> Result<Vec<RecentWorkspace>> {
-    off_main(app, |_, state| {
+async fn workspace_recent(
+    window: WebviewWindow,
+) -> Result<Vec<RecentWorkspace>> {
+    off_main(window, |_, state, _| {
         Ok(settings::recent_workspaces(&state.config_dir))
     })
     .await
@@ -256,9 +245,11 @@ async fn workspace_recent(app: AppHandle) -> Result<Vec<RecentWorkspace>> {
 
 /// The file tabs that were open in the open workspace when it was last used.
 #[tauri::command]
-async fn workspace_session_get(app: AppHandle) -> Result<WorkspaceSession> {
-    off_main(app, |_, state| {
-        let root = state.workspace()?.root().to_string_lossy().into_owned();
+async fn workspace_session_get(
+    window: WebviewWindow,
+) -> Result<WorkspaceSession> {
+    off_main(window, |_, state, win| {
+        let root = win.workspace()?.root().to_string_lossy().into_owned();
         Ok(settings::workspace_session(&state.config_dir, &root))
     })
     .await
@@ -269,10 +260,10 @@ async fn workspace_session_get(app: AppHandle) -> Result<WorkspaceSession> {
 #[tauri::command]
 async fn workspace_session_set(
     session: WorkspaceSession,
-    app: AppHandle,
+    window: WebviewWindow,
 ) -> Result<()> {
-    off_main(app, move |_, state| {
-        let root = state.workspace()?.root().to_string_lossy().into_owned();
+    off_main(window, move |_, state, win| {
+        let root = win.workspace()?.root().to_string_lossy().into_owned();
         settings::remember_session(&state.config_dir, &root, &session)
     })
     .await
@@ -282,9 +273,9 @@ async fn workspace_session_set(
 async fn tree_children(
     rel_path: String,
     show_ignored: bool,
-    app: AppHandle,
+    window: WebviewWindow,
 ) -> Result<Vec<TreeEntry>> {
-    off_thread(app, move |workspace| {
+    off_thread(window, move |workspace| {
         workspace.children(&rel_path, show_ignored)
     })
     .await
@@ -293,16 +284,22 @@ async fn tree_children(
 /// What the interface shows about a file. The file is asked about on a
 /// thread of its own, because a disk can take long to answer.
 #[tauri::command]
-async fn file_info(rel_path: String, app: AppHandle) -> Result<FileInfo> {
-    off_thread(app, move |workspace| workspace.file_info(&rel_path)).await
+async fn file_info(
+    rel_path: String,
+    window: WebviewWindow,
+) -> Result<FileInfo> {
+    off_thread(window, move |workspace| workspace.file_info(&rel_path)).await
 }
 
 /// The text of a file for the source view and the preview. The file is
 /// read on a thread of its own, because a disk can take long to answer and
 /// the stamp of the text is a hash of the whole file.
 #[tauri::command]
-async fn file_read(rel_path: String, app: AppHandle) -> Result<FileContent> {
-    off_thread(app, move |workspace| workspace.read_text(&rel_path)).await
+async fn file_read(
+    rel_path: String,
+    window: WebviewWindow,
+) -> Result<FileContent> {
+    off_thread(window, move |workspace| workspace.read_text(&rel_path)).await
 }
 
 /// Writes the text the user edited in the source view to its file, on a
@@ -314,9 +311,9 @@ async fn file_save(
     rel_path: String,
     text: String,
     base: Option<String>,
-    app: AppHandle,
+    window: WebviewWindow,
 ) -> Result<Saved> {
-    off_thread(app, move |workspace| {
+    off_thread(window, move |workspace| {
         workspace.save_text(&rel_path, &text, base.as_deref())
     })
     .await
@@ -335,9 +332,9 @@ async fn file_save_pieces(
     pieces: Vec<Piece>,
     stamp: String,
     bytes: u64,
-    app: AppHandle,
+    window: WebviewWindow,
 ) -> Result<LinesInfo> {
-    off_thread(app, move |workspace| {
+    off_thread(window, move |workspace| {
         workspace.save_pieces(&rel_path, &pieces, &stamp, bytes)
     })
     .await
@@ -349,55 +346,36 @@ async fn file_save_pieces(
 #[tauri::command]
 async fn git_line_ending(
     rel_path: String,
-    app: AppHandle,
+    window: WebviewWindow,
 ) -> Result<Option<LineBreak>> {
-    off_thread(app, move |workspace| {
+    off_thread(window, move |workspace| {
         workspace.resolve(&rel_path)?;
         Ok(edit::git_line_break(&workspace, &rel_path))
     })
     .await
 }
 
-/// The event the window gets when the user closes it or quits the app while
-/// the interface holds changes that are not saved. The interface then asks
-/// the user what to do with them, and calls `quit_now` to end the app.
-const QUIT_ASKED: &str = "quit-asked";
-
-/// The interface says whether it holds changes of files that are not
-/// saved. While it does, closing the window and quitting the app do not
-/// end the app (see `QUIT_ASKED`). The command only stores a flag.
-#[tauri::command]
-fn unsaved_set(unsaved: bool, state: State<'_, AppState>) {
-    state.unsaved.store(unsaved, Ordering::Relaxed);
-}
-
-/// Ends the app, whatever the interface holds. The interface calls it
-/// after the user saved the changes or chose to drop them.
-#[tauri::command]
-fn quit_now(app: AppHandle, state: State<'_, AppState>) {
-    state.unsaved.store(false, Ordering::Relaxed);
-    app.exit(0);
-}
-
-/// Runs `work` with the open workspace on a thread of its own, and not on the
-/// thread of the interface. The commands for large files use it, because
-/// they read files of any size. `artifact_list` and `artifact_check` use
-/// it, because they read the files of artifacts and their source files.
+/// Runs `work` with the folder that is open in `window` on a thread of its
+/// own, and not on the thread of the interface. The commands for large
+/// files use it, because they read files of any size. `artifact_list` and
+/// `artifact_check` use it, because they read the files of artifacts and
+/// their source files.
 async fn off_thread<T: Send + 'static>(
-    app: AppHandle,
+    window: WebviewWindow,
     work: impl FnOnce(Arc<Workspace>) -> Result<T> + Send + 'static,
 ) -> Result<T> {
     tauri::async_runtime::spawn_blocking(move || {
-        work(app.state::<AppState>().workspace()?)
+        work(windows::of(&window)?.workspace()?)
     })
     .await
     .map_err(|e| AppError::new("failed", e.to_string()))?
 }
 
-/// Runs `work` with the app and the state its commands share on a thread
-/// of its own, and not on the thread of the interface. A command uses it
-/// when it reads or writes a file, lists a folder or starts a program, and
-/// needs more of the state than the open workspace.
+/// Runs `work` on a thread of its own, and not on the thread of the
+/// interface. `work` gets the app, the state all windows share, and the
+/// state of `window`, which is the window the command was called from. A
+/// command uses it when it reads or writes a file, lists a folder or
+/// starts a program, and needs more of the state than the open workspace.
 ///
 /// Two commands that use `off_main` or `off_thread` can run at the same
 /// time, and in another order than they were called in. The interface
@@ -405,11 +383,15 @@ async fn off_thread<T: Send + 'static>(
 /// order of the calls (see `ui/src/lib/ipc/lane.ts`). `workspace_open` and
 /// `workspace_session_set` are two of them.
 async fn off_main<T: Send + 'static>(
-    app: AppHandle,
-    work: impl FnOnce(&AppHandle, &AppState) -> Result<T> + Send + 'static,
+    window: WebviewWindow,
+    work: impl FnOnce(&AppHandle, &AppState, &WindowState) -> Result<T>
+        + Send
+        + 'static,
 ) -> Result<T> {
     tauri::async_runtime::spawn_blocking(move || {
-        work(&app, &app.state::<AppState>())
+        let app = window.app_handle();
+        let win = windows::of(&window)?;
+        work(app, &app.state::<AppState>(), &win)
     })
     .await
     .map_err(|e| AppError::new("failed", e.to_string()))?
@@ -418,19 +400,19 @@ async fn off_main<T: Send + 'static>(
 /// What the source view needs to know of a large file before it reads
 /// chunks of it. The core reads the file once to map its chunks.
 #[tauri::command]
-async fn file_open(rel_path: String, app: AppHandle) -> Result<LinesInfo> {
-    off_thread(app, move |workspace| workspace.open_lines(&rel_path)).await
+async fn file_open(
+    rel_path: String,
+    window: WebviewWindow,
+) -> Result<LinesInfo> {
+    off_thread(window, move |workspace| workspace.open_lines(&rel_path)).await
 }
 
 /// Makes `rel_paths` the files of the open workspace that the user treats
 /// as logs. The changes of such a file are left out of the event
 /// `fs-changed` (see `workspace_open`).
 #[tauri::command]
-fn log_files_set(
-    rel_paths: Vec<String>,
-    state: State<'_, AppState>,
-) -> Result<()> {
-    state.workspace()?.set_log_files(rel_paths);
+fn log_files_set(rel_paths: Vec<String>, window: WebviewWindow) -> Result<()> {
+    windows::of(&window)?.workspace()?.set_log_files(rel_paths);
     Ok(())
 }
 
@@ -452,10 +434,14 @@ struct FileChanged {
 /// either is another one. The interface then asks `file_follow` what
 /// happened to the file.
 #[tauri::command]
-async fn file_watch(rel_path: String, on: bool, app: AppHandle) -> Result<()> {
-    off_main(app, move |app, state| {
-        let workspace = state.workspace()?;
-        let mut followed = state
+async fn file_watch(
+    rel_path: String,
+    on: bool,
+    window: WebviewWindow,
+) -> Result<()> {
+    off_main(window, move |app, _, win| {
+        let workspace = win.workspace()?;
+        let mut followed = win
             .followed
             .lock()
             .expect("the followed file lock is not poisoned");
@@ -470,12 +456,13 @@ async fn file_watch(rel_path: String, on: bool, app: AppHandle) -> Result<()> {
         let path = workspace.resolve(&rel_path)?;
         let named = rel_path.clone();
         let emitter = app.clone();
+        let label = win.label.clone();
         let poll = FilePoll::start(path, POLL_EVERY, move |seen| {
             let changed = FileChanged {
                 rel_path: named.clone(),
                 gone: seen == Seen::Gone,
             };
-            let _ = emitter.emit("file-changed", changed);
+            windows::tell(&emitter, &label, "file-changed", changed);
         });
         *followed = Some((rel_path, poll));
         Ok(())
@@ -491,9 +478,9 @@ async fn file_watch(rel_path: String, on: bool, app: AppHandle) -> Result<()> {
 async fn file_follow(
     rel_path: String,
     stamp: String,
-    app: AppHandle,
+    window: WebviewWindow,
 ) -> Result<FollowedLines> {
-    off_thread(app, move |workspace| {
+    off_thread(window, move |workspace| {
         workspace.follow_lines(&rel_path, &stamp)
     })
     .await
@@ -509,9 +496,9 @@ async fn file_chunk(
     chunk: u64,
     stamp: String,
     from: Option<u64>,
-    app: AppHandle,
+    window: WebviewWindow,
 ) -> Result<FileChunk> {
-    off_thread(app, move |workspace| {
+    off_thread(window, move |workspace| {
         workspace.read_chunk(&rel_path, chunk, &stamp, from)
     })
     .await
@@ -528,9 +515,9 @@ async fn file_find(
     match_case: bool,
     ticket: u64,
     stamp: String,
-    app: AppHandle,
+    window: WebviewWindow,
 ) -> Result<Arc<FindSummary>> {
-    off_thread(app, move |workspace| {
+    off_thread(window, move |workspace| {
         workspace.find_in_file(&rel_path, &query, match_case, ticket, &stamp)
     })
     .await
@@ -545,9 +532,9 @@ async fn file_find_chunk(
     match_case: bool,
     chunk: u64,
     stamp: String,
-    app: AppHandle,
+    window: WebviewWindow,
 ) -> Result<ChunkMatches> {
-    off_thread(app, move |workspace| {
+    off_thread(window, move |workspace| {
         workspace.find_in_chunk(&rel_path, &query, match_case, chunk, &stamp)
     })
     .await
@@ -559,9 +546,9 @@ async fn file_find_chunk(
 async fn file_anchor(
     rel_path: String,
     marks: Vec<Bookmark>,
-    app: AppHandle,
+    window: WebviewWindow,
 ) -> Result<Vec<Bookmark>> {
-    off_thread(app, move |workspace| {
+    off_thread(window, move |workspace| {
         workspace.anchor_bookmarks(&rel_path, &marks)
     })
     .await
@@ -581,9 +568,13 @@ async fn file_anchor(
 /// it to the clipboard, so the file is in the memory of the app once while
 /// it is copied.
 #[tauri::command]
-async fn file_copy(rel_path: String, app: AppHandle) -> Result<u64> {
+async fn file_copy(
+    rel_path: String,
+    app: AppHandle,
+    window: WebviewWindow,
+) -> Result<u64> {
     let clipboard = app.clone();
-    off_thread(app, move |workspace| {
+    off_thread(window, move |workspace| {
         let text = workspace.read_whole_text(&rel_path)?;
         let bytes = text.len() as u64;
         clipboard.clipboard().write_text(text).map_err(|error| {
@@ -603,17 +594,20 @@ async fn file_copy(rel_path: String, app: AppHandle) -> Result<u64> {
 
 /// An image file of the open workspace, for the viewer to show.
 #[tauri::command]
-async fn file_image(rel_path: String, app: AppHandle) -> Result<ImageContent> {
-    off_thread(app, move |workspace| workspace.read_image(&rel_path)).await
+async fn file_image(
+    rel_path: String,
+    window: WebviewWindow,
+) -> Result<ImageContent> {
+    off_thread(window, move |workspace| workspace.read_image(&rel_path)).await
 }
 
 #[tauri::command]
 async fn files_search(
     query: String,
     limit: Option<usize>,
-    app: AppHandle,
+    window: WebviewWindow,
 ) -> Result<Vec<FileHit>> {
-    off_thread(app, move |workspace| {
+    off_thread(window, move |workspace| {
         Ok(workspace.search_files(&query, limit.unwrap_or(50).min(200)))
     })
     .await
@@ -623,9 +617,9 @@ async fn files_search(
 #[tauri::command]
 async fn files_named(
     names: Vec<String>,
-    app: AppHandle,
+    window: WebviewWindow,
 ) -> Result<Vec<String>> {
-    off_thread(app, move |workspace| Ok(workspace.files_named(&names))).await
+    off_thread(window, move |workspace| Ok(workspace.files_named(&names))).await
 }
 
 /// What the event `fs-changed` carries: one report of changes on disk, and
@@ -644,9 +638,10 @@ struct FsChanged {
 /// The command does not run on the thread of the interface, because the
 /// names in every added folder are read.
 #[tauri::command(async)]
-fn watch_dirs(dirs: Vec<String>, state: State<'_, AppState>) -> Result<()> {
-    state.workspace()?;
-    if let Some(watcher) = state
+fn watch_dirs(dirs: Vec<String>, window: WebviewWindow) -> Result<()> {
+    let win = windows::of(&window)?;
+    win.workspace()?;
+    if let Some(watcher) = win
         .watcher
         .lock()
         .expect("the watcher lock is not poisoned")
@@ -658,48 +653,62 @@ fn watch_dirs(dirs: Vec<String>, state: State<'_, AppState>) -> Result<()> {
 }
 
 #[tauri::command]
-async fn store_ensure(app: AppHandle) -> Result<StoreStatus> {
-    off_thread(app, |workspace| store::ensure(&workspace)).await
+async fn store_ensure(window: WebviewWindow) -> Result<StoreStatus> {
+    off_thread(window, |workspace| store::ensure(&workspace)).await
 }
 
 #[tauri::command]
-async fn gitignore_add(app: AppHandle) -> Result<StoreStatus> {
-    off_thread(app, |workspace| store::add_to_gitignore(&workspace)).await
+async fn gitignore_add(window: WebviewWindow) -> Result<StoreStatus> {
+    off_thread(window, |workspace| store::add_to_gitignore(&workspace)).await
 }
 
 #[tauri::command]
-async fn gitignore_keep_tracked(app: AppHandle) -> Result<StoreStatus> {
-    off_thread(app, |workspace| {
+async fn gitignore_keep_tracked(window: WebviewWindow) -> Result<StoreStatus> {
+    off_thread(window, |workspace| {
         store::record_choice(&workspace, GitignoreChoice::Tracked)
     })
     .await
 }
 
 #[tauri::command]
-async fn gitignore_stop_asking(app: AppHandle) -> Result<StoreStatus> {
-    off_thread(app, |workspace| {
+async fn gitignore_stop_asking(window: WebviewWindow) -> Result<StoreStatus> {
+    off_thread(window, |workspace| {
         store::stop_asking_about_gitignore(&workspace)
     })
     .await
 }
 
+/// The settings for the window that asks: the settings all windows share,
+/// with the layout of that window.
 #[tauri::command]
-fn settings_get(state: State<'_, AppState>) -> Settings {
-    state
-        .settings
-        .read()
-        .expect("the settings lock is not poisoned")
-        .clone()
+fn settings_get(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+) -> Result<Settings> {
+    Ok(windows::settings_of(&state, &*windows::of(&window)?))
 }
 
+/// Saves `settings`, which a window changed. Its layout becomes the layout
+/// of that window, and the layout a new window starts with when no other
+/// window is open. Everything else in it becomes the settings of all
+/// windows, and the other windows are told of them.
 #[tauri::command]
-async fn settings_set(settings: Settings, app: AppHandle) -> Result<Settings> {
-    off_main(app, move |_, state| {
+async fn settings_set(
+    settings: Settings,
+    window: WebviewWindow,
+) -> Result<Settings> {
+    off_main(window, move |app, state, win| {
         settings.save(&state.config_dir)?;
         *state
             .settings
             .write()
             .expect("the settings lock is not poisoned") = settings.clone();
+        // The layout is kept with the window in `windows.json`, so that
+        // the next start gives each window its own layout again.
+        if win.set_layout(&settings.layout) {
+            windows::save_list(state);
+        }
+        windows::tell_settings(app, &win.label);
         Ok(settings)
     })
     .await
@@ -743,10 +752,10 @@ fn split_command(command: &str) -> Vec<String> {
 async fn open_external(
     rel_path: String,
     line: Option<u32>,
-    app: AppHandle,
+    window: WebviewWindow,
 ) -> Result<()> {
-    off_main(app, move |_, state| {
-        let ws = state.workspace()?;
+    off_main(window, move |_, state, win| {
+        let ws = win.workspace()?;
         let file = ws.resolve(&rel_path)?;
         let template = state
             .settings
@@ -788,9 +797,9 @@ async fn open_external(
 
 /// Shows a workspace file or folder in the operating system's file manager.
 #[tauri::command]
-async fn reveal(rel_path: String, app: AppHandle) -> Result<()> {
-    off_main(app, move |app, state| {
-        let path = state.workspace()?.resolve(&rel_path)?;
+async fn reveal(rel_path: String, window: WebviewWindow) -> Result<()> {
+    off_main(window, move |app, _, win| {
+        let path = win.workspace()?.resolve(&rel_path)?;
         app.opener().reveal_item_in_dir(path).map_err(|e| {
             AppError::new(
                 "reveal_failed",
@@ -802,52 +811,113 @@ async fn reveal(rel_path: String, app: AppHandle) -> Result<()> {
     .await
 }
 
-/// The id of the "Open Folder…" item of the File menu.
-#[cfg(target_os = "macos")]
-const MENU_OPEN_FOLDER: &str = "open-folder";
+/// What `entry_move` answers with.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Moved {
+    /// The path the file or folder has now.
+    path: String,
+    /// The artifacts and discussions that name that path now.
+    followed: Relocated,
+    /// Why the artifacts and discussions still name the old path, when
+    /// writing the new path into them failed. The file or folder itself
+    /// has moved in that case too.
+    problem: Option<String>,
+}
 
-/// The menu bar on macOS: the menu Tauri makes by default, with
-/// "Open Folder…" added as the first item of its File menu. Windows and
-/// Linux have no menu bar, and the folder is opened there with the button
-/// in the title bar or with Ctrl+O.
-#[cfg(target_os = "macos")]
-fn menu_bar(
-    handle: &AppHandle,
-) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
-    use tauri::menu::{Menu, MenuItem, MenuItemKind, PredefinedMenuItem};
-    let menu = Menu::default(handle)?;
-    for item in menu.items()? {
-        let MenuItemKind::Submenu(submenu) = item else {
-            continue;
-        };
-        if submenu.text()? != "File" {
-            continue;
+/// Moves a file or folder of the workspace into another folder of the
+/// workspace, on a thread of its own. `to_dir` is empty for the workspace
+/// folder itself. Nothing is overwritten (see `Workspace::move_entry`).
+/// The artifacts and the discussions of what was moved then get its new
+/// path (see `relocate::relocate`).
+#[tauri::command]
+async fn entry_move(
+    rel_path: String,
+    to_dir: String,
+    window: WebviewWindow,
+) -> Result<Moved> {
+    off_thread(window, move |workspace| {
+        let path = workspace.move_entry(&rel_path, &to_dir)?;
+        let (followed, problem) =
+            match relocate::relocate(&workspace, &rel_path, &path) {
+                Ok(followed) => (followed, None),
+                Err(error) => (Relocated::default(), Some(error.message)),
+            };
+        Ok(Moved {
+            path,
+            followed,
+            problem,
+        })
+    })
+    .await
+}
+
+/// Moves a file or folder of the workspace to the trash of the operating
+/// system, on a thread of its own. A folder goes there with everything in
+/// it. The user can take it out of the trash again.
+#[tauri::command]
+async fn entry_trash(rel_path: String, window: WebviewWindow) -> Result<()> {
+    off_thread(window, move |workspace| {
+        to_trash(workspace.removable(&rel_path)?)
+    })
+    .await
+}
+
+/// Moves the file or folder at `path` to the trash of the operating system.
+///
+/// The work is done on a new thread, and this function waits for it. On
+/// Windows the trash is reached through COM, which a thread sets up once
+/// in one of two modes. A new thread has no mode yet, so the mode the
+/// `trash` crate asks for is always accepted.
+///
+/// On macOS the file manager of the system moves the item
+/// (`NSFileManager`), and the Finder is not asked. Asking the Finder would
+/// make macOS ask the user to let Codjiva control the Finder.
+fn to_trash(path: std::path::PathBuf) -> Result<()> {
+    let failed = |detail: String| {
+        AppError::new("trash_failed", "Could not move that to the Trash.")
+            .with_detail(detail)
+    };
+    let moved = std::thread::spawn(move || {
+        #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+        let mut trash = trash::TrashContext::default();
+        #[cfg(target_os = "macos")]
+        {
+            use trash::macos::{DeleteMethod, TrashContextExtMacos};
+            trash.set_delete_method(DeleteMethod::NsFileManager);
         }
-        let open = MenuItem::with_id(
-            handle,
-            MENU_OPEN_FOLDER,
-            "Open Folder…",
-            true,
-            Some("CmdOrCtrl+O"),
-        )?;
-        let line = PredefinedMenuItem::separator(handle)?;
-        submenu.prepend_items(&[&open, &line])?;
+        trash.delete(&path)
+    })
+    .join();
+    match moved {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(error)) => Err(failed(error.to_string())),
+        Err(_) => Err(failed("The thread that moves it stopped.".into())),
     }
-    Ok(menu)
 }
 
 pub fn run() {
     let config_dir = settings::config_dir();
     let loaded = Settings::load(&config_dir).unwrap_or_default();
-    let builder = tauri::Builder::default();
-    // A click on "Open Folder…" is passed to the interface, which shows the
-    // folder dialog as it does for its own button.
+    let mut builder = tauri::Builder::default();
+    // A second start of the app is passed on to the app that is running,
+    // and its process ends. The plugin that does this is added before
+    // every other plugin, so that the second process ends before it has
+    // done anything else.
+    if windows::single_instance() {
+        builder = builder.plugin(tauri_plugin_single_instance::init(
+            |app, arguments, from| {
+                windows::started_again(app, arguments, &from);
+            },
+        ));
+    }
     #[cfg(target_os = "macos")]
-    let builder = builder.menu(menu_bar).on_menu_event(|handle, event| {
-        if event.id().as_ref() == MENU_OPEN_FOLDER {
-            let _ = handle.emit("menu-open-folder", ());
-        }
-    });
+    let builder =
+        builder
+            .menu(windows::menu_bar)
+            .on_menu_event(|handle, event| {
+                windows::on_menu(handle, event.id().as_ref());
+            });
     builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
@@ -860,42 +930,44 @@ pub fn run() {
         // process plugin restarts the app afterwards.
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
-        // Closing the window ends the app. With changes that are not saved,
-        // the window stays open and the interface asks about them.
-        .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                let state = window.state::<AppState>();
-                if state.unsaved.load(Ordering::Relaxed) {
+        .on_window_event(|window, event| match event {
+            // A window with changes that are not saved stays open, and
+            // its interface asks about them. It is closed when the user
+            // has saved them or chosen to drop them.
+            tauri::WindowEvent::CloseRequested { api, .. } => {
+                let app = window.app_handle();
+                if windows::has_unsaved(app, window.label()) {
                     api.prevent_close();
-                    let _ = window.emit(QUIT_ASKED, ());
+                    windows::close_after_asking(app, window.label());
                 }
             }
+            tauri::WindowEvent::Destroyed => {
+                windows::closed(window.app_handle(), window.label());
+            }
+            _ => {}
         })
         .manage(AppState {
             syntaxes: SyntaxStore::new(&config_dir),
             syntax_watcher: Mutex::new(None),
             config_dir,
-            workspace: RwLock::new(None),
-            watcher: Mutex::new(None),
-            followed: Mutex::new(None),
-            commands: Arc::new(Commands::default()),
-            terminals: Terminals::default(),
+            windows: windows::Windows::default(),
             settings: RwLock::new(loaded),
             jobs: jobs::JobState::default(),
-            nav: nav::NavState::default(),
-            lsp: Mutex::new(None),
-            unsaved: AtomicBool::new(false),
         })
         .register_asynchronous_uri_scheme_protocol(
             names::SCHEME,
             |ctx, request, responder| {
                 let app = ctx.app_handle().clone();
+                // The page is an artifact of the folder that is open in
+                // the window whose frame asks for it.
+                let label = ctx.webview_label().to_string();
                 // Building and reading pages can take a moment, so it is done
                 // off the main thread.
                 std::thread::spawn(move || {
                     let state = app.state::<AppState>();
                     responder.respond(protocol::respond(
                         &state,
+                        &label,
                         request.uri().path(),
                     ));
                 });
@@ -903,6 +975,9 @@ pub fn run() {
         )
         .setup(|app| {
             logs::watch_syntaxes(app.handle());
+            #[cfg(target_os = "macos")]
+            terminate::install(app.handle());
+            windows::open_saved(app.handle())?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -919,8 +994,11 @@ pub fn run() {
             file_save,
             file_save_pieces,
             git_line_ending,
-            unsaved_set,
-            quit_now,
+            windows::unsaved_set,
+            windows::unsaved_settled,
+            windows::unsaved_settle_others,
+            windows::window_new,
+            windows::workspace_focus,
             file_open,
             file_chunk,
             file_find,
@@ -942,6 +1020,8 @@ pub fn run() {
             settings_set,
             open_external,
             reveal,
+            entry_move,
+            entry_trash,
             jobs::agents_detect,
             jobs::job_start,
             jobs::job_estimate,
@@ -963,6 +1043,9 @@ pub fn run() {
             artifacts::artifact_detail,
             artifacts::artifact_set_current,
             artifacts::artifact_delete,
+            artifacts::artifact_file_candidates,
+            artifacts::artifact_locate,
+            artifacts::workspace_relative,
             artifacts::artifact_export,
             artifacts::artifact_open_in_browser,
             artifacts::artifact_reveal,
@@ -1041,31 +1124,51 @@ pub fn run() {
             selfcheck::selfcheck_append,
             selfcheck::selfcheck_overwrite,
             selfcheck::selfcheck_done,
+            selfcheck::selfcheck_close_all,
+            selfcheck::selfcheck_second,
+            selfcheck::selfcheck_windows,
+            selfcheck::selfcheck_window_open,
+            selfcheck::selfcheck_window_close,
+            selfcheck::selfcheck_quit,
+            selfcheck::selfcheck_terminate,
+            selfcheck::selfcheck_saved_windows,
+            selfcheck::selfcheck_memory,
+            selfcheck::selfcheck_note_set,
+            selfcheck::selfcheck_note_get,
         ])
         .build(tauri::generate_context!())
         .expect("the app starts")
-        // A command whose output the log view follows leads a process
-        // group of its own, so it would keep running after the app. It is
-        // stopped when the app ends.
-        //
-        // Quitting from the menu or with the keyboard asks to end the app
-        // with no exit code. With changes that are not saved, the app
-        // keeps running and the interface asks about them. `quit_now` and
-        // the updater end the app with an exit code, which is never
-        // stopped here.
         .run(|handle, event| match event {
-            tauri::RunEvent::ExitRequested { api, code, .. } => {
-                let state = handle.state::<AppState>();
-                if code.is_none() && state.unsaved.load(Ordering::Relaxed) {
-                    api.prevent_exit();
-                    let _ = handle.emit(QUIT_ASKED, ());
-                }
+            // A request to end the app with an exit code comes from the
+            // app itself: from "Quit" in the menu bar of macOS, from a
+            // restart for an update, and from the end of the self-check.
+            // The windows that are open then are opened again by the next
+            // start.
+            tauri::RunEvent::ExitRequested { code: Some(_), .. } => {
+                windows::ending(handle);
             }
+            // A request without an exit code is made when the last window
+            // was closed. On macOS the app keeps running without a
+            // window, as apps do there. On Windows and Linux it ends.
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::ExitRequested {
+                api, code: None, ..
+            } => {
+                api.prevent_exit();
+            }
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Reopen {
+                has_visible_windows,
+                ..
+            } => {
+                windows::reopen(handle, has_visible_windows);
+            }
+            // A command whose output the log view follows leads a process
+            // group of its own, so it would keep running after the app.
+            // It is stopped when the app ends, and so are the shells of
+            // the terminals and the language servers.
             tauri::RunEvent::Exit => {
-                let state = handle.state::<AppState>();
-                state.commands.stop_all();
-                state.terminals.close_all();
-                lsp::end(&state);
+                windows::end_all(handle);
             }
             _ => {}
         });

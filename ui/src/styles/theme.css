@@ -24,12 +24,13 @@
 /* A picture or a film is transparent around its drawing, so whatever is behind
    its frame has to be in the same palette as the drawing. A frame whose page is
    drawn in the dark palette has the class `dark-stage` (see
-   ArtifactFrame.svelte). The thumbnails in the library and the hidden frame
-   that checks new artifacts are always drawn dark. Inside these three places
-   the dark palette of tokens.css is declared again, together with the derived
-   tones, because a derived tone is computed where it is declared. */
+   ArtifactFrame.svelte). A thumbnail in the library whose page is drawn in
+   the dark palette has the class `dark-page` (see Poster.svelte). The hidden
+   frame that checks new artifacts is always drawn dark. Inside these three
+   places the dark palette of tokens.css is declared again, together with the
+   derived tones, because a derived tone is computed where it is declared. */
 :root[data-theme='light']
-  :is(.canvas:has(iframe.dark-stage), .thumb, .validator) {
+  :is(.canvas:has(iframe.dark-stage), .thumb.dark-page, .validator) {
   color-scheme: dark;
   color: var(--second);
   --ground: #14181f;

@@ -7,9 +7,27 @@ use crate::util;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
 
 /// How many recent workspaces are remembered.
 const RECENT_LIMIT: usize = 12;
+
+/// Held by a function of this file while it writes a file of the config
+/// folder. Each window of the app saves its settings, its session and its
+/// place in the list of windows on a thread of its own, so two of them can
+/// write at the same time. Without the lock, a function that reads a file,
+/// changes what it read and writes the file again could drop what another
+/// thread wrote in between.
+static CONFIG_WRITES: Mutex<()> = Mutex::new(());
+
+/// Takes `CONFIG_WRITES`. A thread that panicked while it held the lock
+/// leaves nothing behind that the next writer depends on, so the lock is
+/// taken all the same.
+fn config_writes() -> MutexGuard<'static, ()> {
+    CONFIG_WRITES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 /// The folder the app keeps its own files in. The environment variable
 /// `CODJIVA_CONFIG_DIR` overrides the operating system's location; tests and
@@ -101,6 +119,21 @@ pub enum Theme {
     System,
     Light,
     Dark,
+}
+
+/// Which two colours the diff view gives the lines a change removed and
+/// the lines it added.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
+#[serde(rename_all = "kebab-case")]
+pub enum DiffColours {
+    /// Removed lines are red and added lines are green.
+    #[default]
+    RedGreen,
+    /// Removed lines are orange and added lines are blue. People who see
+    /// red and green alike can tell these two apart.
+    BlueOrange,
 }
 
 /// Which line break the source view writes when it saves a file that the
@@ -299,6 +332,8 @@ pub struct Settings {
     /// With false, each column is a scrolling element of its own and the
     /// interface moves the other column when one was scrolled.
     pub diff_scroll_as_one: bool,
+    /// The colours of removed and added lines in the diff view.
+    pub diff_colours: DiffColours,
     /// The line break of a saved file whose own lines do not decide it.
     pub line_ending: LineEnding,
     /// Whether the Tab key of the source view puts in the indentation the
@@ -352,6 +387,7 @@ impl Default for Settings {
             vim_keys: false,
             show_ignored_files: false,
             diff_scroll_as_one: true,
+            diff_colours: DiffColours::RedGreen,
             line_ending: LineEnding::Git,
             detect_indent: true,
             indent_with: IndentWith::Spaces,
@@ -368,6 +404,7 @@ impl Settings {
     }
 
     pub fn save(&self, dir: &Path) -> Result<()> {
+        let _writing = config_writes();
         util::write_json(&dir.join("settings.json"), self)
     }
 }
@@ -394,6 +431,7 @@ pub fn recent_workspaces(dir: &Path) -> Vec<RecentWorkspace> {
 
 /// Puts a workspace at the top of the recent list.
 pub fn remember_workspace(dir: &Path, path: &str, name: &str) -> Result<()> {
+    let _writing = config_writes();
     let mut list = recent_workspaces(dir);
     list.retain(|r| r.path != path);
     list.insert(
@@ -408,21 +446,62 @@ pub fn remember_workspace(dir: &Path, path: &str, name: &str) -> Result<()> {
     util::write_json(&dir.join("recents.json"), &list)
 }
 
-/// The path of the folder that was open when the app last stopped, as it is
-/// kept in `last.json`. Returns `None` when no folder was open then, and
-/// when that folder no longer exists.
-pub fn last_workspace(dir: &Path) -> Option<String> {
+/// One window of the app as it is kept in `windows.json`: the folder that
+/// is open in the window, and how the panels of the window are laid out.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedWindow {
+    pub folder: String,
+    #[serde(default)]
+    pub layout: Layout,
+}
+
+/// The windows that had a folder open when the app last stopped, in the
+/// order they were opened in, as they are kept in `windows.json`. The next
+/// start of the app opens them again. A window whose folder no longer
+/// exists is left out, and so is a second window with the same folder.
+///
+/// A config folder that was last used by a version of the app with one
+/// window has no `windows.json`. It has the folder of that window in
+/// `last.json`. That folder is then returned as one window with the layout
+/// `layout`.
+pub fn saved_windows(dir: &Path, layout: &Layout) -> Vec<SavedWindow> {
+    let kept: Option<Vec<SavedWindow>> =
+        util::read_json(&dir.join("windows.json")).ok().flatten();
+    let Some(kept) = kept else {
+        return last_workspace(dir)
+            .map(|folder| SavedWindow {
+                folder,
+                layout: layout.clone(),
+            })
+            .into_iter()
+            .collect();
+    };
+    let mut windows: Vec<SavedWindow> = Vec::new();
+    for window in kept {
+        let known = windows.iter().any(|w| w.folder == window.folder);
+        if !known && Path::new(&window.folder).is_dir() {
+            windows.push(window);
+        }
+    }
+    windows
+}
+
+/// Keeps `windows` as the windows that have a folder open now, so that the
+/// next start of the app can open them again.
+pub fn remember_windows(dir: &Path, windows: &[SavedWindow]) -> Result<()> {
+    let _writing = config_writes();
+    util::write_json(&dir.join("windows.json"), &windows)
+}
+
+/// The path of the folder in `last.json`, or `None` when the file names no
+/// folder or the folder no longer exists (see `saved_windows`).
+fn last_workspace(dir: &Path) -> Option<String> {
     let path: Option<String> = util::read_json(&dir.join("last.json"))
         .ok()
         .flatten()
         .unwrap_or_default();
     path.filter(|path| Path::new(path).is_dir())
-}
-
-/// Keeps `path` as the folder that is open now, so that the next start of
-/// the app can open it again. `None` records that no folder is open.
-pub fn remember_last_workspace(dir: &Path, path: Option<&str>) -> Result<()> {
-    util::write_json(&dir.join("last.json"), &path)
 }
 
 /// One file tab of a workspace, as the interface describes it.
@@ -432,6 +511,8 @@ pub fn remember_last_workspace(dir: &Path, path: Option<&str>) -> Result<()> {
 ///     the prefix the interface gives pipelines.
 ///   - `view` is which view of it was showing, such as `visual` or `source`.
 ///   - `line` is the line the source view was at, when it was at one.
+///   - `colour` is the name of the colour the user gave the tab, when they
+///     gave it one. Only the interface reads the name.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionTab {
@@ -439,6 +520,8 @@ pub struct SessionTab {
     pub view: String,
     #[serde(default)]
     pub line: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub colour: Option<String>,
 }
 
 /// A line of a file that the user bookmarked in the source view: the number
@@ -509,6 +592,7 @@ pub fn remember_session(
     path: &str,
     session: &WorkspaceSession,
 ) -> Result<()> {
+    let _writing = config_writes();
     let recent: Vec<String> =
         recent_workspaces(dir).into_iter().map(|r| r.path).collect();
     let mut all = sessions(dir);
@@ -540,11 +624,13 @@ mod tests {
                     path: "internal/orders/handler.go".into(),
                     view: "source".into(),
                     line: Some(42),
+                    colour: Some("blue".into()),
                 },
                 SessionTab {
                     path: "internal/".into(),
                     view: "map".into(),
                     line: None,
+                    colour: None,
                 },
             ],
             selected: Some("internal/orders/handler.go".into()),
@@ -574,6 +660,7 @@ mod tests {
                 path: "README.md".into(),
                 view: "source".into(),
                 line: None,
+                colour: None,
             }],
             selected: Some("README.md".into()),
             bookmarks: BTreeMap::new(),
@@ -601,25 +688,67 @@ mod tests {
     }
 
     #[test]
-    fn the_last_folder_is_kept_until_it_is_closed_or_deleted() {
+    fn the_open_windows_are_kept_with_their_folders_and_layouts() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config");
+        let shop = dir.path().join("shop");
+        let depot = dir.path().join("depot");
+        std::fs::create_dir_all(&shop).unwrap();
+        std::fs::create_dir_all(&depot).unwrap();
+        let window = |folder: &Path, sidebar_width: u32| SavedWindow {
+            folder: folder.to_string_lossy().into_owned(),
+            layout: Layout {
+                sidebar_width,
+                ..Layout::default()
+            },
+        };
+        let usual = Layout::default();
+
+        assert_eq!(saved_windows(&config, &usual), vec![]);
+        let both = vec![window(&shop, 300), window(&depot, 410)];
+        remember_windows(&config, &both).unwrap();
+        assert_eq!(saved_windows(&config, &usual), both);
+
+        // A folder that is listed twice is opened in one window.
+        let twice = vec![window(&shop, 300), window(&shop, 410)];
+        remember_windows(&config, &twice).unwrap();
+        assert_eq!(saved_windows(&config, &usual), vec![window(&shop, 300)]);
+
+        // A folder that was deleted since is not opened.
+        remember_windows(&config, &both).unwrap();
+        std::fs::remove_dir_all(&shop).unwrap();
+        assert_eq!(saved_windows(&config, &usual), vec![window(&depot, 410)]);
+
+        // With no window to open, the list is empty.
+        remember_windows(&config, &[]).unwrap();
+        assert_eq!(saved_windows(&config, &usual), vec![]);
+    }
+
+    #[test]
+    fn the_folder_of_last_json_is_opened_when_there_is_no_windows_json() {
         let dir = tempfile::tempdir().unwrap();
         let config = dir.path().join("config");
         let folder = dir.path().join("shop");
         std::fs::create_dir_all(&folder).unwrap();
         let path = folder.to_string_lossy().into_owned();
+        let layout = Layout {
+            sidebar_width: 333,
+            ..Layout::default()
+        };
 
-        assert_eq!(last_workspace(&config), None);
-        remember_last_workspace(&config, Some(&path)).unwrap();
-        assert_eq!(last_workspace(&config), Some(path.clone()));
+        util::write_json(&config.join("last.json"), &Some(&path)).unwrap();
+        assert_eq!(
+            saved_windows(&config, &layout),
+            vec![SavedWindow {
+                folder: path.clone(),
+                layout: layout.clone(),
+            }]
+        );
 
-        // Closing the folder records that none is open.
-        remember_last_workspace(&config, None).unwrap();
-        assert_eq!(last_workspace(&config), None);
-
-        // A folder that was deleted since is not offered.
-        remember_last_workspace(&config, Some(&path)).unwrap();
-        std::fs::remove_dir_all(&folder).unwrap();
-        assert_eq!(last_workspace(&config), None);
+        // `windows.json` is used as soon as it exists, also when it lists
+        // no window.
+        remember_windows(&config, &[]).unwrap();
+        assert_eq!(saved_windows(&config, &layout), vec![]);
     }
 
     #[test]
@@ -642,6 +771,7 @@ mod tests {
         assert!(settings.check_for_updates);
         assert!(!settings.vim_keys);
         assert!(settings.diff_scroll_as_one);
+        assert_eq!(settings.diff_colours, DiffColours::RedGreen);
         assert_eq!(settings.line_ending, LineEnding::Git);
         assert!(settings.detect_indent);
         assert_eq!(settings.indent_with, IndentWith::Spaces);

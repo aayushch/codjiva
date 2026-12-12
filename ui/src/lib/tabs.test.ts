@@ -3,6 +3,8 @@ import {
   absolutePath,
   labelsOf,
   tabsOfSession,
+  withArtifactIds,
+  withColour,
   withOpened,
   withoutClosed,
   type OpenFile,
@@ -50,6 +52,20 @@ describe('tabsOfSession', () => {
       ]),
     ).toEqual([{ path: 'a.go', view: 'visual', line: null }]);
   });
+
+  it('keeps the colour of a tab, and drops a colour it does not know', () => {
+    expect(
+      tabsOfSession([
+        { path: 'a.go', view: 'source', line: null, colour: 'blue' },
+        { path: 'b.go', view: 'source', line: null, colour: 'beige' },
+        { path: 'c.go', view: 'source', line: null, colour: null },
+      ]),
+    ).toEqual([
+      { path: 'a.go', view: 'source', line: null, colour: 'blue' },
+      { path: 'b.go', view: 'source', line: null },
+      { path: 'c.go', view: 'source', line: null },
+    ]);
+  });
 });
 
 describe('withOpened', () => {
@@ -87,6 +103,55 @@ describe('withOpened', () => {
     );
     expect(paths(next)).toEqual(['a.go', 'b.go', 'c.go']);
     expect(next[1]).toEqual({ path: 'b.go', view: 'source', line: 12 });
+  });
+
+  it('keeps the colour of a tab that is replaced', () => {
+    const coloured = withColour(files, 'b.go', 'green');
+    const next = withOpened(
+      coloured,
+      { path: 'b.go', view: 'source', line: 12 },
+      null,
+    );
+    expect(next[1]).toEqual({
+      path: 'b.go',
+      view: 'source',
+      line: 12,
+      colour: 'green',
+    });
+  });
+});
+
+describe('withArtifactIds', () => {
+  const ids = { 'pipeline-a-111111': 'pipeline-b-222222' };
+
+  it('gives the tab of a pipeline the id the pipeline has now', () => {
+    expect(withArtifactIds('pipeline:pipeline-a-111111', ids)).toBe(
+      'pipeline:pipeline-b-222222',
+    );
+  });
+
+  it('leaves every other tab as it is', () => {
+    expect(withArtifactIds('pipeline:pipeline-c-333333', ids)).toBe(
+      'pipeline:pipeline-c-333333',
+    );
+    expect(withArtifactIds('pipeline-a-111111', ids)).toBe('pipeline-a-111111');
+    expect(withArtifactIds('src/a.go', ids)).toBe('src/a.go');
+  });
+});
+
+describe('withColour', () => {
+  const files = [tab('a.go'), tab('b.go')];
+
+  it('gives the tab with the path the colour and leaves the others', () => {
+    expect(withColour(files, 'b.go', 'red')).toEqual([
+      tab('a.go'),
+      { ...tab('b.go'), colour: 'red' },
+    ]);
+  });
+
+  it('takes the colour of a tab away', () => {
+    const coloured = withColour(files, 'a.go', 'pink');
+    expect(withColour(coloured, 'a.go', null)).toEqual(files);
   });
 });
 

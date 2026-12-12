@@ -2,11 +2,11 @@
 //! and the files with changes that are not committed, and compare two
 //! versions of a file, for the diff view.
 
-use crate::AppState;
+use crate::windows;
 use codjiva_core::error::{AppError, Result};
 use codjiva_core::git_changes::{self, ChangeSet, Log};
 use codjiva_core::git_diff::{self, FileDiff, FileHistory, Side};
-use tauri::{AppHandle, Manager};
+use tauri::WebviewWindow;
 
 /// The error for a git command whose thread stopped before it answered.
 fn stopped(error: tauri::Error) -> AppError {
@@ -21,12 +21,12 @@ fn stopped(error: tauri::Error) -> AppError {
 #[tauri::command]
 pub async fn git_file_history(
     rel_path: String,
-    app: AppHandle,
+    window: WebviewWindow,
 ) -> Result<Option<FileHistory>> {
     // Git reads the history of the file, so it runs off the interface's
     // thread.
     tauri::async_runtime::spawn_blocking(move || {
-        let workspace = app.state::<AppState>().workspace()?;
+        let workspace = windows::of(&window)?.workspace()?;
         workspace.resolve(&rel_path)?;
         Ok(git_diff::file_history(&workspace, &rel_path))
     })
@@ -48,10 +48,10 @@ pub async fn git_file_diff(
     new: Option<Side>,
     ignore_whitespace: Option<bool>,
     words: Option<bool>,
-    app: AppHandle,
+    window: WebviewWindow,
 ) -> Result<FileDiff> {
     tauri::async_runtime::spawn_blocking(move || {
-        let workspace = app.state::<AppState>().workspace()?;
+        let workspace = windows::of(&window)?.workspace()?;
         git_diff::file_diff(
             &workspace,
             old.as_ref(),
@@ -69,10 +69,10 @@ pub async fn git_file_diff(
 #[tauri::command]
 pub async fn git_commit_changes(
     commit: String,
-    app: AppHandle,
+    window: WebviewWindow,
 ) -> Result<ChangeSet> {
     tauri::async_runtime::spawn_blocking(move || {
-        let workspace = app.state::<AppState>().workspace()?;
+        let workspace = windows::of(&window)?.workspace()?;
         git_changes::of_commit(&workspace, &commit)
     })
     .await
@@ -84,10 +84,10 @@ pub async fn git_commit_changes(
 /// inside a repository.
 #[tauri::command]
 pub async fn git_uncommitted_changes(
-    app: AppHandle,
+    window: WebviewWindow,
 ) -> Result<Option<ChangeSet>> {
     tauri::async_runtime::spawn_blocking(move || {
-        let workspace = app.state::<AppState>().workspace()?;
+        let workspace = windows::of(&window)?.workspace()?;
         Ok(git_changes::uncommitted(&workspace))
     })
     .await
@@ -101,10 +101,10 @@ pub async fn git_uncommitted_changes(
 pub async fn git_log(
     skip: usize,
     limit: usize,
-    app: AppHandle,
+    window: WebviewWindow,
 ) -> Result<Option<Log>> {
     tauri::async_runtime::spawn_blocking(move || {
-        let workspace = app.state::<AppState>().workspace()?;
+        let workspace = windows::of(&window)?.workspace()?;
         Ok(git_changes::log(&workspace, skip, limit))
     })
     .await
@@ -116,9 +116,9 @@ pub async fn git_log(
 /// when no branch is. Returns nothing when git cannot say, for example for
 /// a folder that is not inside a repository.
 #[tauri::command]
-pub async fn git_branch(app: AppHandle) -> Result<Option<String>> {
+pub async fn git_branch(window: WebviewWindow) -> Result<Option<String>> {
     tauri::async_runtime::spawn_blocking(move || {
-        let workspace = app.state::<AppState>().workspace()?;
+        let workspace = windows::of(&window)?.workspace()?;
         Ok(git_changes::branch(&workspace))
     })
     .await
@@ -127,9 +127,9 @@ pub async fn git_branch(app: AppHandle) -> Result<Option<String>> {
 
 /// The hash of the commit that is checked out (see `git_changes::head`).
 #[tauri::command]
-pub async fn git_head(app: AppHandle) -> Result<Option<String>> {
+pub async fn git_head(window: WebviewWindow) -> Result<Option<String>> {
     tauri::async_runtime::spawn_blocking(move || {
-        let workspace = app.state::<AppState>().workspace()?;
+        let workspace = windows::of(&window)?.workspace()?;
         Ok(git_changes::head(&workspace))
     })
     .await

@@ -2,6 +2,7 @@
   import { app } from '$lib/state/app.svelte';
   import { discuss } from '$lib/state/discuss.svelte';
   import ArtifactFrame from './ArtifactFrame.svelte';
+  import Icon from './Icon.svelte';
 
   // Shows a still visual or a step-through in the sandboxed frame, with zoom
   // controls over its corner. Panning, zooming with the wheel or a pinch,
@@ -27,6 +28,15 @@
   // A step-through built before the strip could be resized ignores the
   // message and reports nothing. Its strip is always STRIP_DEFAULT tall.
   //
+  // Full screen. With `fullScreen` set, the zoom controls end with a button
+  // that shows the visual alone in a window that fills the screen
+  // (`app.setTheater`), as the film player does for a film. The F key does
+  // the same as the button, and Escape leaves full screen. If this component
+  // is removed while the full screen it started is still on, it leaves full
+  // screen, so the window is never left without its panels. `fullScreen` is
+  // not set for the visual in the panel beside the source view, because full
+  // screen hides that panel.
+  //
   // Notes. `artifactId` is the id of the artifact the page shows, or null
   // for a page that is not an artifact of the workspace, which has no notes.
   // The notes that answers of discussions put on that artifact are
@@ -40,6 +50,7 @@
     src,
     title,
     steps = false,
+    fullScreen = false,
     artifactId = null,
     onselect = () => {},
     onnote = () => {},
@@ -47,6 +58,7 @@
     src: string;
     title: string;
     steps?: boolean;
+    fullScreen?: boolean;
     artifactId?: string | null;
     onselect?: (nodeId: string | null) => void;
     onnote?: (id: string, open: boolean) => void;
@@ -102,6 +114,29 @@
     } else if (message.cj === 'error') problem = message.message;
   }
 
+  // True while the window is in the full screen that this component
+  // started.
+  let startedFullScreen = false;
+  function setFullScreen(on: boolean) {
+    startedFullScreen = on;
+    void app.setTheater(on);
+  }
+  $effect(() => () => {
+    if (startedFullScreen && app.theater) void app.setTheater(false);
+  });
+
+  // The keys of full screen. A key typed into a field, pressed in the file
+  // tree or pressed while a dialog is open is not for the visual. A key
+  // pressed with Alt, Control or Command belongs to the app.
+  function onKey(event: KeyboardEvent) {
+    if (!fullScreen || app.dialog) return;
+    const target = event.target as HTMLElement;
+    if (target.closest('input, textarea, select, [role="tree"]')) return;
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
+    if (event.key === 'f' || event.key === 'F') setFullScreen(!app.theater);
+    else if (event.key === 'Escape' && app.theater) setFullScreen(false);
+  }
+
   // While this visual is on screen, the rest of the app reaches it through
   // `app.frameSend`, for example to switch a layer from the inspector, and asks
   // `app.frameRect` where it is.
@@ -115,6 +150,8 @@
     };
   });
 </script>
+
+<svelte:window onkeydown={onKey} />
 
 <div class="canvas" bind:this={canvas}>
   <ArtifactFrame bind:this={frame} {src} {title} {onmessage} />
@@ -142,5 +179,14 @@
       data-tip="Zoom in"
       onclick={() => send({ cj: 'zoom', factor: 1.25 })}>+</button
     >
+    {#if fullScreen}
+      <button
+        class="btn tip-up tip-end"
+        aria-label="Full screen"
+        data-tip="{app.theater ? 'Leave full screen' : 'Full screen'} (F)"
+        onclick={() => setFullScreen(!app.theater)}
+        ><Icon name="full" size={14} /></button
+      >
+    {/if}
   </div>
 </div>

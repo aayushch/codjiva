@@ -217,6 +217,11 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
     ],
   },
   {
+    // VisualFrame.svelte handles these keys.
+    title: 'Blueprints and other visuals',
+    shortcuts: [same('Full screen', 'F'), same('Leave full screen', 'Esc')],
+  },
+  {
     // The step-through handles these keys itself, in the frame it is shown
     // in (runtime/src/75-stepper.js).
     title: 'Step-throughs',

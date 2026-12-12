@@ -18,7 +18,25 @@ import type { ViewTab } from './state/app.svelte';
 //   - `view` is which of Blueprint, Film and Source was showing.
 //   - `line` is the line the source view was at, or null when the source view
 //     was not showing or was not at a particular line.
-export type OpenFile = { path: string; view: ViewTab; line: number | null };
+//   - `colour` is the colour the user gave the tab, so that they find it
+//     again among many tabs. A tab the user gave no colour has no `colour`.
+export type OpenFile = {
+  path: string;
+  view: ViewTab;
+  line: number | null;
+  colour?: TabColour;
+};
+
+// The colours the user can give a file tab, in the order the context menu
+// of a tab shows them. For each name the stylesheet has a shade for the dark
+// theme and a shade for the light theme, in `--tab-<name>`.
+export const TAB_COLOURS = ['red', 'green', 'blue', 'purple', 'pink'] as const;
+export type TabColour = (typeof TAB_COLOURS)[number];
+
+// `value` as one of `TAB_COLOURS`, or undefined when it is not one of them.
+function tabColourOf(value: unknown): TabColour | undefined {
+  return TAB_COLOURS.find((colour) => colour === value);
+}
 
 // The file tabs of a workspace as they were remembered when the workspace
 // was last used, in the form the interface keeps them.
@@ -26,7 +44,8 @@ export type OpenFile = { path: string; view: ViewTab; line: number | null };
 // What was remembered comes from a file on disk, so it is not trusted. A tab
 // is left out when its `view` is not a view the interface has, and when a tab
 // with the same path came before it. A change tab is left out as well,
-// because what it shows is not remembered.
+// because what it shows is not remembered. A colour that is not one of
+// `TAB_COLOURS` is dropped, and its tab is kept without a colour.
 export function tabsOfSession(remembered: SessionTab[]): OpenFile[] {
   const files: OpenFile[] = [];
   for (const tab of remembered) {
@@ -39,7 +58,10 @@ export function tabsOfSession(remembered: SessionTab[]): OpenFile[] {
       isView(view);
     if (!known || isChangeTab(tab.path)) continue;
     if (files.some((file) => file.path === tab.path)) continue;
-    files.push({ path: tab.path, view, line: tab.line ?? null });
+    const file: OpenFile = { path: tab.path, view, line: tab.line ?? null };
+    const colour = tabColourOf(tab.colour);
+    if (colour) file.colour = colour;
+    files.push(file);
   }
   return files;
 }
@@ -47,16 +69,23 @@ export function tabsOfSession(remembered: SessionTab[]): OpenFile[] {
 // Returns `files` with `entry` in it.
 //
 // If a tab with the same path is in the list, `entry` replaces it and the
-// order stays the same. Otherwise `entry` is a new tab. It is put directly
-// after the tab whose path is `after`, which is the tab the user came from.
-// If `after` is null or is not in the list, the new tab goes to the end.
+// order stays the same. The colour of that tab is kept, because `entry`
+// says only which view and line are on screen. Otherwise `entry` is a new
+// tab. It is put directly after the tab whose path is `after`, which is the
+// tab the user came from. If `after` is null or is not in the list, the new
+// tab goes to the end.
 export function withOpened(
   files: OpenFile[],
   entry: OpenFile,
   after: string | null,
 ): OpenFile[] {
   const at = files.findIndex((file) => file.path === entry.path);
-  if (at >= 0) return files.map((file, i) => (i === at ? entry : file));
+  if (at >= 0) {
+    const replaced: OpenFile = { ...entry };
+    const colour = files[at].colour;
+    if (colour) replaced.colour = colour;
+    return files.map((file, i) => (i === at ? replaced : file));
+  }
   const from = files.findIndex((file) => file.path === after);
   const index = from < 0 ? files.length : from + 1;
   return [...files.slice(0, index), entry, ...files.slice(index)];
@@ -76,6 +105,34 @@ export function withoutClosed(
   if (at < 0) return { files, next: null };
   const left = files.filter((_, i) => i !== at);
   return { files: left, next: left[at] ?? left[at - 1] ?? null };
+}
+
+// Returns `files` with the colour of the tab whose path is `path` set to
+// `colour`. With `colour` null the tab has no colour afterwards.
+export function withColour(
+  files: OpenFile[],
+  path: string,
+  colour: TabColour | null,
+): OpenFile[] {
+  return files.map((file) => {
+    if (file.path !== path) return file;
+    const { colour: _before, ...plain } = file;
+    if (!colour) return plain;
+    return { ...plain, colour };
+  });
+}
+
+// The path a file tab has once the artifacts in `ids` have other ids. `ids`
+// gives the new id of each of them by the id it had. Only the path of a
+// pipeline's tab holds an id, so every other path is returned as it is.
+export function withArtifactIds(
+  path: string,
+  ids: Record<string, string>,
+): string {
+  if (!path.startsWith(PIPELINE_PREFIX)) return path;
+  const now = ids[path.slice(PIPELINE_PREFIX.length)];
+  if (!now) return path;
+  return PIPELINE_PREFIX + now;
 }
 
 // What a file tab shows: `name`, and `where`, which is empty unless two tabs

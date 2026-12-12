@@ -16,6 +16,7 @@
     | 'external'
     | 'target'
     | 'folder-open'
+    | 'window-new'
     | 'film'
     | 'reveal'
     | 'again'
@@ -84,6 +85,9 @@
     external: 'M9.5 2.5h4v4 M13.5 2.5 7.5 8.5 M11.5 9.5v4h-9v-9h4',
     target: 'M13 8A5 5 0 1 1 3 8a5 5 0 0 1 10 0z M8 1v3 M8 12v3 M1 8h3 M12 8h3',
     'folder-open': 'M1.5 12.5v-9H6l1.5 1.5h6v2 M1.5 12.5l2-5.5h11l-2 5.5z',
+    // A window with a title bar, and a plus sign at its lower right corner:
+    // open one more window.
+    'window-new': 'M8 12.5H1.5v-10h12V8 M1.5 5.5h12 M12 10v5 M9.5 12.5h5',
     // A clapperboard with its striped arm raised.
     film: 'M2.5 7.5h11v6h-11z M2.5 7.5 1.9 5.2 12.5 2.3l.6 2.3z M5.4 4.2l1.5 2.1 M9 3.3l1.5 2.1',
     // A folder with a magnifying glass over its corner: find these files in

@@ -27,6 +27,11 @@ tokio.workspace = true
 tokio-util.workspace = true
 async-trait.workspace = true
 tauri-plugin-clipboard-manager = "2.5"
+tauri-plugin-single-instance = "2.5"
+trash = { version = "5.4", default-features = false, features = ["coinit_apartmentthreaded", "freedesktop"] }
+
+[dev-dependencies]
+tempfile.workspace = true
 
 # The system webview's own snapshot call, used to capture what the window shows.
 [target.'cfg(target_os = "macos")'.dependencies]

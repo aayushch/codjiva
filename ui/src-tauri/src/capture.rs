@@ -146,22 +146,18 @@ pub fn capture(
     .into()));
 }
 
-/// Captures `rect` of the main window's page and returns the PNG bytes. See
+/// Captures `rect` of the page of `window` and returns the PNG bytes. See
 /// [`capture`] for the arguments. Fails with the code `capture_failed` when the
 /// picture cannot be taken, which is always the case on systems other than
 /// macOS.
 pub async fn capture_png(
-    app: &tauri::AppHandle,
+    window: &tauri::WebviewWindow,
     rect: Option<Rect>,
     width: Option<f64>,
 ) -> codjiva_core::error::Result<Vec<u8>> {
     use codjiva_core::error::AppError;
-    use tauri::Manager;
-    let window = app.get_webview_window("main").ok_or_else(|| {
-        AppError::new("no_window", "The main window is gone.")
-    })?;
     let (tx, rx) = std::sync::mpsc::channel();
-    capture(&window, rect, width, move |result| {
+    capture(window, rect, width, move |result| {
         let _ = tx.send(result);
     });
     tauri::async_runtime::spawn_blocking(move || {

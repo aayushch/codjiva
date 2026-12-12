@@ -1,0 +1,107 @@
+{
+  "about": "The memory of the app after each step of the memory tour, in MB, as scripts/memory-report.py wrote it. See MEMORY in scripts/selfcheck.sh.",
+  "measuredOn": "2026-12-12",
+  "macOS": "27.3",
+  "steps": {
+    "the welcome screen": {
+      "page": 39,
+      "app": 40
+    },
+    "the folder open, the library closed": {
+      "page": 53,
+      "app": 55
+    },
+    "the library open, not scrolled": {
+      "page": 84,
+      "app": 51
+    },
+    "the library scrolled to its end": {
+      "page": 238,
+      "app": 38
+    },
+    "the library scrolled back to its start": {
+      "page": 164,
+      "app": 41
+    },
+    "the library scrolled to its end a second time": {
+      "page": 147,
+      "app": 42
+    },
+    "the library scrolled back to its start a second time": {
+      "page": 150,
+      "app": 42
+    },
+    "the library left alone for half a minute": {
+      "page": 149,
+      "app": 42
+    },
+    "the library closed again": {
+      "page": 153,
+      "app": 39
+    },
+    "one small source file open": {
+      "page": 143,
+      "app": 45
+    },
+    "the long source files open in tabs": {
+      "page": 167,
+      "app": 45
+    },
+    "a log of 8 MB open": {
+      "page": 166,
+      "app": 53
+    },
+    "the diff view of a file open": {
+      "page": 188,
+      "app": 51
+    },
+    "one film open": {
+      "page": 186,
+      "app": 51
+    },
+    "one blueprint open": {
+      "page": 163,
+      "app": 51
+    },
+    "twenty more artifacts opened one after another": {
+      "page": 186,
+      "app": 38
+    },
+    "the terminal open": {
+      "page": 180,
+      "app": 39
+    },
+    "every tab closed": {
+      "page": 182,
+      "app": 46
+    },
+    "the terminal closed": {
+      "page": 177,
+      "app": 45
+    },
+    "the library open again": {
+      "page": 172,
+      "app": 45
+    },
+    "the library closed a second time": {
+      "page": 176,
+      "app": 39
+    },
+    "round 1 of opening files and artifacts and closing them": {
+      "page": 161,
+      "app": 39
+    },
+    "round 2 of opening files and artifacts and closing them": {
+      "page": 174,
+      "app": 39
+    },
+    "round 3 of opening files and artifacts and closing them": {
+      "page": 161,
+      "app": 39
+    },
+    "round 4 of opening files and artifacts and closing them": {
+      "page": 161,
+      "app": 39
+    }
+  }
+}

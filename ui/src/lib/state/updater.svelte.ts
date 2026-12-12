@@ -15,6 +15,12 @@
 // restart (`relaunch`). On Windows it is the installing itself, because
 // the installer ends the app (`endsApp`).
 //
+// The app can have several windows, and the step ends all of them. The
+// window that makes the step asks about its own changes first, and then
+// lets every other window ask about theirs
+// (`AppState.settleOtherWindows`). The step is not made when the user
+// answers "Cancel" in any window.
+//
 // `status` says where this is:
 //   - 'idle': no newer version is known.
 //   - 'checking': the release is being asked.
@@ -125,11 +131,10 @@ class UpdaterState {
         this.progress = percent;
       });
       if (this.endsApp) {
-        const goOn = await app.settleUnsaved(
-          [...edits.unsaved],
+        const lost =
           'Codjiva closes to install the update. ' +
-            'Changes that are not saved are lost.',
-        );
+          'Changes that are not saved are lost.';
+        const goOn = await this.settleAll(lost);
         if (!goOn) return void (this.status = 'available');
       }
       await api.updateInstall();
@@ -140,16 +145,23 @@ class UpdaterState {
     }
   }
 
+  // Asks about the changes that are not saved, first in this window and
+  // then in every other window of the app. `lost` is the sentence of the
+  // question that says what happens to the changes. Returns true when the
+  // step that ends the app may go on.
+  private async settleAll(lost: string): Promise<boolean> {
+    if (!(await app.settleUnsaved([...edits.unsaved], lost))) return false;
+    return app.settleOtherWindows(lost);
+  }
+
   // Restarts the app, which then runs the installed update. With changes
   // that are not saved, the user is asked about them first, and the app is
   // not restarted when they answer "Cancel" or a file cannot be saved.
   async relaunch() {
-    const goOn = await app.settleUnsaved(
-      [...edits.unsaved],
+    const lost =
       'Codjiva restarts to use the update. ' +
-        'Changes that are not saved are lost.',
-    );
-    if (!goOn) return;
+      'Changes that are not saved are lost.';
+    if (!(await this.settleAll(lost))) return;
     try {
       await api.relaunch();
     } catch (error) {

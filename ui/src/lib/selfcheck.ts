@@ -8,6 +8,7 @@
 // is handed back to the app, which then quits.
 
 import { invoke } from '@tauri-apps/api/core';
+import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import { tick } from 'svelte';
 import { api, type NavLookup } from './ipc';
 import { nextSearchTicket } from './source-file';
@@ -1720,6 +1721,8 @@ type SelfCheckConfig = {
   storm: boolean;
   terminal: boolean;
   lsp: string | null;
+  windows: string | null;
+  memory: boolean;
 };
 
 // Measures how long the app takes to answer, from the moment it is
@@ -1792,6 +1795,10 @@ function answerProbe() {
 // milliseconds.
 const STORM_ANSWER_LIMIT = 1000;
 
+// The shell command that changes every file under `src/` of the folder it
+// runs in, as a checkout of another branch does.
+const STORM_COMMAND = `for f in src/*/*; do echo '// changed' >> "$f"; done`;
+
 // The tour for a workspace in which every file has a film (`config.storm`).
 // `probe` has been measuring since before the folder was opened.
 //
@@ -1851,10 +1858,7 @@ async function stormTour(
   probe.read();
 
   const began = performance.now();
-  const output = await api.logCommandStart(
-    `for f in src/*/*; do echo '// changed' >> "$f"; done`,
-    '',
-  );
+  const output = await api.logCommandStart(STORM_COMMAND, '');
   // The command has ended when the core says it is not running.
   let ended = false;
   while (!ended && performance.now() - began < 120000) {
@@ -2365,19 +2369,829 @@ async function terminalTour(
   await sleep(500);
 }
 
+// The tour of the windows of the app (`config.windows`).
+//
+// The tour runs in the window the app opened first, which this comment
+// calls the first window. It opens `folder` in a second window. The
+// interface of that window runs `secondWindow`, which does what the tour
+// tells it, because the tour cannot reach the page of another window.
+//
+// `restored` is true when the app started with a window for each of the
+// two folders, because they were open when it last stopped. The tour then
+// checks that each window has its folder and its layout again, and goes
+// on with the second window the app opened.
+//
+// What the tour checks, in this order:
+//   - The second window opens its folder by itself, and lists the files
+//     of that folder, while the first window lists its own.
+//   - A file that changes in one folder is told to the window of that
+//     folder, and not to the other window.
+//   - Opening a folder that another window has open brings that window to
+//     the front.
+//   - A setting that one window changes arrives in the other window. The
+//     layout does not: each window keeps its own.
+//   - With changes that are not saved in the second window, quitting the
+//     app, the system telling the app to end (macOS only) and closing
+//     that window all ask about them there, and "Cancel" keeps the window
+//     and the app.
+//   - "Do not save" closes the second window, and the folder of the first
+//     window is then the only one the next start would open.
+//   - "New window" opens a window with the welcome screen.
+async function windowsTour(
+  folder: string,
+  restored: boolean,
+  record: (
+    name: string,
+    ok: boolean,
+    detail?: string,
+    skipped?: boolean,
+  ) => void,
+  shot: (name: string) => Promise<void>,
+) {
+  type Seen = {
+    label: string;
+    folder: string | null;
+    title: string;
+    unsaved: boolean;
+    focused: boolean;
+  };
+  type Kept = { folder: string; sidebarWidth: number };
+  const windows = () => invoke<Seen[]>('selfcheck_windows');
+  const kept = () => invoke<Kept[]>('selfcheck_saved_windows');
+  const list = (seen: Seen[]) =>
+    seen.map((one) => `${one.label}: ${one.folder ?? 'no folder'}`).join(', ');
+  // Waits until `test` is true of the windows of the app, and returns the
+  // windows as they are then, or as they are after `timeout` milliseconds.
+  const untilWindows = async (
+    test: (seen: Seen[]) => boolean,
+    timeout = 20000,
+  ) => {
+    const began = performance.now();
+    for (;;) {
+      const seen = await windows();
+      if (test(seen) || performance.now() - began > timeout) return seen;
+      await sleep(150);
+    }
+  };
+
+  const first = app.workspace?.root ?? '';
+  const mine = (await windows())[0];
+  record(
+    'the first window has the name of its folder as its title',
+    !!mine &&
+      mine.folder === first &&
+      mine.title.startsWith(app.workspace?.name ?? '?'),
+    `${mine?.label}: "${mine?.title}"`,
+  );
+
+  // The changes of files that this window is told of are counted.
+  let told = 0;
+  const stopCounting = await api.onFsChanged(() => told++);
+
+  const began = performance.now();
+  if (!restored) await invoke('selfcheck_window_open', { folder });
+  const two = await untilWindows(
+    (seen) => seen.length === 2 && !!seen[1].folder,
+  );
+  const second = two[1]?.label ?? '';
+  const there = await tellWindow(second, 'state');
+  record(
+    'a second window opens the folder it was opened for',
+    two.length === 2 && !!two[1].folder && there?.root === two[1].folder,
+    `${list(two)}, after ${Math.round(performance.now() - began)} ms`,
+  );
+  if (!there) return stopCounting();
+  if (restored) {
+    const before = await kept();
+    record(
+      'the app starts with the windows that were open when it last stopped, each with its layout',
+      before.length === 2 &&
+        before[0].folder === first &&
+        before[1].folder === there.root &&
+        app.sidebarWidth === before[0].sidebarWidth &&
+        there.sidebarWidth === before[1].sidebarWidth &&
+        app.sidebarWidth !== there.sidebarWidth,
+      `first: ${app.sidebarWidth}, second: ${there.sidebarWidth}, kept: ` +
+        before.map((one) => one.sidebarWidth).join(' and '),
+    );
+  }
+  const here = app.rows.map((row) => row.entry.name).join(' ');
+  record(
+    'each window lists the files of its own folder',
+    there.root !== first && there.rows !== here && there.rows !== '',
+    `first: ${here.slice(0, 60)} | second: ${there.rows.slice(0, 60)}`,
+  );
+  await shot('70-windows-first');
+  await invoke('selfcheck_capture', {
+    name: '71-windows-second',
+    label: second,
+  });
+
+  // A file of each folder changes.
+  told = 0;
+  const edited = await tellWindow(second, 'edit');
+  await sleep(1500);
+  const afterTheirs = await tellWindow(second, 'state');
+  record(
+    'a change in the folder of the second window is told to that window only',
+    !!afterTheirs && afterTheirs.fsChanged > there.fsChanged && told === 0,
+    `${edited?.result}: second window told ${afterTheirs?.fsChanged}, first window told ${told}`,
+  );
+  const file = await firstSourceFile();
+  if (file) await invoke('selfcheck_edit_file', { relPath: file });
+  await until(() => told > 0, 5000);
+  await sleep(500);
+  const afterMine = await tellWindow(second, 'state');
+  record(
+    'a change in the folder of the first window is told to that window only',
+    told > 0 && afterMine?.fsChanged === afterTheirs?.fsChanged,
+    `${file}: first window told ${told}, second window told ${afterMine?.fsChanged}`,
+  );
+  stopCounting();
+
+  // A folder is open in one window.
+  const appInFront = document.hasFocus();
+  const focusedTheirs = await api.workspaceFocus(folder);
+  const front = await untilWindows((seen) => !!seen[1]?.focused, 3000);
+  const focusedMine = await api.workspaceFocus(first);
+  record(
+    'a folder that another window has open is not opened again, and the window that has it is asked to come to the front',
+    focusedTheirs && !focusedMine,
+    `second folder: ${focusedTheirs}, own folder: ${focusedMine}`,
+  );
+  // The operating system gives the keyboard focus to a window of the app
+  // only while the app is the one in front. When another app is in front
+  // during the tour, this check cannot be made.
+  record(
+    'the window that has the folder gets the keyboard focus',
+    !!front[1]?.focused,
+    `second window has the focus: ${front[1]?.focused}, the app was in front: ${appInFront}`,
+    !front[1]?.focused && !appInFront,
+  );
+
+  // The settings are shared, the layout is not.
+  const shown = !!app.settings?.showIgnoredFiles;
+  if (app.settings) {
+    await app.saveSettings({ ...app.settings, showIgnoredFiles: !shown });
+  }
+  await sleep(700);
+  const afterSetting = await tellWindow(second, 'state');
+  record(
+    'a setting that one window changes arrives in the other window',
+    afterSetting?.showIgnored === !shown,
+    `the first window set it to ${!shown}, the second window has ${afterSetting?.showIgnored}`,
+  );
+  app.sidebarWidth = 333;
+  await app.saveLayout();
+  await tellWindow(second, 'layout:411');
+  await sleep(700);
+  const afterLayout = await tellWindow(second, 'state');
+  const layouts = await kept();
+  record(
+    'each window keeps its own layout, also for the next start',
+    app.sidebarWidth === 333 &&
+      afterLayout?.sidebarWidth === 411 &&
+      layouts.length === 2 &&
+      layouts[0].sidebarWidth === 333 &&
+      layouts[1].sidebarWidth === 411,
+    `first: ${app.sidebarWidth}, second: ${afterLayout?.sidebarWidth}, kept: ` +
+      layouts.map((one) => one.sidebarWidth).join(' and '),
+  );
+
+  // Changes that are not saved, in the second window.
+  const typed = await tellWindow(second, 'type');
+  const dirty = await untilWindows((seen) => !!seen[1]?.unsaved, 5000);
+  record(
+    'the app knows which window holds changes that are not saved',
+    !!dirty[1]?.unsaved && !dirty[0]?.unsaved,
+    `${typed?.result}; first: ${dirty[0]?.unsaved}, second: ${dirty[1]?.unsaved}`,
+  );
+  // Waits for the question about those changes in the second window, and
+  // returns its text.
+  const question = async () => {
+    for (let tries = 0; tries < 40; tries++) {
+      const state = await tellWindow(second, 'state');
+      if (state?.prompt) return state.prompt;
+      await sleep(150);
+    }
+    return '';
+  };
+  await invoke('selfcheck_quit');
+  const quitAsks = await question();
+  await tellWindow(second, 'answer:Cancel');
+  await sleep(700);
+  const afterQuit = await windows();
+  record(
+    'quitting asks the window with changes that are not saved, and Cancel keeps the app',
+    /Save the changes to/.test(quitAsks) && afterQuit.length === 2,
+    `${quitAsks.slice(0, 60)} | ${list(afterQuit)}`,
+  );
+  // macOS tells the app to end for "Quit" in the menu of its icon in the
+  // Dock, and when the user logs out.
+  if (await invoke<boolean>('selfcheck_terminate')) {
+    const systemAsks = await question();
+    await tellWindow(second, 'answer:Cancel');
+    await sleep(700);
+    const afterSystem = await windows();
+    record(
+      'the system telling the app to end asks the window with changes that are not saved, and Cancel keeps the app',
+      /Save the changes to/.test(systemAsks) && afterSystem.length === 2,
+      `${systemAsks.slice(0, 60)} | ${list(afterSystem)}`,
+    );
+  }
+  await invoke('selfcheck_window_close', { label: second });
+  const closeAsks = await question();
+  await invoke('selfcheck_capture', { name: '72-windows-asks', label: second });
+  await tellWindow(second, 'answer:Cancel');
+  await sleep(700);
+  const afterCancel = await windows();
+  record(
+    'closing a window with changes that are not saved asks, and Cancel keeps the window',
+    /Save the changes to/.test(closeAsks) &&
+      afterCancel.length === 2 &&
+      !!afterCancel[1]?.unsaved,
+    `${closeAsks.slice(0, 60)} | ${list(afterCancel)}`,
+  );
+  await invoke('selfcheck_window_close', { label: second });
+  await question();
+  // The window is closed by this answer, so its interface may be gone
+  // before it could say that it clicked.
+  void tellWindow(second, 'answer:Do not save', 2000);
+  const one = await untilWindows((seen) => seen.length === 1, 10000);
+  await sleep(700);
+  const keptAfter = await kept();
+  record(
+    'the window closes when the user drops the changes, and the next start would not open it',
+    one.length === 1 &&
+      one[0].folder === first &&
+      keptAfter.length === 1 &&
+      keptAfter[0].folder === first,
+    `${list(one)} | kept: ${keptAfter.map((w) => w.folder).join(', ')}`,
+  );
+
+  // A new window.
+  await app.newWindow();
+  const withNew = await untilWindows((seen) => seen.length === 2, 10000);
+  const added = withNew[1]?.label ?? '';
+  const empty = await tellWindow(added, 'state');
+  record(
+    'a new window shows the welcome screen, and the first window keeps its folder',
+    withNew.length === 2 &&
+      withNew[1].folder === null &&
+      empty?.welcome === true &&
+      app.workspace?.root === first,
+    `${list(withNew)}, welcome screen: ${empty?.welcome}`,
+  );
+  await invoke('selfcheck_capture', { name: '73-windows-new', label: added });
+  await invoke('selfcheck_window_close', { label: added });
+  const last = await untilWindows((seen) => seen.length === 1, 10000);
+  record(
+    'a window without changes closes at once',
+    last.length === 1,
+    list(last),
+  );
+}
+
+// The tour for several windows that each show a folder in which every
+// file has a film (`config.storm` with `config.windows`). The first window
+// has such a folder open, and `probe` has been measuring in it since
+// before the folder was opened.
+//
+// The tour opens each folder of `folders` in a window of its own, and
+// waits until that window has listed its films. Then every file under
+// `src/` of every folder changes at the same time: the other windows are
+// told to start, and the first window runs `stormTour`. The checks say how
+// long the app took to answer in each window, and how much memory the
+// process of the app uses with one window and with all of them.
+async function stormWindowsTour(
+  folders: string[],
+  probe: ReturnType<typeof answerProbe>,
+  record: (name: string, ok: boolean, detail?: string) => void,
+) {
+  await until(() => app.artifacts.length > 0, 120000);
+  const memoryWithOne = await invoke<number | null>('selfcheck_memory');
+  const labels: string[] = [];
+  for (const folder of folders) {
+    const began = performance.now();
+    await invoke('selfcheck_window_open', { folder });
+    const label = `window-${labels.length + 2}`;
+    let films = 0;
+    let seen: WindowState | null = null;
+    while (films === 0 && performance.now() - began < 120000) {
+      seen = await tellWindow(label, 'state', 5000);
+      films = seen?.artifacts ?? 0;
+      if (films === 0) await sleep(500);
+    }
+    record(
+      `${label} opens a folder full of films`,
+      films > 0,
+      `${films} films after ${Math.round(performance.now() - began)} ms; ` +
+        `counted from the load of its page, the window was ready after ` +
+        `${seen?.readyAfter} ms and had its films after ${seen?.filmsAfter} ms`,
+    );
+    if (films > 0) labels.push(label);
+  }
+  await sleep(2000);
+  const opening = probe.read();
+  const memoryWithAll = await invoke<number | null>('selfcheck_memory');
+  record(
+    'the first window keeps answering while the other windows open their folders',
+    opening.answer < STORM_ANSWER_LIMIT && opening.pause < STORM_ANSWER_LIMIT,
+    `longest answer ${opening.answer} ms, longest pause of the page ` +
+      `${opening.pause} ms; the process of the app uses ${memoryWithOne} MB ` +
+      `with one window and ${memoryWithAll} MB with ${labels.length + 1}`,
+  );
+
+  for (const label of labels) await tellWindow(label, 'storm');
+  await stormTour(probe, record, null);
+  for (const label of labels) {
+    const state = await tellWindow(label, 'storm-read', 30000);
+    const measured = state ? JSON.parse(state.result) : null;
+    let answered = false;
+    let detail = 'the window did not answer';
+    if (measured) {
+      answered =
+        measured.answer < STORM_ANSWER_LIMIT &&
+        measured.pause < STORM_ANSWER_LIMIT &&
+        measured.stale === true;
+      detail =
+        `longest answer ${measured.answer} ms, longest pause of the page ` +
+        `${measured.pause} ms, the page was shown ${measured.shown}% of ` +
+        `the time, told of changes ${state?.fsChanged} times, film ` +
+        `stale: ${measured.stale}, git reports ${measured.git} changed files`;
+    }
+    record(
+      `${label} keeps answering while every file of every folder changes, and shows its film as stale`,
+      answered,
+      detail,
+    );
+  }
+}
+
+// What the interface of a window that the tour opened says about itself
+// (see `secondWindow`).
+type WindowState = {
+  // What the thing the window was told to do came to, in words.
+  result: string;
+  // The folder that is open in the window, and the names of the entries
+  // its tree lists, separated by spaces.
+  root: string | null;
+  rows: string;
+  // True when the window shows the welcome screen.
+  welcome: boolean;
+  // How many times the window was told that files of its folder changed.
+  fsChanged: number;
+  showIgnored: boolean;
+  sidebarWidth: number;
+  // How many files have changes that are not saved.
+  unsaved: number;
+  // The text of the question that is on screen, or '' when none is.
+  prompt: string;
+  // How many films and visuals the folder of the window has.
+  artifacts: number;
+  // How long after the page of the window was loaded the window was ready
+  // for the tour, in milliseconds. Its folder was open by then.
+  readyAfter: number;
+  // How long after the page of the window was loaded the window was seen
+  // to have its films and visuals, in milliseconds. 0 while it has none.
+  filmsAfter: number;
+};
+
+// How many things the tour has told other windows to do. Each has its
+// number, so that a window does each of them once.
+let toldWindows = 0;
+
+// Tells the window `label` to do `what` (see `secondWindow` for what that
+// can be), and returns what the window says about itself afterwards.
+// Returns null when the window has not answered within `timeout`
+// milliseconds.
+//
+// The tour and the other window reach each other through notes that the
+// app keeps (`selfcheck_note_set` in src-tauri/src/selfcheck.rs). The tour
+// writes the note `ask:<label>` with a number and `what`. The window
+// writes the note `done:<label>` with the same number and its state.
+async function tellWindow(
+  label: string,
+  what: string,
+  timeout = 15000,
+): Promise<WindowState | null> {
+  const number = ++toldWindows;
+  await invoke('selfcheck_note_set', {
+    key: `ask:${label}`,
+    value: JSON.stringify({ number, what }),
+  });
+  const began = performance.now();
+  while (performance.now() - began < timeout) {
+    const note = await invoke<string | null>('selfcheck_note_get', {
+      key: `done:${label}`,
+    });
+    const done = note ? JSON.parse(note) : null;
+    if (done?.number === number) return done.state as WindowState;
+    await sleep(100);
+  }
+  return null;
+}
+
+// The first file of the tree that holds code or text, by its path. The
+// folders of the tree are opened one after the other until one is found.
+// Returns null when none is found.
+async function firstSourceFile(): Promise<string | null> {
+  for (let guard = 0; guard < 6; guard++) {
+    const file = app.rows.find(
+      (row) =>
+        row.entry.kind === 'file' &&
+        /\.(go|rs|ts|js|py|cpp|c|h|java|md)$/i.test(row.entry.name),
+    );
+    if (file) return file.entry.relPath;
+    const dir = app.rows.find(
+      (row) => row.entry.kind === 'dir' && !row.expanded,
+    );
+    if (!dir) return null;
+    await app.toggleDir(dir.entry.relPath);
+  }
+  return null;
+}
+
+// Shows the source of the file at `path`, clicks behind the end of its
+// first line and types `typed` there, as a user does. Returns whether the
+// file then has changes that are not saved.
+async function typeInSource(path: string, typed: string): Promise<boolean> {
+  await app.selectFile(path);
+  await app.setTab('source');
+  const row = await until(() =>
+    document.querySelector<HTMLElement>('.source-line[data-line="1"]'),
+  );
+  const code = row?.querySelector('.source-text');
+  if (!row || !code) return false;
+  const box = code.getBoundingClientRect();
+  const at = {
+    bubbles: true,
+    cancelable: true,
+    button: 0,
+    detail: 1,
+    clientX: box.right + 6,
+    clientY: box.top + box.height / 2,
+  };
+  window.getSelection()?.removeAllRanges();
+  for (const kind of ['mousedown', 'mouseup', 'click'])
+    row.dispatchEvent(new MouseEvent(kind, at));
+  const field = await until(
+    () => document.querySelector<HTMLTextAreaElement>('.source-field'),
+    5000,
+  );
+  if (!field) return false;
+  for (const character of typed) {
+    field.value += character;
+    field.setSelectionRange(field.value.length, field.value.length);
+    field.dispatchEvent(
+      new InputEvent('input', {
+        bubbles: true,
+        inputType: 'insertText',
+        data: character,
+      }),
+    );
+    await sleep(20);
+  }
+  return !!(await until(() => edits.unsaved.has(path), 3000));
+}
+
+// Runs in a window that the tour opened (see `windowsTour`). It does what
+// the tour tells it, one thing after the other, and writes what the
+// window is like after each (see `tellWindow`). It runs until the window
+// is closed.
+//
+// What the tour can tell the window to do:
+//   - `state`: nothing.
+//   - `edit`: change the first source file of the folder on disk.
+//   - `type`: type into the first source file of the folder, without
+//     saving.
+//   - `layout:<width>`: make the sidebar `width` pixels wide and save the
+//     layout.
+//   - `answer:<label>`: click the button `label` of the question on
+//     screen.
+//   - `storm`: show the film of a file under `src/`, start a command
+//     that changes every file under `src/` of the folder, and start
+//     measuring how long the app takes to answer in this window (see
+//     `answerProbe`). The window does not wait for the command to end.
+//   - `storm-read`: stop measuring. The result is what was measured,
+//     whether the film on screen is shown as stale, and how many changed
+//     files git reports, as JSON.
+async function secondWindow(label: string) {
+  let fsChanged = 0;
+  await api.onFsChanged(() => fsChanged++);
+  let probe: ReturnType<typeof answerProbe> | null = null;
+  // The id of the film that `storm` put on screen.
+  let stormFilm = '';
+  const readyAfter = Math.round(performance.now());
+  let filmsAfter = 0;
+  const state = (result: string): WindowState => ({
+    result,
+    root: app.workspace?.root ?? null,
+    rows: app.rows.map((row) => row.entry.name).join(' '),
+    welcome: !!document.querySelector('.welcome'),
+    fsChanged,
+    showIgnored: !!app.settings?.showIgnoredFiles,
+    sidebarWidth: app.sidebarWidth,
+    unsaved: edits.unsaved.size,
+    prompt: text('.dialog.prompt'),
+    artifacts: app.artifacts.length,
+    readyAfter,
+    filmsAfter,
+  });
+  const act = async (what: string): Promise<string> => {
+    if (what === 'state') return 'nothing to do';
+    if (what === 'storm') {
+      // The film of a file under `src/` is put on screen first, as
+      // `stormTour` does. The app watches the folder of that file then,
+      // and checks that film for being stale.
+      const film = app.artifacts.find((one) =>
+        one.subject[0]?.startsWith('src/'),
+      );
+      if (!film) return 'no film of a file under src/';
+      stormFilm = film.id;
+      await app.selectFile(film.subject[0]);
+      await sleep(1500);
+      probe = answerProbe();
+      await api.logCommandStart(STORM_COMMAND, '');
+      return 'started';
+    }
+    if (what === 'storm-read') {
+      const measured = await probe?.stop();
+      const film = app.artifacts.find((one) => one.id === stormFilm);
+      return JSON.stringify({
+        ...measured,
+        stale: film?.stale ?? null,
+        git: app.gitEntries.length,
+      });
+    }
+    if (what === 'edit') {
+      const file = await firstSourceFile();
+      if (!file) return 'no source file';
+      await invoke('selfcheck_edit_file', { relPath: file });
+      return `changed ${file}`;
+    }
+    if (what === 'type') {
+      const file = await firstSourceFile();
+      if (!file) return 'no source file';
+      const dirty = await typeInSource(file, ' // typed by the self-check');
+      return `typed into ${file}, not saved: ${dirty}`;
+    }
+    if (what.startsWith('layout:')) {
+      app.sidebarWidth = Number(what.slice('layout:'.length));
+      await app.saveLayout();
+      return 'layout saved';
+    }
+    if (what.startsWith('answer:')) {
+      const wanted = what.slice('answer:'.length);
+      const buttons = document.querySelectorAll<HTMLElement>(
+        '.dialog.prompt button',
+      );
+      const button = [...buttons].find(
+        (one) => one.textContent?.trim() === wanted,
+      );
+      button?.click();
+      return button ? `clicked ${wanted}` : `no button ${wanted}`;
+    }
+    return `unknown: ${what}`;
+  };
+
+  // The folder the window was opened for is open, and its tree is listed,
+  // before the window does the first thing it is told.
+  await until(() => !app.starting, 30000);
+  let done = 0;
+  for (;;) {
+    if (filmsAfter === 0 && app.artifacts.length > 0)
+      filmsAfter = Math.round(performance.now());
+    const note = await invoke<string | null>('selfcheck_note_get', {
+      key: `ask:${label}`,
+    });
+    const asked = note ? JSON.parse(note) : null;
+    if (asked && asked.number !== done) {
+      done = asked.number;
+      const result = await act(asked.what).catch(
+        (error: any) => `failed: ${error?.message ?? String(error)}`,
+      );
+      await tick();
+      await invoke('selfcheck_note_set', {
+        key: `done:${label}`,
+        value: JSON.stringify({ number: done, state: state(result) }),
+      });
+    }
+    await sleep(100);
+  }
+}
+
+// How long `memoryTour` waits after a step before it records the time of
+// the step, in milliseconds, so that the work the step started has ended
+// when the memory is read.
+const MEMORY_SETTLE = 6000;
+// How long `memoryTour` waits after each scroll of the library, in
+// milliseconds. It is long enough for the thumbnails of the rows that came
+// into view to load.
+const LIBRARY_STEP_MS = 600;
+
+// How many thumbnail frames the library list has in the page, and how many
+// of its rows are in view. A row is in view when a part of it is inside
+// the box of the list.
+function libraryFrames(list: HTMLElement) {
+  const box = list.getBoundingClientRect();
+  let rowsInView = 0;
+  for (const row of list.querySelectorAll('.lib-item')) {
+    const rect = row.getBoundingClientRect();
+    if (rect.bottom > box.top && rect.top < box.bottom) rowsInView++;
+  }
+  return { frames: list.querySelectorAll('iframe').length, rowsInView };
+}
+
+// Scrolls the library list to its end, or to its start with `down` false,
+// by the height of the list every LIBRARY_STEP_MS, as a user who looks at
+// every row does. Returns the largest number of thumbnail frames that the
+// list had in the page beyond the number of its rows in view, which is 0
+// when only rows in view have a frame.
+async function scrollLibrary(down: boolean): Promise<number> {
+  let mostBeyondView = 0;
+  // The list is at its end when two scrolls in a row did not move it. One
+  // is not enough, because the list adds rows after a scroll near its end.
+  let notMoved = 0;
+  while (notMoved < 2) {
+    const list = document.querySelector<HTMLElement>('.lib-list');
+    if (!list) break;
+    const before = list.scrollTop;
+    let step = list.clientHeight;
+    if (!down) step = -step;
+    list.scrollTop = before + step;
+    await sleep(LIBRARY_STEP_MS);
+    if (list.scrollTop === before) notMoved++;
+    else notMoved = 0;
+    const { frames, rowsInView } = libraryFrames(list);
+    mostBeyondView = Math.max(mostBeyondView, frames - rowsInView);
+  }
+  return mostBeyondView;
+}
+
+// The tour for measuring memory (`config.memory`), for a folder made by
+// scripts/memory-workspace.py. It does what a user does, one step after
+// another: it opens the folder, scrolls the library over all its rows four
+// times, opens source files, a log, a diff, films and blueprints and the
+// terminal, and closes them all again, several times.
+//
+// The tour measures nothing itself. After each step it waits MEMORY_SETTLE
+// milliseconds and records a check named `memory: ` and the name of the
+// step. The detail of that check is the time, in milliseconds since 1970.
+// scripts/selfcheck.sh has scripts/memory-sample.py write down the memory
+// of the app's processes meanwhile, and scripts/memory-report.py looks up
+// the memory at the time of each step. The names of the steps are the keys
+// of scripts/memory-baseline.json, so that file is written again when a
+// step gets another name.
+//
+// The tour also checks that the library has a thumbnail frame only for
+// rows that are in view, at every scroll.
+async function memoryTour(
+  workspace: string,
+  record: (name: string, ok: boolean, detail?: string) => void,
+) {
+  const step = async (name: string) => {
+    await sleep(MEMORY_SETTLE);
+    record(`memory: ${name}`, true, String(Date.now()));
+  };
+  await step('the welcome screen');
+
+  app.libraryOpen = false;
+  await app.openWorkspace(workspace);
+  await until(() => app.rows.length > 0);
+  const artifacts = await until(() => app.artifacts.length > 0, 30000);
+  record(
+    'the folder of the memory tour opens with its artifacts',
+    !!artifacts,
+    `${app.artifacts.length} artifacts`,
+  );
+  await step('the folder open, the library closed');
+
+  app.libraryOpen = true;
+  await step('the library open, not scrolled');
+  const list = document.querySelector<HTMLElement>('.lib-list');
+  let atStart = { frames: 0, rowsInView: 0 };
+  if (list) atStart = libraryFrames(list);
+  record(
+    'the rows of the library that are in view have thumbnails',
+    atStart.frames > 0 && atStart.frames <= atStart.rowsInView,
+    `${atStart.frames} frames, ${atStart.rowsInView} rows in view`,
+  );
+
+  let mostBeyondView = await scrollLibrary(true);
+  const rowsAtEnd = document.querySelectorAll('.lib-item').length;
+  await step('the library scrolled to its end');
+  mostBeyondView = Math.max(mostBeyondView, await scrollLibrary(false));
+  await step('the library scrolled back to its start');
+  mostBeyondView = Math.max(mostBeyondView, await scrollLibrary(true));
+  await step('the library scrolled to its end a second time');
+  mostBeyondView = Math.max(mostBeyondView, await scrollLibrary(false));
+  await step('the library scrolled back to its start a second time');
+  record(
+    'the library has a thumbnail frame only for rows in view while it is scrolled over all its rows',
+    mostBeyondView <= 0 && rowsAtEnd === app.artifacts.length,
+    `${mostBeyondView} frames beyond the rows in view, ${rowsAtEnd} rows at the end`,
+  );
+  await sleep(30000);
+  await step('the library left alone for half a minute');
+  app.libraryOpen = false;
+  await step('the library closed again');
+
+  await app.selectFile('src/d00/f0000.go');
+  await app.setTab('source');
+  await step('one small source file open');
+
+  // The long source files are the files of the folder `long`.
+  await app.toggleDir('long');
+  const inLong = (path: string) => path.startsWith('long/');
+  await until(() => app.rows.some((row) => inLong(row.entry.relPath)));
+  const long = app.rows
+    .map((row) => row.entry.relPath)
+    .filter((path) => inLong(path));
+  const openLongFiles = async () => {
+    for (const path of long) {
+      await app.selectFile(path);
+      await app.setTab('source');
+      await sleep(1500);
+    }
+  };
+  await openLongFiles();
+  await step('the long source files open in tabs');
+
+  await app.selectFile('big.log');
+  await sleep(2000);
+  await step('a log of 8 MB open');
+  await app.openDiff(long[0]);
+  await step('the diff view of a file open');
+
+  const film = app.artifacts.find((one) => one.kind === 'film');
+  const blueprint = app.artifacts.find((one) => one.kind === 'visual');
+  if (film) await app.openArtifact(film);
+  await step('one film open');
+  if (blueprint) await app.openArtifact(blueprint);
+  await step('one blueprint open');
+  for (const artifact of app.artifacts.slice(20, 40)) {
+    await app.openArtifact(artifact);
+    await sleep(1500);
+  }
+  await step('twenty more artifacts opened one after another');
+
+  app.toggleTerminal();
+  await step('the terminal open');
+  const closeEveryTab = async () => {
+    for (const file of [...app.openFiles])
+      await app.closeOpenFile(file.path, true);
+  };
+  await closeEveryTab();
+  await step('every tab closed');
+  app.dockOpen = false;
+  await step('the terminal closed');
+  app.libraryOpen = true;
+  await step('the library open again');
+  app.libraryOpen = false;
+  await step('the library closed a second time');
+
+  // The same use four times over. Memory that is higher after every round
+  // is memory the app does not give back.
+  for (let round = 1; round <= 4; round++) {
+    await openLongFiles();
+    if (film) await app.openArtifact(film);
+    await sleep(1500);
+    if (blueprint) await app.openArtifact(blueprint);
+    await sleep(1500);
+    await closeEveryTab();
+    await step(
+      `round ${round} of opening files and artifacts and closing them`,
+    );
+  }
+}
+
 // Starts the tour if the app was started for a self-check. Returns true if
-// it was, without waiting for the tour to end.
+// it was, without waiting for the tour to end. In a window that the tour
+// opened, it starts what such a window does for the tour (`secondWindow`),
+// and returns true as well.
 export async function runSelfCheckIfAsked(): Promise<boolean> {
   const config = await invoke<SelfCheckConfig | null>('selfcheck_config');
-  if (!config) return false;
-  void runSelfCheck(config);
-  return true;
+  if (config) {
+    void runSelfCheck(config);
+    return true;
+  }
+  const second = await invoke<boolean>('selfcheck_second');
+  if (second) void secondWindow(getCurrentWebviewWindow().label);
+  return second;
 }
 
 async function runSelfCheck(config: SelfCheckConfig): Promise<void> {
   const checks: Check[] = [];
-  const record = (name: string, ok: boolean, detail?: string) => {
-    checks.push({ name, ok, detail });
+  // With `skipped` true, the check could not be carried out, and does not
+  // fail the tour.
+  const record = (
+    name: string,
+    ok: boolean,
+    detail?: string,
+    skipped?: boolean,
+  ) => {
+    checks.push({ name, ok, skipped, detail });
   };
   const shot = async (name: string) => {
     try {
@@ -2414,10 +3228,26 @@ async function runSelfCheck(config: SelfCheckConfig): Promise<void> {
     );
     await shot('01-welcome');
 
-    if (config.workspace && config.terminal) {
+    if (config.workspace && config.windows && config.storm) {
+      await until(() => document.visibilityState === 'visible', 10000);
+      const probe = answerProbe();
+      await app.openWorkspace(config.workspace);
+      await stormWindowsTour(config.windows.split(','), probe, record);
+    } else if (config.workspace && config.windows) {
+      await until(() => document.visibilityState === 'visible', 10000);
+      // The app starts with this folder open when it was open in the
+      // first window the last time the app stopped.
+      const restored = !!last && app.workspace?.root === last;
+      if (!restored) await app.openWorkspace(config.workspace);
+      await until(() => (app.rows.length > 0 ? app.rows : null));
+      await windowsTour(config.windows, restored, record, shot);
+    } else if (config.workspace && config.terminal) {
       await until(() => document.visibilityState === 'visible', 10000);
       await app.openWorkspace(config.workspace);
       await terminalTour(record, shot);
+    } else if (config.workspace && config.memory) {
+      await until(() => document.visibilityState === 'visible', 10000);
+      await memoryTour(config.workspace, record);
     } else if (config.workspace && config.lsp) {
       await until(() => document.visibilityState === 'visible', 10000);
       const probe = answerProbe();
@@ -2603,12 +3433,17 @@ async function runSelfCheck(config: SelfCheckConfig): Promise<void> {
   }
 
   const ok = checks.every((c) => c.ok || c.skipped);
-  await invoke('selfcheck_done', {
-    report: {
-      ok,
-      platform: app.info?.platform,
-      userAgent: navigator.userAgent,
-      checks,
-    },
-  });
+  const report = {
+    ok,
+    platform: app.info?.platform,
+    userAgent: navigator.userAgent,
+    checks,
+  };
+  // The tour of the windows ends by closing every window, this one too,
+  // and the app checks what it does without a window.
+  if (config.workspace && config.windows && !config.storm) {
+    await invoke('selfcheck_close_all', { report });
+    return;
+  }
+  await invoke('selfcheck_done', { report });
 }

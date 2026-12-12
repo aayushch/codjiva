@@ -23,7 +23,12 @@
   // The update notice is at the left of the agent status while a newer
   // version of the app waits, is being installed, is ready or failed to
   // install. Its button does the next step: install, restart, or try again.
+  //
+  // The button that opens a new window is shown on Windows and Linux. On
+  // macOS the File menu of the menu bar has "New Window", and Windows and
+  // Linux have no menu bar.
   const mac = $derived(app.info?.platform === 'macos' && !app.theater);
+  const hasMenuBar = $derived(app.info?.platform === 'macos');
   // The modifier keys as each system writes them, for the labels of the
   // buttons.
   const cmd = $derived(app.info?.platform === 'macos' ? '⌘' : 'Ctrl+');
@@ -130,6 +135,14 @@
         aria-pressed={app.inspectorOpen}
         onclick={() => (app.inspectorOpen = !app.inspectorOpen)}
         ><Icon name="inspector" /></button
+      >
+    {/if}
+    {#if !hasMenuBar}
+      <button
+        class="tb-btn tip-end"
+        data-tip="New window ({cmd}{shift}N)"
+        aria-label="New window"
+        onclick={() => app.newWindow()}><Icon name="window-new" /></button
       >
     {/if}
     <button

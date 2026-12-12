@@ -134,10 +134,14 @@ input[type='range'] {
 .side-head .grow {
   flex: 1;
 }
+/* The names in the tree cannot be selected as text, because pressing a row
+   and moving the pointer drags the row (see FileTree.svelte). */
 .tree {
   flex: 1;
   overflow: auto;
   padding: 4px 0 12px;
+  user-select: none;
+  -webkit-user-select: none;
 }
 .row {
   height: calc(26px * var(--ui-scale));
@@ -158,6 +162,37 @@ input[type='range'] {
   background: var(--shell-button);
   border-left-color: var(--main);
   color: var(--second);
+}
+/* Dragging a row of the file tree into a folder (see FileTree.svelte). The
+   dragged row is pale. The row of the folder it would be moved into has the
+   class `drop`. The tree has the class `drop-root` while it would be moved
+   into the workspace folder. `.tree-drag` is the name that follows the
+   pointer. It takes no pointer events, so the row under it can be found. */
+.row.dragged {
+  opacity: 0.5;
+}
+.row.drop {
+  background: var(--cyandim);
+  color: var(--second);
+}
+.tree.drop-root {
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.tree-drag {
+  position: fixed;
+  z-index: 60;
+  max-width: 260px;
+  padding: 2px 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background: var(--shell-bar);
+  border: 1px solid var(--shell-border);
+  border-radius: var(--radius-s);
+  box-shadow: 0 6px 16px var(--drop);
+  color: var(--second);
+  font-size: calc(12px * var(--ui-scale));
+  pointer-events: none;
 }
 .row .chev {
   width: 12px;

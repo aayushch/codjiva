@@ -364,7 +364,7 @@ pub fn read(ws: &Workspace, id: &str) -> Result<Thread> {
     })
 }
 
-fn save(ws: &Workspace, thread: &Thread) -> Result<()> {
+pub(crate) fn save(ws: &Workspace, thread: &Thread) -> Result<()> {
     util::write_json(&file_of(ws, &thread.id)?, thread)
 }
 
@@ -388,7 +388,7 @@ fn view(ws: &Workspace, thread: Thread) -> ThreadView {
 /// Every thread of the workspace as it is kept on disk, the one that was
 /// added to last first. A file in the folder that cannot be read as a thread
 /// is left out.
-fn stored(ws: &Workspace) -> Vec<Thread> {
+pub(crate) fn stored(ws: &Workspace) -> Vec<Thread> {
     let mut found: Vec<Thread> = std::fs::read_dir(threads_dir(ws))
         .into_iter()
         .flatten()

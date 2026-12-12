@@ -26,7 +26,12 @@ export type RecentWorkspace = { path: string; name: string; openedAt: string };
 // the folder. `path` is what the tab stands for, `view` is the view of it
 // that was showing, such as `visual` or `source`, and `line` is the line the
 // source view was at, or null.
-export type SessionTab = { path: string; view: string; line: number | null };
+export type SessionTab = {
+  path: string;
+  view: string;
+  line: number | null;
+  colour?: string | null;
+};
 // A line of a file that the user bookmarked in the source view: the number
 // of the line, counted from 1, and the code that was on it, which is used to
 // find the line again after the file changed.
@@ -836,6 +841,11 @@ export type Settings = {
   // columns are inside one scrolling element. With false each column is a
   // scrolling element of its own (see DiffView.svelte).
   diffScrollAsOne: boolean;
+  // The colours of removed and added lines in the diff view. With
+  // 'red-green' removed lines are red and added lines are green. With
+  // 'blue-orange' removed lines are orange and added lines are blue, which
+  // people who see red and green alike can tell apart.
+  diffColours: 'red-green' | 'blue-orange';
   // The line break the source view writes when it saves a file whose own
   // lines do not decide it: a file with both kinds of line break, or with
   // none. 'git' asks git (see `gitLineEnding`), 'lf' is a line feed and
@@ -1948,18 +1958,61 @@ export type ValidateRequest = {
 // `message` is a full sentence for the user.
 export type AppError = { code: string; message: string; detail?: string };
 
+// What `Api.onUnsavedAsked` gives its handler. `token` names the question,
+// for the answer the interface gives with `Api.unsavedSettled`. `lost` is
+// the sentence of the question that says what happens to the changes, or
+// null for the usual sentence.
+export interface UnsavedAsk {
+  token: string;
+  lost: string | null;
+}
+
 // Everything the interface can ask the core to do. Two implementations exist:
 // one that calls the Tauri commands, and an in-memory one for running the
 // interface in a plain browser.
+//
+// The app can have several windows, each with a folder of its own. Every
+// method works with the folder of the window the interface runs in, and
+// every `on…` method calls its handler for what happens in that window.
+// What got the new path of a file or folder that was moved or renamed.
+export type Relocated = {
+  // How many artifacts and how many discussions name the new path now.
+  artifacts: number;
+  threads: number;
+  // For every artifact that has another id now: the id it had, and the id
+  // it has now. The id of an artifact is made from the path of its file.
+  ids: Record<string, string>;
+  // The titles of the artifacts that still name the old path, because the
+  // new path already has an artifact of the same kind.
+  kept: string[];
+};
+
+// What `Api.entryMove` answers with: the path the file or folder has now,
+// and what followed it there. `problem` says why the artifacts and
+// discussions still name the old path, when writing the new one failed.
+export type Moved = {
+  path: string;
+  followed: Relocated;
+  problem: string | null;
+};
+
 export interface Api {
   appInfo(): Promise<AppInfo>;
   pickFolder(): Promise<string | null>;
   workspaceOpen(path: string): Promise<WorkspaceInfo>;
   workspaceClose(): Promise<void>;
   workspaceRecent(): Promise<RecentWorkspace[]>;
-  // The path of the folder that was open when the app last stopped, or null
-  // when the user had closed the folder or the folder no longer exists.
+  // The path of the folder this window opens when its interface starts, or
+  // null when it starts with the welcome screen. The app opens a window
+  // for each folder that was open when it last stopped.
   workspaceLast(): Promise<string | null>;
+  // Brings the window to the front that has the folder at `path` open,
+  // when that is another window than this one, and answers whether there
+  // is such a window. A folder is open in one window at a time, so the
+  // interface does not open the folder when the answer is true.
+  workspaceFocus(path: string): Promise<boolean>;
+  // Opens a new window of the app, which shows the welcome screen.
+  windowNew(): Promise<void>;
   // The file tabs that were open in the open workspace when it was last
   // used, and keeping the ones that are open now for the next time.
   workspaceSessionGet(): Promise<WorkspaceSession>;
@@ -2321,10 +2374,39 @@ export interface Api {
   // Stops the .gitignore question for this workspace. It changes neither
   // .gitignore nor `gitignoreChoice`.
   gitignoreStopAsking(): Promise<StoreStatus>;
+  // The settings. All windows share them, except `layout`, which every
+  // window has for itself. `onSettingsChanged` calls `handler` with the
+  // new settings when another window saved them. Returns a function that
+  // stops it.
   settingsGet(): Promise<Settings>;
   settingsSet(settings: Settings): Promise<Settings>;
+  onSettingsChanged(handler: (settings: Settings) => void): Promise<() => void>;
   openExternal(relPath: string, line?: number): Promise<void>;
   reveal(relPath: string): Promise<void>;
+  // Moves a file or folder of the workspace into the folder `toDir` of the
+  // workspace. `toDir` is empty for the workspace folder itself. Nothing is
+  // overwritten: when `toDir` has a file or folder of the same name, the
+  // call fails with the code `exists`. The artifacts and the discussions
+  // of what was moved get its new path, and the answer says which.
+  entryMove(relPath: string, toDir: string): Promise<Moved>;
+  // The files that the file `path`, which artifacts name and which is
+  // gone, may be now: the files with the same name and the same content
+  // that `path` had when an artifact was last made of it.
+  artifactFileCandidates(path: string): Promise<string[]>;
+  // Makes the artifacts and the discussions that name the file or folder
+  // `from`, which is gone, name `to` instead. `from` has a slash at its
+  // end for a folder. Fails with the code `still_there` when `from` is
+  // there, `not_found` when `to` is not, and `wrong_kind` when one is a
+  // file and the other a folder.
+  artifactLocate(from: string, to: string): Promise<Relocated>;
+  // Lets the user choose a file of the open workspace in a dialog of the
+  // operating system, or a folder with `folder` true, and answers with
+  // its path inside the workspace. Null when the user chose nothing. Fails
+  // with the code `outside_workspace` for a choice outside the workspace.
+  pickInWorkspace(folder: boolean): Promise<string | null>;
+  // Moves a file or folder of the workspace to the trash of the operating
+  // system. A folder goes there with everything in it.
+  entryTrash(relPath: string): Promise<void>;
   setFullscreen(on: boolean): Promise<void>;
   // Sets the theme of the window itself. `null` follows the operating system.
   setWindowTheme(theme: 'light' | 'dark' | null): Promise<void>;
@@ -2399,15 +2481,28 @@ export interface Api {
   // Calls `handler` whenever a syntax file or the list of associations
   // changed, also when the user saved a syntax file in another program.
   onSyntaxChanged(handler: () => void): Promise<() => void>;
-  // `unsavedSet` tells the app whether the interface holds changes of
-  // files that are not saved. While it does, closing the window or
-  // quitting does not end the app. `onQuitAsked` then calls `handler`, the
-  // interface asks the user about the changes, and `quitNow` ends the app.
+  // `unsavedSet` tells the app whether the interface of this window holds
+  // changes of files that are not saved. While it does, the app does not
+  // close the window, and does not end, before the user was asked about
+  // them.
+  //
+  // `onUnsavedAsked` calls `handler` when the app wants to close this
+  // window or to end. The interface asks the user about the changes and
+  // answers with `unsavedSettled`: `goOn` is true when the user saved the
+  // changes or chose to drop them, and false when they must be kept.
+  //
+  // `unsavedSettleOthers` asks every other window in the same way, with
+  // `lost` as the sentence that says what happens to the changes. It
+  // answers true when every one of them may be closed. The interface calls
+  // it before a step of its own that ends the app, such as a restart for
+  // an update.
   unsavedSet(unsaved: boolean): Promise<void>;
-  quitNow(): Promise<void>;
-  onQuitAsked(handler: () => void): Promise<() => void>;
+  onUnsavedAsked(handler: (ask: UnsavedAsk) => void): Promise<() => void>;
+  unsavedSettled(token: string, goOn: boolean): Promise<void>;
+  unsavedSettleOthers(lost: string): Promise<boolean>;
   // Calls `handler` when the user chooses "Open Folder…" in the File menu of
-  // the menu bar, which only macOS has. Returns a function that stops it.
+  // the menu bar, which only macOS has, while this window is in front.
+  // Returns a function that stops it.
   onMenuOpenFolder(handler: () => void): Promise<() => void>;
   // The address the sandboxed frame loads for a path served by the app, such as
   // `artifact/<id>/<version>`.

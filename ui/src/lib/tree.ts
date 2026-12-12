@@ -39,6 +39,20 @@ export function parentOf(relPath: string): string {
   return cut < 0 ? '' : relPath.slice(0, cut);
 }
 
+// True when `path` is the file or folder `entry`, or is inside the folder
+// `entry`. `entry` is written without a slash at its end. `path` can be the
+// path of a folder with a slash at its end, as a file tab has it.
+export function isAt(path: string, entry: string): boolean {
+  return path === entry || path.startsWith(entry + '/');
+}
+
+// The path that `path` has after the file or folder `from` became `to`.
+// A path that is neither `from` nor inside it is returned as it is.
+export function movedPath(path: string, from: string, to: string): string {
+  if (!isAt(path, from)) return path;
+  return to + path.slice(from.length);
+}
+
 // Every folder above a path, outermost first: "a/b/c.txt" gives ["a", "a/b"].
 export function ancestorsOf(relPath: string): string[] {
   const parts = relPath.split('/').slice(0, -1);

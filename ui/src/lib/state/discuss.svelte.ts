@@ -494,3 +494,4 @@ export const discuss = new DiscussState();
 // `app` asks this when the user goes to another file, to know whether the
 // open discussion stays (see `openTalkPinned` in app.svelte.ts).
 app.openTalkPinned = () => discuss.openIsPinned();
+app.reloadThreads = () => void discuss.reload();

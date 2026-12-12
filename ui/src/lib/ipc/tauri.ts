@@ -2,7 +2,8 @@
 // Tauri command.
 
 import { Channel, invoke as send, type InvokeArgs } from '@tauri-apps/api/core';
-import { listen } from '@tauri-apps/api/event';
+import type { EventCallback } from '@tauri-apps/api/event';
+import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import type {
@@ -15,8 +16,10 @@ import type {
   JobEvent,
   LspReport,
   NavRefsEvent,
+  Settings,
   TerminalOpened,
   TextSearchEvent,
+  UnsavedAsk,
   ValidateRequest,
   FileWatches,
 } from './types';
@@ -32,8 +35,9 @@ import { Lane } from './lane';
 // `workspace_open` opened, and `workspace_session_set` writes the file
 // that `workspace_session_get` reads.
 //
-// `quit_now` is in the list so that the app ends after the calls that were
-// asked for before it, such as the last `workspace_session_set`.
+// `unsaved_settled` is in the list so that the app closes the window, or
+// ends, after the calls that were asked for before it, such as the last
+// `workspace_session_set`.
 const IN_ORDER = new Set([
   'artifact_delete',
   'artifact_detail',
@@ -53,7 +57,6 @@ const IN_ORDER = new Set([
   'guard_revert',
   'nav_symbols',
   'open_external',
-  'quit_now',
   'reveal',
   'settings_set',
   'store_ensure',
@@ -67,6 +70,7 @@ const IN_ORDER = new Set([
   'syntax_text',
   'thread_delete',
   'tree_children',
+  'unsaved_settled',
   'workspace_close',
   'workspace_last',
   'workspace_open',
@@ -90,6 +94,15 @@ function invoke<T>(command: string, args?: InvokeArgs): Promise<T> {
   );
 }
 
+// Calls `handler` for the event `event` when the Rust side sends it to this
+// window, or to all windows. The app can have several windows, and an
+// event about a folder is sent only to the window that shows the folder
+// (`windows::tell` in src-tauri/src/windows.rs). Returns a function that
+// stops the calls.
+function listen<T>(event: string, handler: EventCallback<T>) {
+  return getCurrentWebviewWindow().listen<T>(event, handler);
+}
+
 let platform = '';
 // The update the last `updateCheck` found, which `updateInstall` installs.
 let foundUpdate: Update | null = null;
@@ -110,6 +123,8 @@ export const tauriApi: Api = {
     return typeof picked === 'string' ? picked : null;
   },
   workspaceOpen: (path) => invoke('workspace_open', { path }),
+  workspaceFocus: (path) => invoke('workspace_focus', { path }),
+  windowNew: () => invoke('window_new'),
   workspaceClose: () => invoke('workspace_close'),
   workspaceRecent: () => invoke('workspace_recent'),
   workspaceLast: () => invoke('workspace_last'),
@@ -244,6 +259,18 @@ export const tauriApi: Api = {
   settingsSet: (settings) => invoke('settings_set', { settings }),
   openExternal: (relPath, line) => invoke('open_external', { relPath, line }),
   reveal: (relPath) => invoke('reveal', { relPath }),
+  entryMove: (relPath, toDir) => invoke('entry_move', { relPath, toDir }),
+  artifactFileCandidates: (path) =>
+    invoke('artifact_file_candidates', { path }),
+  artifactLocate: (from, to) => invoke('artifact_locate', { from, to }),
+  async pickInWorkspace(folder) {
+    let title = 'Choose the file';
+    if (folder) title = 'Choose the folder';
+    const picked = await open({ directory: folder, multiple: false, title });
+    if (typeof picked !== 'string') return null;
+    return invoke<string>('workspace_relative', { path: picked });
+  },
+  entryTrash: (relPath) => invoke('entry_trash', { relPath }),
   setFullscreen: (on) => getCurrentWindow().setFullscreen(on),
   setWindowTheme: (theme) => getCurrentWindow().setTheme(theme),
   agentsDetect: (refresh) => invoke('agents_detect', { refresh }),
@@ -373,9 +400,17 @@ export const tauriApi: Api = {
     return listen('syntax-changed', () => handler());
   },
   unsavedSet: (unsaved) => invoke('unsaved_set', { unsaved }),
-  quitNow: () => invoke('quit_now'),
-  async onQuitAsked(handler) {
-    return listen('quit-asked', () => handler());
+  async onUnsavedAsked(handler) {
+    return listen<UnsavedAsk>('unsaved-asked', (event) =>
+      handler(event.payload),
+    );
+  },
+  unsavedSettled: (token, goOn) => invoke('unsaved_settled', { token, goOn }),
+  unsavedSettleOthers: (lost) => invoke('unsaved_settle_others', { lost }),
+  async onSettingsChanged(handler) {
+    return listen<Settings>('settings-changed', (event) =>
+      handler(event.payload),
+    );
   },
   async onMenuOpenFolder(handler) {
     return listen('menu-open-folder', () => handler());

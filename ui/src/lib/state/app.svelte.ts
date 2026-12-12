@@ -26,7 +26,9 @@ import {
   type NavSpan,
   type Outline,
   type PickedElement,
+  type Moved,
   type RecentWorkspace,
+  type Relocated,
   type ChangeLines,
   type Scope,
   type Settings,
@@ -34,6 +36,7 @@ import {
   type TreeEntry,
   type ViewName,
   type ViewSuggestion,
+  type UnsavedAsk,
   type ValidateRequest,
   type WorkspaceInfo,
 } from '$lib/ipc';
@@ -90,11 +93,21 @@ import {
 import {
   absolutePath,
   tabsOfSession,
+  withArtifactIds,
+  withColour,
   withOpened,
   withoutClosed,
   type OpenFile,
+  type TabColour,
 } from '$lib/tabs';
-import { ancestorsOf, flattenTree, parentOf } from '$lib/tree';
+import {
+  ancestorsOf,
+  flattenTree,
+  isAt,
+  movedPath,
+  nameOf,
+  parentOf,
+} from '$lib/tree';
 
 // What the editor area can show for a file or a folder: its visual, its
 // film, its step-through, one of the four views, or its source.
@@ -137,11 +150,32 @@ export type MenuItem =
       checked?: boolean;
     }
   | 'separator';
+// One round button in the row of colours that a menu can have under its
+// commands. `colour` is the CSS colour the button is filled with. It is
+// null for the button that takes the colour away, which is drawn empty with
+// a line through it. `label` says what a click does, for the tooltip and for
+// a screen reader. `chosen` is true for the button of the colour that is set
+// now, which is drawn with a ring around it.
+export type MenuSwatch = {
+  colour: string | null;
+  label: string;
+  chosen: boolean;
+  action: () => void;
+};
+// The row of colours of a menu: the word shown in front of the buttons, and
+// the buttons from left to right.
+export type MenuSwatches = { label: string; choices: MenuSwatch[] };
 // The menu on screen: its commands, and the point of the window, in pixels
 // from the top-left corner, where its top-left corner belongs. For a context
 // menu that is the point where the user right-clicked. For the menu of a
-// button it is the point under the button's left end.
-export type Menu = { x: number; y: number; items: MenuItem[] };
+// button it is the point under the button's left end. A menu with `swatches`
+// has that row of colours under its commands.
+export type Menu = {
+  x: number;
+  y: number;
+  items: MenuItem[];
+  swatches?: MenuSwatches;
+};
 
 // Limits for the panels the user can resize, in pixels.
 export const SIDEBAR_MIN = 200;
@@ -672,6 +706,9 @@ class AppState {
   // open part is on show, and it imports this module. This module cannot
   // import it back.
   openTalkPinned: () => boolean = () => false;
+  // Reads the discussions of the workspace again. state/discuss.svelte.ts
+  // sets this function when it is loaded, for the same reason.
+  reloadThreads: () => void = () => {};
   // The id of the visual of `scope` that the panel shows, or null while it
   // shows none.
   scopeArtifactId = $state<string | null>(null);
@@ -894,7 +931,8 @@ class AppState {
         this.validateQueue.push(request);
       });
       await api.onMenuOpenFolder(() => this.pickAndOpen());
-      await api.onQuitAsked(() => void this.quitAsked());
+      await api.onUnsavedAsked((ask) => void this.unsavedAsked(ask));
+      await api.onSettingsChanged((next) => void this.settingsChanged(next));
       await api.onSyntaxChanged(() => void this.loadSyntaxes());
       await lsp.init();
       await api.onLogCommandEnded((ended) => {
@@ -907,8 +945,9 @@ class AppState {
         );
       });
       void this.loadSyntaxes();
-      // The folder that was open when the app last stopped is opened again,
-      // with the tabs it had then (see `restoreSession`).
+      // The app opens a window for each folder that was open when it last
+      // stopped. The folder of this window is opened, with the tabs it had
+      // then (see `restoreSession`).
       const last = await api.workspaceLast();
       if (last) await this.openWorkspace(last);
     } catch (error) {
@@ -1833,6 +1872,285 @@ class AppState {
     }
   }
 
+  // Gives the file tab with the given path the colour `colour`. With
+  // `colour` null the tab has no colour afterwards. The colour is kept with
+  // the tab for the next time the folder is opened.
+  colourOpenFile(path: string, colour: TabColour | null) {
+    this.openFiles = withColour(this.openFiles, path, colour);
+    this.saveSession();
+  }
+
+  // What the operating system calls the place deleted files go to.
+  private get trashName(): string {
+    if (this.info?.platform === 'windows') return 'Recycle Bin';
+    return 'Trash';
+  }
+
+  // Moves a file or folder of the workspace to the trash of the operating
+  // system, after the user confirmed it. `path` is the path inside the
+  // workspace. The path of a folder ends with a slash, and the folder goes
+  // to the trash with everything in it.
+  //
+  // The question also says which open files have changes that are not
+  // saved, because those changes are lost. After the move, the file tabs of
+  // the file, or of everything inside the folder, are closed.
+  async trashEntry(path: string) {
+    const entry = path.replace(/\/$/, '');
+    const isFolder = path.endsWith('/');
+    const tabs = this.openFiles
+      .map((file) => file.path)
+      .filter((open) => isAt(open, entry));
+    const unsaved = tabs.filter((open) => edits.unsaved.has(open));
+    const sentences: string[] = [];
+    if (isFolder) sentences.push('Everything in the folder goes with it.');
+    if (unsaved.length === 1)
+      sentences.push(
+        `${nameOf(unsaved[0])} has changes that are not saved. They are lost.`,
+      );
+    if (unsaved.length > 1)
+      sentences.push(
+        `${unsaved.length} files have changes that are not saved. They are lost.`,
+      );
+    sentences.push(`You can take it out of the ${this.trashName} again.`);
+    const answer = await this.choose({
+      title: `Move ${nameOf(path)} to the ${this.trashName}?`,
+      text: sentences.join(' '),
+      answers: [
+        { id: 'cancel', label: 'Cancel' },
+        { id: 'trash', label: `Move to ${this.trashName}`, primary: true },
+      ],
+    });
+    if (answer !== 'trash') return;
+    try {
+      await api.entryTrash(entry);
+    } catch (error) {
+      this.fail(error);
+      return;
+    }
+    for (const open of tabs) await this.closeOpenFile(open, true);
+    await this.reloadLoaded([parentOf(entry)]);
+  }
+
+  // Moves a file or folder of the workspace into the folder `toDir` of the
+  // workspace, after the user confirmed it. `path` is the path inside the
+  // workspace, and `toDir` is empty for the workspace folder itself. A
+  // slash at the end of either is ignored.
+  //
+  // Nothing happens when the file or folder is in `toDir` already, and
+  // when `toDir` is the folder itself or a folder inside it. The core
+  // refuses a move that would overwrite something, and its message is
+  // shown.
+  //
+  // Open files. A file with changes that are not saved is asked about
+  // first (see `settleUnsaved`), because those changes do not move with the
+  // file. The file tabs of what was moved stay open under the new paths,
+  // with their colours, and so do the bookmarks, the pinned lines and the
+  // choice to treat a file as a log.
+  //
+  // Blueprints, films and discussions. The core gives those of what was
+  // moved the new path, and the window reads them again (`relocated`). A
+  // file or folder that a running job is about is not moved, because the
+  // job writes into the folder of its artifact, and that folder gets
+  // another name with the move.
+  //
+  // A moved folder is closed in the tree at its new place.
+  async moveEntry(path: string, toDir: string) {
+    const from = path.replace(/\/$/, '');
+    const dir = toDir.replace(/\/$/, '');
+    const name = from.split('/').pop() ?? from;
+    let to = name;
+    if (dir) to = `${dir}/${name}`;
+    const intoItself = isAt(dir, from);
+    if (to === from || intoItself) return;
+    // A job writes into the folder of its artifact, and a move gives that
+    // folder another name.
+    const inWork = this.jobs.some((job) => {
+      const subject = job.subject.replace(/\/$/, '');
+      const concerned = isAt(subject, from) || isAt(from, subject);
+      return job.status === 'running' && concerned;
+    });
+    if (inWork) {
+      this.notify(
+        `A job is running for ${nameOf(path)}. Move it when the job has ended.`,
+        'error',
+      );
+      return;
+    }
+    let target = 'the top folder';
+    if (dir) target = nameOf(dir + '/');
+    const answer = await this.choose({
+      title: `Move ${nameOf(path)} into ${target}?`,
+      text: `Its path becomes ${to}.`,
+      answers: [
+        { id: 'cancel', label: 'Cancel' },
+        { id: 'move', label: 'Move', primary: true },
+      ],
+    });
+    if (answer !== 'move') return;
+    const tabs = this.openFiles
+      .map((file) => file.path)
+      .filter((open) => isAt(open, from));
+    const settled = await this.settleUnsaved(
+      tabs,
+      'Changes that are not saved do not move with the file.',
+    );
+    if (!settled) return;
+    let answered: Moved;
+    try {
+      answered = await api.entryMove(from, dir);
+    } catch (error) {
+      this.fail(error);
+      return;
+    }
+    const moved = answered.path;
+    const rename = (old: string) => movedPath(old, from, moved);
+    const shown = this.selected;
+    const wasOnScreen = shown != null && isAt(shown, from);
+    tabs.forEach((open) => edits.close(open));
+    this.pathChanged(from, moved);
+    if (answered.problem)
+      this.notify(
+        `The blueprints, films and discussions of ${name} still name its old path. ${answered.problem}`,
+        'error',
+      );
+    await this.relocated(answered.followed);
+    // What the tree knew about a moved folder is under its old path.
+    for (const known of Object.keys(this.children))
+      if (isAt(known, from)) delete this.children[known];
+    for (const open of Object.keys(this.expanded))
+      if (isAt(open, from)) delete this.expanded[open];
+    if (wasOnScreen) {
+      // The path that was selected no longer exists, so the tab of the
+      // moved file is shown as a tab that was not on screen.
+      this.selected = null;
+      await this.showOpenFile(rename(shown));
+    }
+    await this.reloadLoaded([parentOf(from), dir]);
+    this.saveSession();
+  }
+
+  // Gives what the window holds under the path of the file or folder
+  // `from` the path `to`, which it has now: the file tabs, the bookmarks,
+  // the pinned lines and the files the user treats as logs.
+  private pathChanged(from: string, to: string) {
+    const rename = (old: string) => movedPath(old, from, to);
+    const rekeyed = <T>(record: Record<string, T>): Record<string, T> =>
+      Object.fromEntries(
+        Object.entries(record).map(([key, value]) => [rename(key), value]),
+      );
+    this.openFiles = this.openFiles.map((file) => ({
+      ...file,
+      path: rename(file.path),
+    }));
+    this.bookmarks = rekeyed(this.bookmarks);
+    this.pins = rekeyed(this.pins);
+    const logsBefore = Object.keys(this.logFiles).join('\n');
+    this.logFiles = rekeyed(this.logFiles);
+    if (Object.keys(this.logFiles).join('\n') !== logsBefore)
+      void api.logFilesSet(Object.keys(this.logFiles)).catch(() => {});
+  }
+
+  // Brings the window up to date after artifacts and discussions got the
+  // new path of a file or folder. `done` is what the app answered.
+  //
+  // An artifact whose file has another path has another id (see
+  // `Relocated`). The new id is written wherever the window holds the old
+  // one: the tab of a pipeline, the selection when a pipeline is on
+  // screen, the artifacts ticked for a pipeline, and the visual of a part
+  // of a file that is on show. Then the artifacts and the discussions are
+  // read again.
+  private async relocated(done: Relocated) {
+    const renamed = (id: string) => done.ids[id] ?? id;
+    this.openFiles = this.openFiles.map((file) => ({
+      ...file,
+      path: withArtifactIds(file.path, done.ids),
+    }));
+    const before = this.selected;
+    if (before) this.selected = withArtifactIds(before, done.ids);
+    this.composeSelection = this.composeSelection.map(renamed);
+    if (this.spotlight) this.spotlight = renamed(this.spotlight);
+    if (this.scopeArtifactId)
+      this.scopeArtifactId = renamed(this.scopeArtifactId);
+    await this.reloadArtifacts();
+    this.reloadThreads();
+    if (this.selected !== before) await this.loadDetail();
+    if (done.kept.length)
+      this.notify(
+        `Left under the old path, because the new path has one of the same kind already: ${done.kept.join(', ')}`,
+      );
+  }
+
+  // Asks the user where the file or folder of `artifact` is now, for an
+  // artifact whose file or folder is no longer there, and then shows the
+  // artifact.
+  //
+  // The question offers every file that has the same name and content as
+  // the file had when the artifact was made (`api.artifactFileCandidates`),
+  // and a button that lets the user choose the file in a dialog of the
+  // operating system. The artifacts and the discussions of the old path
+  // then get the chosen path (`api.artifactLocate`).
+  async locateFileOf(artifact: ArtifactSummary) {
+    const gone = artifact.scope?.path ?? artifact.subject[0];
+    const isFolder = gone.endsWith('/');
+    let candidates: string[] = [];
+    try {
+      candidates = await api.artifactFileCandidates(gone);
+    } catch {
+      // The user can still choose the file.
+    }
+    let what = 'file';
+    if (isFolder) what = 'folder';
+    let text = `“${artifact.title}” was made of ${gone}. If that ${what} was moved or renamed, choose where it is now. Its blueprints, films and discussions then belong to the ${what} you choose.`;
+    if (candidates.length)
+      text += ' A file with the same name and content is offered below.';
+    const answer = await this.choose({
+      title: `${nameOf(gone)} is no longer there`,
+      text,
+      answers: [
+        { id: 'cancel', label: 'Cancel' },
+        {
+          id: 'pick',
+          label: `Choose ${what}…`,
+          primary: candidates.length === 0,
+        },
+        ...candidates.map((path, index) => ({
+          id: `use:${path}`,
+          label: `Use ${path}`,
+          primary: index === 0,
+        })),
+      ],
+    });
+    if (answer === 'cancel') return;
+    let to: string | null;
+    let done: Relocated;
+    try {
+      if (answer === 'pick') to = await api.pickInWorkspace(isFolder);
+      else to = answer.slice('use:'.length);
+      if (!to) return;
+      done = await api.artifactLocate(gone, to);
+    } catch (error) {
+      this.fail(error);
+      return;
+    }
+    this.pathChanged(gone.replace(/\/$/, ''), to);
+    await this.relocated(done);
+    this.saveSession();
+    const now = this.artifacts.find(
+      (one) => one.id === (done.ids[artifact.id] ?? artifact.id),
+    );
+    // An artifact that was left under the old path would only be asked
+    // about again.
+    const follows = now != null && !done.kept.includes(now.title);
+    if (follows) await this.openArtifact(now);
+  }
+
+  // Reads the folders `dirs` of the tree again, each only if the tree has
+  // loaded it.
+  private async reloadLoaded(dirs: string[]) {
+    for (const dir of new Set(dirs))
+      if (this.children[dir]) await this.loadDir(dir).catch(() => {});
+  }
+
   // Closes every file tab except the one with the given path, and shows that
   // one.
   async closeOtherFiles(path: string) {
@@ -1973,9 +2291,9 @@ class AppState {
 
   // Shows a context menu with the given commands at the point of the window
   // where `event` happened, in place of the menu the webview would show.
-  openMenu(event: MouseEvent, items: MenuItem[]) {
+  openMenu(event: MouseEvent, items: MenuItem[], swatches?: MenuSwatches) {
     event.preventDefault();
-    this.menu = { x: event.clientX, y: event.clientY, items };
+    this.menu = { x: event.clientX, y: event.clientY, items, swatches };
   }
 
   // Shows a menu with the given commands under `button`, with the left edges
@@ -2228,8 +2546,13 @@ class AppState {
   // A visual of a part of a file is shown beside its code: the source view
   // goes to the first line of the part, and the panel on its right opens on
   // that visual.
+  //
+  // An artifact whose file or folder is no longer there is not shown. The
+  // user is asked where the file is now (`locateFileOf`).
   async openArtifact(artifact: ArtifactSummary) {
     if (artifact.kind === 'pipeline') return this.selectPipeline(artifact.id);
+    const made = artifact.scope?.path ?? artifact.subject[0];
+    if (!(await this.tabExists(made))) return this.locateFileOf(artifact);
     if (artifact.scope) {
       const scope = artifact.scope;
       await this.selectFile(
@@ -2870,8 +3193,22 @@ class AppState {
     }
   }
 
+  // Opens a new window of the app, which shows the welcome screen.
+  async newWindow() {
+    try {
+      await api.windowNew();
+    } catch (error) {
+      this.fail(error);
+    }
+  }
+
+  // Opens the folder at `path` in this window, in place of the folder that
+  // is open. A folder is open in one window at a time: when another window
+  // has the folder, that window is brought to the front and this window
+  // stays as it is.
   async openWorkspace(path: string) {
     try {
+      if (await api.workspaceFocus(path)) return;
       if (!(await this.settleUnsaved([...edits.unsaved]))) return;
       edits.closeAll();
       const info = await api.workspaceOpen(path);
@@ -2982,6 +3319,11 @@ class AppState {
       ...this.settings,
       showIgnoredFiles: !this.settings.showIgnoredFiles,
     });
+    await this.reloadTree();
+  }
+
+  // Reads every folder the tree has loaded again.
+  private async reloadTree() {
     await Promise.all(
       Object.keys(this.children).map((dir) =>
         // A folder that is gone, or that is inside a folder the tree no
@@ -3683,13 +4025,49 @@ class AppState {
     return true;
   }
 
-  // Closing the window, or quitting the app, while files have changes
-  // that are not saved: the app is still running (see `unsaved_set` in
-  // the Rust side), and ends once the user has said what to do with them.
-  private async quitAsked() {
-    if (!(await this.settleUnsaved([...edits.unsaved]))) return;
-    edits.closeAll();
-    await api.quitNow();
+  // True while `unsavedAsked` waits for the user's answer.
+  private unsavedAsking = false;
+
+  // The app wants to close this window, or to end, while files have
+  // changes that are not saved (see `settle` in
+  // src-tauri/src/windows.rs). The user is asked what to do with them,
+  // and the app is told the answer.
+  //   - When the user saved the changes or chose to drop them, the changes
+  //     are let go of and the app is told that it may go on.
+  //   - When the user chose "Cancel", or a file could not be saved, the
+  //     app is told that the changes must be kept.
+  //   - When the question is already on screen, the app is told that the
+  //     changes must be kept, and no second question is shown.
+  private async unsavedAsked(ask: UnsavedAsk) {
+    if (this.unsavedAsking) {
+      await api.unsavedSettled(ask.token, false);
+      return;
+    }
+    this.unsavedAsking = true;
+    let goOn = false;
+    try {
+      goOn = await this.settleUnsaved(
+        [...edits.unsaved],
+        ask.lost ?? undefined,
+      );
+      if (goOn) edits.closeAll();
+    } finally {
+      this.unsavedAsking = false;
+      await api.unsavedSettled(ask.token, goOn);
+    }
+  }
+
+  // Asks every other window of the app about its changes that are not
+  // saved, before a step of this window that ends the app. `lost` is the
+  // sentence of the question that says what happens to the changes.
+  // Returns true when the step may go on.
+  async settleOtherWindows(lost: string): Promise<boolean> {
+    try {
+      return await api.unsavedSettleOthers(lost);
+    } catch (error) {
+      this.fail(error);
+      return false;
+    }
   }
 
   // Shows a place from the lists of the selected name (`symbol`): one of
@@ -4055,6 +4433,26 @@ class AppState {
       }
     } catch (error) {
       this.fail(error);
+    }
+  }
+
+  // Another window of the app saved the settings. `next` is what it saved,
+  // with the layout of this window, which every window has for itself.
+  // What this window shows from the settings is brought up to date:
+  //   - The lists of the API providers and of the agents are read again
+  //     when a model or an address changed.
+  //   - Every folder the tree has loaded is read again when the setting
+  //     that lists ignored files changed.
+  private async settingsChanged(next: Settings) {
+    const before = this.settings;
+    this.settings = next;
+    if (!before) return;
+    const providersChanged =
+      JSON.stringify(before.models) !== JSON.stringify(next.models) ||
+      JSON.stringify(before.apiBaseUrls) !== JSON.stringify(next.apiBaseUrls);
+    if (providersChanged) await this.loadApiProviders();
+    if (before.showIgnoredFiles !== next.showIgnoredFiles) {
+      await this.reloadTree();
     }
   }
 

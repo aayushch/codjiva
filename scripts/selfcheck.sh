@@ -48,6 +48,27 @@
 # as well, the tour also adds a line to every file of the workspace that has the same ending,
 # while the server is running, and reports how long the window paused. This changes the files.
 #
+# WINDOWS names a second folder. The tour then checks the windows of the app, in place of the
+# tour of the app's views: it opens that folder in a second window, changes a file in each of
+# the two folders, changes a setting and the layout, types into a file of the second folder
+# without saving it, and closes the second window. This changes files of both folders, so use
+# two folders you do not care about. With STORM=1 as well, WINDOWS can name several folders,
+# separated by commas, and the workspace and each of them is a folder in which every file has a
+# film. The tour then opens each folder in a window of its own, changes every file under src/
+# of all of them at the same time, and reports how long each window paused meanwhile.
+#
+# MEMORY=1 is for a folder made by scripts/memory-workspace.py, and works on macOS only. The tour
+# then does what a user does, one step after another, in place of the tour of the app's views: it
+# opens the folder, scrolls the library over all its rows, opens files, a log, a diff, films,
+# blueprints and the terminal, and closes them again. Meanwhile scripts/memory-sample.py writes
+# down the memory of the app's processes. At the end scripts/memory-report.py prints the memory
+# after each step beside the number that scripts/memory-baseline.json has for the step. With
+# BASELINE=write as well, the numbers of this run are written into that file. The tour takes
+# about eight minutes, and the window has to stay in front and untouched for that time:
+#
+#   scripts/memory-workspace.py /tmp/memory-folder
+#   MEMORY=1 scripts/selfcheck.sh /tmp/memory-folder
+#
 # SETTINGS names a settings file for the run to start with, for example to pick a model.
 # NO_BUILD=1 runs the app as it was last built.
 set -euo pipefail
@@ -88,11 +109,25 @@ fi
 if [ -n "${LSP:-}" ]; then
   export CODJIVA_SELFCHECK_LSP="$LSP"
 fi
+if [ -n "${WINDOWS:-}" ]; then
+  export CODJIVA_SELFCHECK_WINDOWS="$WINDOWS"
+fi
+if [ -n "${MEMORY:-}" ]; then
+  if [ "$(uname)" != "Darwin" ]; then
+    echo "MEMORY=1 reads the memory of the app's processes in a way that only macOS has." >&2
+    exit 1
+  fi
+  export CODJIVA_SELFCHECK_MEMORY="$MEMORY"
+fi
 if [ -n "${REPLAY:-}" ]; then
   export CODJIVA_REPLAY_DIR="$(cd "$REPLAY" && pwd)"
 fi
 # A job with a real agent can take many minutes.
 limit="${LIMIT_SECONDS:-120}"
+# The memory tour takes about eight minutes.
+if [ -n "${MEMORY:-}" ] && [ -z "${LIMIT_SECONDS:-}" ]; then
+  limit=900
+fi
 
 if [ -n "${SETTINGS:-}" ]; then
   cp "$SETTINGS" "$out/config/settings.json"
@@ -105,6 +140,10 @@ fi
 CODJIVA_SELFCHECK="$out" CODJIVA_SELFCHECK_WORKSPACE="$workspace" CODJIVA_CONFIG_DIR="$out/config" \
   "$root/target/debug/codjiva-app" >"$out/app.log" 2>&1 &
 pid=$!
+if [ -n "${MEMORY:-}" ]; then
+  # The sampler ends by itself when the app has ended.
+  python3 -I "$root/scripts/memory-sample.py" "$pid" "$out/memory.csv" &
+fi
 for _ in $(seq 1 "$limit"); do
   kill -0 "$pid" 2>/dev/null || break
   sleep 1
@@ -128,6 +167,12 @@ print("platform:", report.get("platform"), "|", report.get("userAgent"))
 else
   echo "The app quit without writing a report. Its output is in $out/app.log" >&2
   status=1
+fi
+if [ -n "${MEMORY:-}" ] && [ -f "$out/report.json" ]; then
+  # The sampler writes its last lines when it sees that the app has ended.
+  wait
+  python3 -I "$root/scripts/memory-report.py" "$out" "$root/scripts/memory-baseline.json" \
+    ${BASELINE:+"$BASELINE"} || status=1
 fi
 if [ -n "${TERMINAL:-}" ]; then
   # The app ends the shells of its terminals when it quits, and a shell that ends takes the

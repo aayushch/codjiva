@@ -3,6 +3,7 @@
 //! runtime.
 
 use crate::jobs::agent_for_next_job;
+use crate::windows;
 use crate::AppState;
 use codjiva_core::error::Result;
 use codjiva_core::jobs::{self, JobKind};
@@ -11,13 +12,13 @@ use codjiva_core::threads::{
     self, AskEvent, AskOptions, AskRequest, ThreadView,
 };
 use tauri::ipc::Channel;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, State, WebviewWindow};
 
 /// Every discussion of the open workspace, the one that was added to last
 /// first.
 #[tauri::command(async)]
-pub fn thread_list(state: State<'_, AppState>) -> Result<Vec<ThreadView>> {
-    Ok(threads::list(&*state.workspace()?))
+pub fn thread_list(window: WebviewWindow) -> Result<Vec<ThreadView>> {
+    Ok(threads::list(&*windows::of(&window)?.workspace()?))
 }
 
 /// Puts one question to the agent that would run the next job, and returns
@@ -37,9 +38,10 @@ pub async fn thread_ask(
     ask_id: String,
     on_event: Channel<AskEvent>,
     app: AppHandle,
+    window: WebviewWindow,
     state: State<'_, AppState>,
 ) -> Result<ThreadView> {
-    let workspace = state.workspace()?;
+    let workspace = windows::of(&window)?.workspace()?;
     let settings = state.settings();
     let (backend, model) = agent_for_next_job(&app, &settings).await?;
     let options = AskOptions {
@@ -48,7 +50,7 @@ pub async fn thread_ask(
             .map(|effort| effort.as_str().to_string()),
         customizations: settings.agent_customizations,
     };
-    let cancel = state.jobs.track(&ask_id);
+    let cancel = state.jobs.track(&ask_id, window.label());
     let answered = threads::ask(
         &workspace,
         backend.as_ref(),
@@ -66,8 +68,8 @@ pub async fn thread_ask(
 
 /// Deletes a discussion, and with it the notes its answers put on visuals.
 #[tauri::command]
-pub async fn thread_delete(id: String, app: AppHandle) -> Result<()> {
-    crate::off_thread(app, move |workspace| threads::delete(&workspace, &id))
+pub async fn thread_delete(id: String, window: WebviewWindow) -> Result<()> {
+    crate::off_thread(window, move |workspace| threads::delete(&workspace, &id))
         .await
 }
 
@@ -80,9 +82,9 @@ pub fn scope_for_selection(
     rel_path: String,
     start_line: u32,
     end_line: u32,
-    state: State<'_, AppState>,
+    window: WebviewWindow,
 ) -> Result<Candidates> {
-    let workspace = state.workspace()?;
+    let workspace = windows::of(&window)?.workspace()?;
     let known = threads::scopes_of_file(&workspace, &rel_path);
     scope::for_selection(&workspace, &rel_path, start_line, end_line, &known)
 }
@@ -95,9 +97,10 @@ pub async fn artifact_rebuild(
     id: String,
     version: u32,
     app: AppHandle,
+    window: WebviewWindow,
     state: State<'_, AppState>,
 ) -> Result<u32> {
-    let workspace = state.workspace()?;
-    let validator = state.jobs.validator(&app);
+    let workspace = windows::of(&window)?.workspace()?;
+    let validator = state.jobs.validator(&app, window.label());
     jobs::rebuild(&workspace, validator.as_ref(), &id, version).await
 }

@@ -4361,6 +4361,50 @@ check(
     (await page.locator('.lib-item').count()) === 3,
   'the folder gets a badge in the tree and its visual is in the library',
 );
+// The thumbnails of the library. A thumbnail is a frame with the page of
+// its artifact. Only a thumbnail that is in view has its frame, and the
+// page is asked for the theme of the app.
+{
+  const framesInLibrary = (count) =>
+    page.waitForFunction(
+      (wanted) =>
+        document.querySelectorAll('.lib-item .thumb iframe').length === wanted,
+      count,
+      { timeout: 5000 },
+    );
+  await framesInLibrary(3);
+  const asked = await page.evaluate(() => {
+    const frame = document.querySelector('.lib-item .thumb iframe');
+    return [
+      new URL(frame.src).searchParams.get('theme'),
+      document.documentElement.dataset.theme,
+    ];
+  });
+  // The list is made so low that only its first row is in view.
+  await page.evaluate(() => {
+    const list = document.querySelector('.lib-list');
+    list.style.flex = 'none';
+    list.style.height = '40px';
+  });
+  const onlyInView = await framesInLibrary(1).then(
+    () => true,
+    () => false,
+  );
+  await page.evaluate(() => {
+    const list = document.querySelector('.lib-list');
+    list.style.flex = '';
+    list.style.height = '';
+  });
+  const backInView = await framesInLibrary(3).then(
+    () => true,
+    () => false,
+  );
+  check(
+    asked[0] === asked[1] && onlyInView && backInView,
+    'a thumbnail of the library has its frame only while it is in view, and its page is asked for the theme of the app',
+    `${asked.join(' / ')} ${onlyInView} ${backInView}`,
+  );
+}
 await page.getByRole('button', { name: 'Close', exact: true }).click();
 await row('handler.go').click();
 await page.locator('.inspector', { hasText: 'This blueprint' }).waitFor();
@@ -4713,6 +4757,345 @@ check(
   'a click on a file in the tree opens it in a new tab',
   (await tabNames()).join(),
 );
+// The menu of a tab has a row of colours. A colour chosen there is shown on
+// the tab, stays on it while the user goes to other tabs, and is taken away
+// with the first button of the row.
+const tabColour = (name) => fileTab(name).getAttribute('data-colour');
+const swatch = (label) => page.locator(`.menu-swatch[aria-label="${label}"]`);
+await fileTab('store.go').click({ button: 'right' });
+check(
+  (await page.locator('.menu-swatch').count()) === 6 &&
+    (await swatch('No colour').getAttribute('aria-checked')) === 'true',
+  'the menu of a tab has a row of five colours and a button for no colour',
+);
+await swatch('Mark this tab blue').click();
+const blueLine = await fileTab('store.go').evaluate(
+  (tab) => getComputedStyle(tab).boxShadow,
+);
+check(
+  (await page.locator('.menu').count()) === 0 &&
+    (await tabColour('store.go')) === 'blue' &&
+    (await tabColour('handler.go')) === null &&
+    blueLine.includes('rgb(83, 155, 245)'),
+  'a colour chosen in the menu of a tab is drawn on that tab only',
+  blueLine,
+);
+await fileTab('handler.go').click({ button: 'right' });
+await swatch('Mark this tab red').click();
+await fileTab('handler.go').click();
+await page.locator('.file-tab.on', { hasText: 'handler.go' }).waitFor();
+await fileTab('store.go').click();
+await page.locator('.file-tab.on', { hasText: 'store.go' }).waitFor();
+check(
+  (await tabColour('store.go')) === 'blue' &&
+    (await tabColour('handler.go')) === 'red',
+  'the tabs keep their colours while the user goes from one to the other',
+);
+await shot('07c-tab-colours');
+await fileTab('store.go').click({ button: 'right' });
+const blueChosen =
+  await swatch('Mark this tab blue').getAttribute('aria-checked');
+await page.locator('.menu-item').first().focus();
+await page.keyboard.press('ArrowUp');
+await page.keyboard.press('ArrowLeft');
+const reached = await page.evaluate(() =>
+  document.activeElement.getAttribute('aria-label'),
+);
+check(
+  blueChosen === 'true' && reached === 'Mark this tab purple',
+  'the row shows the colour of the tab as chosen, and the arrow keys move along it',
+  `${blueChosen} ${reached}`,
+);
+await page.keyboard.press('Escape');
+await fileTab('handler.go').click({ button: 'right' });
+await swatch('No colour').click();
+check(
+  (await tabColour('handler.go')) === null &&
+    (await tabColour('store.go')) === 'blue',
+  'the button for no colour takes the colour of the tab away',
+);
+await fileTab('store.go').click({ button: 'right' });
+await swatch('No colour').click();
+
+// ---- moving and deleting in the file tree
+// The files of this part are added for it and are gone at its end.
+{
+  await page.evaluate(() => {
+    window.__mockSetFile('notes/todo.md', '# to do\n');
+    window.__mockSetFile('archive/keep.md', 'kept\n');
+    window.__mockSetFile('scratch.txt', 'one\n');
+    window.__mockSetFile('notes/taken.txt', 'the one in notes\n');
+    window.__mockSetFile('taken.txt', 'the one at the top\n');
+    window.__mockEditFile('scratch.txt');
+  });
+  await row('scratch.txt').waitFor();
+  const centreOf = async (name) => {
+    const box = await row(name).boundingBox();
+    return [box.x + box.width / 2, box.y + box.height / 2];
+  };
+  // Presses the row `name` and moves the pointer onto the row `onto`,
+  // with the button still down.
+  const dragOnto = async (name, onto) => {
+    const [fromX, fromY] = await centreOf(name);
+    const [toX, toY] = await centreOf(onto);
+    await page.mouse.move(fromX, fromY);
+    await page.mouse.down();
+    await page.mouse.move(fromX + 8, fromY + 4, { steps: 2 });
+    await page.mouse.move(toX, toY, { steps: 5 });
+  };
+  const answer = (label) =>
+    page
+      .locator('.dialog.prompt')
+      .getByRole('button', { name: label, exact: true })
+      .click();
+  const fileOf = (path) =>
+    page.evaluate((one) => window.__mockFileText(one) ?? null, path);
+
+  // The file gets a tab with a colour first, to see that both follow it.
+  await row('scratch.txt').click();
+  await page.locator('.file-tab.on', { hasText: 'scratch.txt' }).waitFor();
+  await fileTab('scratch.txt').click({ button: 'right' });
+  await swatch('Mark this tab green').click();
+
+  await dragOnto('scratch.txt', 'notes');
+  const whileDragging = [
+    await page.locator('.tree-drag').textContent(),
+    await row('notes').evaluate((el) => el.classList.contains('drop')),
+    await row('scratch.txt').evaluate((el) => el.classList.contains('dragged')),
+  ];
+  await shot('07d-tree-drag');
+  await page.mouse.up();
+  await page.locator('.dialog.prompt').waitFor();
+  const question = await page.locator('#prompt-title').textContent();
+  await answer('Cancel');
+  check(
+    whileDragging[0].trim() === 'scratch.txt' &&
+      whileDragging[1] &&
+      whileDragging[2] &&
+      question === 'Move scratch.txt into notes/?' &&
+      (await fileOf('scratch.txt')) === 'one\n',
+    'dragging a file onto a folder marks the folder, asks before it moves the file, and Cancel moves nothing',
+    `${JSON.stringify(whileDragging)} ${question}`,
+  );
+
+  // Escape ends a drag, and the click after it works as before.
+  await dragOnto('scratch.txt', 'notes');
+  await page.keyboard.press('Escape');
+  const gone = (await page.locator('.tree-drag').count()) === 0;
+  await page.mouse.up();
+  await page.waitForTimeout(100);
+  check(
+    gone && (await page.locator('.dialog.prompt').count()) === 0,
+    'Escape ends a drag and nothing is asked',
+  );
+
+  // A drag that rests at the bottom or the top edge of the tree scrolls
+  // the tree. The folder `bulk` has more files than the tree can show.
+  {
+    await page.evaluate(() => {
+      for (let n = 1; n <= 60; n++)
+        window.__mockSetFile(`bulk/f${String(n).padStart(2, '0')}.txt`, 'x\n');
+      // The mock tells the tree about new files when it reports a change,
+      // and a change of a file at the top makes the tree list the top
+      // folder again.
+      window.__mockEditFile('scratch.txt');
+    });
+    await row('bulk').click();
+    await row('f01.txt').waitFor();
+    const tree = page.locator('.tree');
+    const box = await tree.boundingBox();
+    const scrolled = () => tree.evaluate((el) => el.scrollTop);
+    const rootIsTarget = () =>
+      tree.evaluate((el) => el.classList.contains('drop-root'));
+    const [fromX, fromY] = await centreOf('f01.txt');
+    await page.mouse.move(fromX, fromY);
+    await page.mouse.down();
+    await page.mouse.move(fromX + 8, fromY + 4, { steps: 2 });
+    await page.mouse.move(fromX, box.y + box.height - 6, { steps: 5 });
+    const targetAtStart = await rootIsTarget();
+    const atStart = await scrolled();
+    await page.waitForTimeout(400);
+    const afterResting = await scrolled();
+    // The pointer does not move from here on. At the end of the tree it is
+    // over the empty part under the last row, which stands for the top
+    // folder.
+    await page.locator('.tree.drop-root').waitFor();
+    await page.mouse.move(fromX, box.y + box.height / 2, { steps: 3 });
+    const inTheMiddle = await scrolled();
+    await page.waitForTimeout(300);
+    const stillInTheMiddle = await scrolled();
+    await page.mouse.move(fromX, box.y + 6, { steps: 3 });
+    await page.waitForFunction(
+      () => document.querySelector('.tree').scrollTop === 0,
+    );
+    await page.keyboard.press('Escape');
+    await page.mouse.up();
+    check(
+      !targetAtStart &&
+        afterResting > atStart + 60 &&
+        inTheMiddle > afterResting &&
+        stillInTheMiddle === inTheMiddle,
+      'a drag that rests at the bottom or the top edge of the tree scrolls it, the folder under the pointer becomes the target, and the tree stays still while the pointer is between the edges',
+      JSON.stringify({ atStart, afterResting, inTheMiddle, stillInTheMiddle }),
+    );
+    await row('bulk').click({ button: 'right' });
+    await menuCommand('Delete…').click();
+    await answer('Move to Trash');
+    await row('bulk').waitFor({ state: 'detached' });
+  }
+
+  // A file is not moved over a file of the same name.
+  await dragOnto('taken.txt', 'notes');
+  await page.mouse.up();
+  await answer('Move');
+  await page.locator('.toast', { hasText: 'already exists' }).waitFor();
+  check(
+    (await fileOf('taken.txt')) === 'the one at the top\n' &&
+      (await fileOf('notes/taken.txt')) === 'the one in notes\n',
+    'a file is not moved into a folder that has a file of the same name',
+  );
+
+  await dragOnto('scratch.txt', 'notes');
+  await page.mouse.up();
+  await answer('Move');
+  // The tree shows the moved file, which is on screen, in its new folder.
+  const rowAt = (path) => page.locator(`.row[data-path="${path}"]`);
+  await rowAt('notes/scratch.txt').waitFor();
+  await page.locator('.toolbar .crumb', { hasText: 'scratch.txt' }).waitFor();
+  const movedTab = fileTab('scratch.txt');
+  check(
+    (await fileOf('notes/scratch.txt')) === 'one\n' &&
+      (await fileOf('scratch.txt')) === null &&
+      (await rowAt('scratch.txt').count()) === 0 &&
+      (await rowAt('notes/scratch.txt').getAttribute('aria-selected')) ===
+        'true' &&
+      (await movedTab.getAttribute('title')) === 'notes/scratch.txt' &&
+      (await movedTab.getAttribute('data-colour')) === 'green' &&
+      (await movedTab.evaluate((el) => el.classList.contains('on'))),
+    'a moved file is in its new folder, and its tab stays open with its colour under the new path',
+    await movedTab.getAttribute('title'),
+  );
+
+  // A folder moves with what is in it, and the tab of a file inside it
+  // follows.
+  await dragOnto('notes', 'archive');
+  await page.mouse.up();
+  const folderQuestion = await page.locator('#prompt-title').textContent();
+  await answer('Move');
+  await rowAt('archive/notes/scratch.txt').waitFor();
+  await page.locator('.file-tab[title="archive/notes/scratch.txt"]').waitFor();
+  check(
+    folderQuestion === 'Move notes/ into archive/?' &&
+      (await rowAt('notes').count()) === 0 &&
+      (await fileOf('archive/notes/scratch.txt')) === 'one\n' &&
+      (await fileOf('archive/notes/todo.md')) === '# to do\n' &&
+      (await fileOf('notes/todo.md')) === null,
+    'a moved folder takes its files with it, and an open file inside it keeps its tab',
+    folderQuestion,
+  );
+
+  // Delete asks first and then moves the folder to the trash. The tab of
+  // the file inside it is closed.
+  await row('archive').click({ button: 'right' });
+  await menuCommand('Delete…').click();
+  const deleteQuestion = await page.locator('#prompt-title').textContent();
+  await answer('Cancel');
+  const keptAfterCancel = (await fileOf('archive/keep.md')) === 'kept\n';
+  await row('archive').click({ button: 'right' });
+  await menuCommand('Delete…').click();
+  await answer('Move to Trash');
+  await row('archive').waitFor({ state: 'detached' });
+  check(
+    deleteQuestion === 'Move archive/ to the Trash?' &&
+      keptAfterCancel &&
+      (await page.evaluate(() => window.__mockTrashed.join())) ===
+        'bulk,archive' &&
+      (await fileOf('archive/keep.md')) === null &&
+      (await fileTab('scratch.txt').count()) === 0,
+    'Delete asks first, moves the folder to the trash and closes the tabs of its files',
+    deleteQuestion,
+  );
+  await row('taken.txt').click({ button: 'right' });
+  await menuCommand('Delete…').click();
+  await answer('Move to Trash');
+  await row('taken.txt').waitFor({ state: 'detached' });
+
+  // ---- the blueprint of a file follows the file
+  // store.go has a blueprint. At the end of this part the file is where it
+  // was before.
+  {
+    const ORDERS = 'internal/orders/store.go';
+    const libItem = page.locator('.lib-item', { hasText: 'store.go' }).first();
+    const itemOf = (path) => page.locator(`.lib-item[title="${path}"]`);
+    // Waits until the editor area shows a blueprint of the file at `path`.
+    const blueprintOf = async (path) => {
+      await page.locator(`.file-tab.on[title="${path}"]`).waitFor();
+      await page.waitForFunction(() =>
+        [...document.querySelectorAll('iframe')].some(
+          (frame) => !frame.closest('.lib-item, .validator'),
+        ),
+      );
+    };
+    await fileTab('store.go').click();
+    await page.locator('.file-tab.on', { hasText: 'store.go' }).waitFor();
+    await dragOnto('store.go', 'web');
+    await page.mouse.up();
+    await answer('Move');
+    await rowAt('web/store.go').waitFor();
+    await itemOf('web/store.go').waitFor();
+    const badges = await rowAt('web/store.go').locator('.badge.dot').count();
+    await libItem.click();
+    await blueprintOf('web/store.go');
+    check(
+      badges === 1 && (await page.locator('.dialog.prompt').count()) === 0,
+      'the blueprint of a file that was dragged into another folder belongs to the file at its new place, and opens from the library',
+      String(badges),
+    );
+    await dragOnto('store.go', 'orders');
+    await page.mouse.up();
+    await answer('Move');
+    await rowAt(ORDERS).waitFor();
+    await itemOf(ORDERS).waitFor();
+
+    // The file is moved without the app, as another program would do it.
+    const moveOutside = (from, to) =>
+      page.evaluate(
+        ([from, to]) => {
+          window.__mockSetFile(to, window.__mockFileText(from));
+          window.__mockDeleteFile(from);
+        },
+        [from, to],
+      );
+    await moveOutside(ORDERS, 'web/store.go');
+    await libItem.click();
+    await page.locator('.dialog.prompt').waitFor();
+    const goneTitle = await page.locator('#prompt-title').textContent();
+    const offered = await page.locator('.dialog.prompt .btn').allTextContents();
+    await answer('Use web/store.go');
+    await itemOf('web/store.go').waitFor();
+    await blueprintOf('web/store.go');
+    check(
+      goneTitle === 'store.go is no longer there' &&
+        offered.join(' | ') === 'Cancel | Choose file… | Use web/store.go',
+      'a blueprint whose file was moved outside the app asks where the file is, offers the file of the same name, and opens once that file is chosen',
+      `${goneTitle}: ${offered.join(' | ')}`,
+    );
+    await moveOutside('web/store.go', ORDERS);
+    await page.evaluate((to) => (window.__mockPicked = to), ORDERS);
+    await libItem.click();
+    await page.locator('.dialog.prompt').waitFor();
+    await answer('Choose file…');
+    await itemOf(ORDERS).waitFor();
+    await blueprintOf(ORDERS);
+    check(
+      (await fileOf(ORDERS)) !== null &&
+        (await fileOf('web/store.go')) === null,
+      'the file of a blueprint can also be chosen in the dialog of the operating system',
+    );
+  }
+  await fileTab('store.go').click();
+  await page.locator('.file-tab.on', { hasText: 'store.go' }).waitFor();
+}
 // Each tab remembers its own view. handler.go was left on Source. store.go is
 // switched to Blueprint here.
 await showKind('Blueprint');
@@ -4868,7 +5251,7 @@ const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
 await row('limiter.go').click({ button: 'right' });
 check(
   (await menuItems()).join('|') ===
-    'Visualise…|Animate…|Step through…|Schema view…|Lanes view…|Structure view…|Show history|Follow the output of a command…|Copy path|Copy relative path' &&
+    'Visualise…|Animate…|Step through…|Schema view…|Lanes view…|Structure view…|Show history|Follow the output of a command…|Copy path|Copy relative path|Delete…' &&
     (await page.evaluate(() => document.activeElement.textContent)) ===
       'Visualise…',
   'a right-click on a file opens a menu, with keyboard focus on its first command',
@@ -4911,7 +5294,7 @@ check(
 await row('billing').click({ button: 'right' });
 check(
   (await menuItems()).join('|') ===
-    'Visualise this folder…|Map this folder…|Follow the output of a command…|Copy path|Copy relative path',
+    'Visualise this folder…|Map this folder…|Follow the output of a command…|Copy path|Copy relative path|Delete…',
   'the menu of a folder has no Animate command',
   (await menuItems()).join('|'),
 );
@@ -5509,6 +5892,16 @@ check(
     (await page.locator('.pane h3').textContent()) === 'Agent',
   'Settings is divided into sections and opens on the first',
 );
+// A line in the list separates one group of sections from the next. Each
+// line is directly above the first section of its group.
+const groupStarts = await page
+  .locator('.dialog.settings .group-line + [role=tab]')
+  .allTextContents();
+check(
+  groupStarts.join(', ') === 'Jobs, Source code, Appearance',
+  'the sections of Settings are listed in four groups with a line between them',
+  groupStarts.join(', '),
+);
 await shot('06-settings');
 // The Keyboard shortcuts section lists the keys of the app in groups. The
 // test runs outside macOS, so the keys are written with Ctrl and Alt.
@@ -5578,6 +5971,29 @@ await page.waitForFunction(
   () => document.documentElement.dataset.theme === 'light',
 );
 const lightTheme = await theme();
+// The thumbnails of the library are loaded again in the light theme, and
+// none of them keeps a dark background.
+const lightThumbnails = await page
+  .waitForFunction(
+    () => {
+      const frames = [...document.querySelectorAll('.lib-item .thumb iframe')];
+      return (
+        frames.length > 0 &&
+        frames.every((frame) => frame.src.includes('theme=light')) &&
+        document.querySelectorAll('.thumb.dark-page').length === 0
+      );
+    },
+    null,
+    { timeout: 5000 },
+  )
+  .then(
+    () => true,
+    () => false,
+  );
+check(
+  lightThumbnails,
+  'in the light theme the thumbnails of the library are light',
+);
 await shot('06c-settings-light');
 await page.getByRole('button', { name: 'Dark', exact: true }).click();
 await page.waitForFunction(
@@ -5588,6 +6004,30 @@ check(
   lightTheme[1] === 'rgb(227, 224, 216)' && darkTheme[1] === 'rgb(12, 14, 18)',
   'the theme setting switches the window between light and dark',
   JSON.stringify([lightTheme, darkTheme]),
+);
+// The setting "Diff colours" is saved, and the root element of the page
+// says which colours the diff view uses.
+const diffColoursOfPage = (value) =>
+  page.waitForFunction(
+    (wanted) => document.documentElement.dataset.diffColours === wanted,
+    value,
+  );
+await page
+  .getByRole('button', { name: 'Blue and orange', exact: true })
+  .click();
+await diffColoursOfPage('blue-orange');
+const savedDiffColours = await page.evaluate(
+  () => window.__mockSettings().diffColours,
+);
+await shot('06d-settings-diff-colours');
+await page.getByRole('button', { name: 'Red and green', exact: true }).click();
+await diffColoursOfPage('red-green');
+check(
+  savedDiffColours === 'blue-orange' &&
+    (await page.evaluate(() => window.__mockSettings().diffColours)) ===
+      'red-green',
+  'the setting "Diff colours" is saved and applied to the page at once',
+  savedDiffColours,
 );
 
 // ---- API providers
@@ -5964,7 +6404,7 @@ await page.waitForTimeout(200);
 // The zoom buttons are in the bottom right corner of the visual. Each
 // tooltip must lie inside the visual's area, or its end is cut off.
 const zoomTips = [];
-for (const name of ['Zoom out', 'Fit', 'Zoom in']) {
+for (const name of ['Zoom out', 'Fit', 'Zoom in', 'Full screen']) {
   const button = page.getByRole('button', { name, exact: true });
   await button.hover();
   zoomTips.push(
@@ -5989,6 +6429,31 @@ check(
   JSON.stringify(zoomTips),
 );
 await shot('08-visual');
+// The last button shows the blueprint alone, without the panels around it.
+// The F key does the same, and Escape leaves full screen.
+const alone = async () =>
+  (await page.locator('.app.theater').count()) === 1 &&
+  (await page.locator('.sidebar').count()) === 0 &&
+  (await page.locator('.file-tabs').count()) === 0;
+await page.getByRole('button', { name: 'Full screen', exact: true }).click();
+await page.locator('.app.theater').waitFor();
+const aloneByButton = await alone();
+await shot('08b-visual-full-screen');
+await page.keyboard.press('Escape');
+await page.locator('.app:not(.theater)').waitFor();
+const backByEscape = (await page.locator('.sidebar').count()) === 1;
+// The key is pressed while no button has the keyboard focus.
+await page.evaluate(() => document.activeElement?.blur());
+await page.keyboard.press('f');
+await page.locator('.app.theater').waitFor();
+const aloneByKey = await alone();
+await page.keyboard.press('f');
+await page.locator('.app:not(.theater)').waitFor();
+check(
+  aloneByButton && backByEscape && aloneByKey,
+  'a blueprint has a full screen button, the F key does the same, and Escape leaves full screen',
+  `${aloneByButton} ${backByEscape} ${aloneByKey}`,
+);
 // The next checks start from the welcome screen.
 await page.reload();
 await page.getByRole('button', { name: 'Open folder…' }).waitFor();
@@ -8262,6 +8727,47 @@ check(
     `${toldUnsaved} ${quitAfterCancel}`,
   );
 
+  // The app asks again while the question is on screen, as it does when
+  // the user closes the window and then quits. No second question is
+  // shown, and the app is told that the changes must be kept. The app can
+  // also give the sentence that says what happens to the changes.
+  await openTally();
+  await codeIs(keptText);
+  await clickAt(1, 99);
+  await page.keyboard.type('!');
+  await page.locator('.file-tab .unsaved').waitFor();
+  const keptBefore = await page.evaluate(() => window.__mockKept ?? 0);
+  await page.evaluate(() => {
+    window.__mockQuit('Another window ends the app.');
+    window.__mockQuit();
+  });
+  await page.locator('.dialog.prompt').waitFor();
+  await page.waitForFunction(
+    (before) => (window.__mockKept ?? 0) === before + 1,
+    keptBefore,
+  );
+  const askedTwice = {
+    dialogs: await page.locator('.dialog.prompt').count(),
+    text: await page.locator('.dialog.prompt').textContent(),
+  };
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await page.locator('.dialog.prompt').waitFor({ state: 'detached' });
+  await page.waitForFunction(
+    (before) => (window.__mockKept ?? 0) === before + 2,
+    keptBefore,
+  );
+  check(
+    askedTwice.dialogs === 1 &&
+      /Another window ends the app\./.test(askedTwice.text) &&
+      (await page.evaluate(() => window.__mockQuitted)) === 1 &&
+      (await page.locator('.file-tab .unsaved').count()) === 1,
+    'a second question about the same changes is not shown, and Cancel tells the app to keep the window',
+    JSON.stringify(askedTwice),
+  );
+  await page.evaluate(() => window.__mockQuit());
+  await page.getByRole('button', { name: 'Do not save', exact: true }).click();
+  await page.waitForFunction(() => window.__mockQuitted === 2);
+
   // A file whose text is not exactly what is on disk cannot be changed.
   await codeIs(keptText);
   await page.evaluate((path) => {
@@ -8663,6 +9169,21 @@ check(
   updating.installedAfterCancel = await page.evaluate(
     () => window.__mockInstalled,
   );
+  // Another window of the app has changes too, and its user answers
+  // "Cancel" there. The update is not installed.
+  await page.evaluate(() => {
+    window.__mockOthersKeep = true;
+    window.__mockOthersAsked = [];
+  });
+  await notice.getByRole('button', { name: 'Update to 0.3.0' }).click();
+  await prompt.waitFor();
+  await answer('Do not save');
+  await notice.getByRole('button', { name: 'Update to 0.3.0' }).waitFor();
+  updating.installedWhileOtherKeeps = await page.evaluate(
+    () => window.__mockInstalled,
+  );
+  updating.othersAsked = await page.evaluate(() => window.__mockOthersAsked);
+  await page.evaluate(() => (window.__mockOthersKeep = false));
   await notice.getByRole('button', { name: 'Update to 0.3.0' }).click();
   await prompt.waitFor();
   await answer('Do not save');
@@ -8684,11 +9205,14 @@ check(
     /Save the changes to tabbed\.go\?/.test(updating.installAsks) &&
       /closes to install the update/.test(updating.installAsks) &&
       updating.installedAfterCancel === false &&
+      updating.installedWhileOtherKeeps === false &&
+      updating.othersAsked.length === 1 &&
+      /closes to install the update/.test(updating.othersAsked[0]) &&
       updating.installed === true &&
       /restarts to use the update/.test(updating.restartAsks) &&
       updating.relaunchedAfterCancel === false &&
       updating.unsavedKept === 1,
-    'an update asks about changes that are not saved before the step that ends the app, and does not go on when the answer is Cancel',
+    'an update asks about changes that are not saved before the step that ends the app, in this window and in the other windows, and does not go on when the answer is Cancel in any of them',
     JSON.stringify(updating),
   );
   await notice.getByRole('button', { name: 'Hide the update notice' }).click();
@@ -12433,6 +12957,60 @@ const words = async (locator) =>
   );
 }
 
+// ---- several windows
+// The app can have several windows, each with a folder of its own. The
+// browser has one window, so the stand-in backend stands for the other
+// windows (see `windowNew`, `workspaceFocus` and `onSettingsChanged` in
+// src/lib/ipc/mock.ts). The page shows the welcome screen here.
+{
+  // A new window is asked for with the button of the title bar and with
+  // the key. This window stays as it is.
+  await page.getByRole('button', { name: 'New window' }).click();
+  await page.keyboard.press(`${mod}+Shift+KeyN`);
+  await page.waitForFunction(() => window.__mockNewWindows === 2);
+  check(
+    (await page.locator('.welcome').count()) === 1,
+    'the button "New window" of the title bar and the key with Shift and N each ask for a new window, and this window stays as it is',
+  );
+
+  // A folder that another window has open is not opened in this window.
+  await page.evaluate(
+    () => (window.__mockOtherWindow = '/mock/ledger-service'),
+  );
+  await page.locator('.recent', { hasText: 'ledger-service' }).click();
+  await page.waitForFunction(() => window.__mockFocused?.length === 1);
+  check(
+    (await page.locator('.welcome').count()) === 1 &&
+      (await page.locator('.tree .row').count()) === 0,
+    'a folder that another window has open is brought to the front in that window, and this window does not open it',
+    await page.evaluate(() => JSON.stringify(window.__mockFocused)),
+  );
+  await page.evaluate(() => delete window.__mockOtherWindow);
+
+  // A setting that another window changed is used here at once. The
+  // setting that lists the ignored files is one the tree shows.
+  await page.locator('.recent', { hasText: 'shop' }).click();
+  await row('go.mod').waitFor();
+  const paleBefore = await page.locator('.row.ignored').count();
+  await page.evaluate(() =>
+    window.__mockSettingsChanged({ showIgnoredFiles: true }),
+  );
+  await page.locator('.row.ignored').first().waitFor();
+  const eye = page.getByRole('button', { name: 'Show ignored files' });
+  const eyeOn = await eye.getAttribute('aria-pressed');
+  await page.evaluate(() =>
+    window.__mockSettingsChanged({ showIgnoredFiles: false }),
+  );
+  await page.locator('.row.ignored').first().waitFor({ state: 'detached' });
+  check(
+    paleBefore === 0 && eyeOn === 'true',
+    'a setting that another window changed is used in this window, and the tree is listed again for it',
+    `${paleBefore} ${eyeOn}`,
+  );
+  await page.reload();
+  await page.getByRole('button', { name: 'Open folder…' }).waitFor();
+}
+
 // ---- the branch in the title bar
 // The name of the branch that is checked out is shown after the name of the
 // app, whichever tab of the sidebar is open. It is read from git again
@@ -13365,6 +13943,35 @@ const words = async (locator) =>
     JSON.stringify(colours),
   );
   await shot('diff-words');
+  // With the setting "Blue and orange" the added rows are blue and the
+  // removed rows are orange. The attribute the setting gives the root
+  // element is set on the page itself for this look.
+  const otherColours = await page.evaluate(() => {
+    const root = document.documentElement;
+    root.dataset.diffColours = 'blue-orange';
+    const value = (name) =>
+      getComputedStyle(root).getPropertyValue(name).trim();
+    const colour = (selector) =>
+      getComputedStyle(document.querySelector(selector)).backgroundColor;
+    return [
+      value('--diff-added'),
+      value('--diff-removed'),
+      colour('.diff-line.added'),
+      colour('.diff-line.removed'),
+    ];
+  });
+  await shot('diff-words-blue-orange');
+  await page.evaluate(() => {
+    document.documentElement.dataset.diffColours = 'red-green';
+  });
+  check(
+    otherColours[0] === '#58a6ff' &&
+      otherColours[1] === '#f0883e' &&
+      otherColours[2] !== colours[0] &&
+      otherColours[3] !== colours[2],
+    'with the setting "Blue and orange" added rows are blue and removed rows are orange',
+    JSON.stringify(otherColours),
+  );
 
   // The button turns the marks off and on. The versions are read again,
   // and the view stays where it is.
@@ -13450,6 +14057,34 @@ const words = async (locator) =>
     'the panel beside the diff view lists the definition and the references of the name',
     definitionRows.join(' | ').replace(/\s+/g, ' '),
   );
+
+  // A click on the heading "Discussion" closes that section to its
+  // heading, and the references take the height it had.
+  const talkHeading = panel.locator('.sp-toggle', { hasText: 'Discussion' });
+  const refsSection = panel.locator('.sp-section').first();
+  const refsHeightBefore = (await refsSection.boundingBox()).height;
+  await talkHeading.click();
+  await page.waitForFunction(
+    () => !document.querySelector('.source-panel .sp-body.scope'),
+  );
+  const refsHeightClosed = (await refsSection.boundingBox()).height;
+  check(
+    (await talkHeading.getAttribute('aria-expanded')) === 'false' &&
+      (await panel.locator('.sp-split').count()) === 0 &&
+      (await panel.locator('.ref-row').count()) === 2 &&
+      refsHeightClosed > refsHeightBefore + 40,
+    'a click on the heading of the discussion beside the diff view closes it, and the references take its height',
+    `references: ${Math.round(refsHeightBefore)} px, then ${Math.round(refsHeightClosed)} px`,
+  );
+  await talkHeading.click();
+  await panel.locator('.sp-body.scope').waitFor();
+  check(
+    (await talkHeading.getAttribute('aria-expanded')) === 'true' &&
+      (await panel.locator('.sp-split').count()) === 1 &&
+      Math.abs((await refsSection.boundingBox()).height - refsHeightBefore) < 2,
+    'a second click opens the discussion again, with the heights as they were',
+    String(Math.round((await refsSection.boundingBox()).height)),
+  );
   const usesNew = await page.locator(`${newPane} .diff-use`).allTextContents();
   check(
     JSON.stringify(usesNew) === '["regauge","regauge"]' &&
@@ -13517,6 +14152,26 @@ const words = async (locator) =>
       ),
     'Escape leaves no name selected, and the panel has only the discussion again',
     String(await panel.locator('.symbol-panel').count()),
+  );
+
+  // The discussion can be closed while it is the only section, and the
+  // button that discusses the changes of the file opens it again.
+  await talkHeading.click();
+  await page.waitForFunction(
+    () => !document.querySelector('.source-panel .sp-body'),
+  );
+  const closedAlone =
+    (await panel.locator('.sp-section').count()) === 1 &&
+    (await talkHeading.getAttribute('aria-expanded')) === 'false';
+  await page
+    .getByRole('button', { name: 'Discuss the changes of this file' })
+    .first()
+    .click();
+  await panel.locator('.sp-body.scope .ask').waitFor();
+  check(
+    closedAlone && (await talkHeading.getAttribute('aria-expanded')) === 'true',
+    'the discussion beside the diff view closes to its heading alone, and "Discuss the changes of this file" opens it again',
+    `closed alone: ${closedAlone}`,
   );
 
   // A local variable of a version in a commit is given up when that

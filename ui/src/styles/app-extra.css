@@ -2935,9 +2935,13 @@ button.log-command:hover {
 .lib-item .stale {
   color: var(--main);
 }
+/* The delete button and the tick box of a library item are 20 pixels from
+   the right edge. macOS draws the scroll bar of the list over the items,
+   about 16 pixels wide while the pointer is near it, so that strip is
+   left free. */
 .lib-del {
   position: absolute;
-  right: 6px;
+  right: 20px;
   top: 6px;
   opacity: 0;
 }
@@ -2950,8 +2954,12 @@ button.log-command:hover {
   background: var(--main);
   color: var(--ground);
 }
-/* A poster is the artifact's own page at full stage size, scaled down to the
-   thumbnail. */
+/* A poster is the artifact's own page in a frame of 480 by 270 pixels, scaled
+   down to the thumbnail. WebKit keeps pictures of the whole frame, so the
+   memory of a thumbnail grows with the size of its frame. Measured in the
+   app, a frame of 1920 by 1080 took about 31 MB and a frame of 480 by 270
+   about 7 MB. The thumbnail is 72 pixels wide, so the smaller frame still
+   has more pixels than the thumbnail shows. */
 .thumb.poster {
   display: block;
   position: relative;
@@ -2962,10 +2970,10 @@ button.log-command:hover {
   position: absolute;
   left: 0;
   top: 0;
-  width: 1920px;
-  height: 1080px;
+  width: 480px;
+  height: 270px;
   border: 0;
-  transform: scale(0.0375);
+  transform: scale(0.15);
   transform-origin: 0 0;
   pointer-events: none;
 }
@@ -2993,7 +3001,7 @@ button.log-command:hover {
    */
 .lib-item .lib-tick {
   position: absolute;
-  right: 8px;
+  right: 20px;
   bottom: 8px;
   margin: 0;
   opacity: 0;
@@ -3705,6 +3713,48 @@ iframe {
   outline: 2px solid var(--main);
   outline-offset: -2px;
 }
+/* A tab the user gave a colour has the attribute `data-colour` with the name
+   of the colour (see FileTabs.svelte). The tab has a line of that colour
+   along its bottom, and its background is tinted with the colour. Each
+   colour has a lighter shade for the dark theme and a darker shade of the
+   same hue for the light theme. None of them is the amber of the tab on
+   screen or the cyan of a watch that found new lines. */
+:root {
+  --tab-red: #e5534b;
+  --tab-green: #57ab5a;
+  --tab-blue: #539bf5;
+  --tab-purple: #986ee2;
+  --tab-pink: #e275ad;
+}
+:root[data-theme='light'] {
+  --tab-red: #cf222e;
+  --tab-green: #1a7f37;
+  --tab-blue: #0969da;
+  --tab-purple: #8250df;
+  --tab-pink: #bf3989;
+}
+.file-tab[data-colour='red'] {
+  --tab-colour: var(--tab-red);
+}
+.file-tab[data-colour='green'] {
+  --tab-colour: var(--tab-green);
+}
+.file-tab[data-colour='blue'] {
+  --tab-colour: var(--tab-blue);
+}
+.file-tab[data-colour='purple'] {
+  --tab-colour: var(--tab-purple);
+}
+.file-tab[data-colour='pink'] {
+  --tab-colour: var(--tab-pink);
+}
+.file-tab[data-colour] {
+  background: color-mix(in srgb, var(--tab-colour) 20%, var(--shell-window));
+  box-shadow: inset 0 -2px 0 var(--tab-colour);
+}
+.file-tab.on[data-colour] {
+  background: color-mix(in srgb, var(--tab-colour) 20%, var(--shell-bar));
+}
 /* While the user closes tabs with the pointer, FileTabs.svelte gives every
    tab the class `kept` and a fixed width, and puts `.file-tabs-gap` at the
    end of the row in place of the closed tabs. */
@@ -3890,6 +3940,50 @@ iframe {
   height: 1px;
   margin: 4px 6px;
   background: var(--shell-border-soft);
+}
+
+/* The row of colours under the commands of a menu (`swatches` in
+   ContextMenu.svelte): a word, then one round button for each colour. The
+   button of the colour that is set now has a ring around it. The button
+   that takes the colour away is empty and has a line through it. */
+.menu-swatches {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 28px;
+  padding: 0 10px;
+}
+.menu-swatches-label {
+  margin-right: auto;
+  color: var(--shell-text-2);
+}
+.menu-swatch {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--swatch);
+}
+.menu-swatch.none {
+  background: linear-gradient(
+    to top right,
+    transparent calc(50% - 1px),
+    var(--shell-tick) calc(50% - 1px),
+    var(--shell-tick) calc(50% + 1px),
+    transparent calc(50% + 1px)
+  );
+  box-shadow: inset 0 0 0 1.5px var(--shell-tick);
+}
+.menu-swatch:hover,
+.menu-swatch:focus-visible {
+  outline: 2px solid var(--shell-text-2);
+  outline-offset: 2px;
+}
+.menu-swatch.chosen {
+  outline: 2px solid var(--second);
+  outline-offset: 2px;
 }
 
 /* ---- what a selected text stands for (InspectPopover.svelte) */
@@ -5732,15 +5826,35 @@ button.diff-hash:hover {
 .diff-whole .muted {
   color: var(--muted);
 }
+/* The colour of the lines a change added, `--diff-added`, and of the lines
+   it removed, `--diff-removed`. The counts in the bar, the ticks beside the
+   scroll bar, the rows and their signs all use these two. They are the green
+   and the red the file tree uses for added and deleted files. With the
+   setting "Blue and orange" the root element has the attribute
+   `data-diff-colours="blue-orange"` (see App.svelte), and added lines are
+   blue and removed lines are orange, in a lighter shade for the dark theme
+   and a darker shade for the light theme. */
+:root {
+  --diff-added: var(--git-added);
+  --diff-removed: var(--git-deleted);
+}
+:root[data-diff-colours='blue-orange'] {
+  --diff-added: #58a6ff;
+  --diff-removed: #f0883e;
+}
+:root[data-theme='light'][data-diff-colours='blue-orange'] {
+  --diff-added: #0969da;
+  --diff-removed: #bc4c00;
+}
 .diff-counts {
   flex: none;
   font-weight: 700;
 }
 .diff-counts .plus {
-  color: var(--git-added);
+  color: var(--diff-added);
 }
 .diff-counts .minus {
-  color: var(--git-deleted);
+  color: var(--diff-removed);
 }
 .diff-bar .tb-btn {
   flex: none;
@@ -5832,18 +5946,19 @@ button.diff-hash:hover {
   opacity: 1;
 }
 .diff-tick.added {
-  background: var(--git-added);
+  background: var(--diff-added);
 }
 .diff-tick.removed {
-  background: var(--git-deleted);
+  background: var(--diff-removed);
 }
-/* A tick for changes that both add and remove lines is red on its left
-   half and green on its right half. */
+/* A tick for changes that both add and remove lines has the colour of
+   removed lines on its left half and the colour of added lines on its right
+   half. */
 .diff-tick.added.removed {
   background: linear-gradient(
     to right,
-    var(--git-deleted) 50%,
-    var(--git-added) 50%
+    var(--diff-removed) 50%,
+    var(--diff-added) 50%
   );
 }
 /* The columns are a little paler while the versions of another change are
@@ -5910,21 +6025,21 @@ button.diff-hash:hover {
   white-space: pre;
 }
 .diff-line.added {
-  background: color-mix(in srgb, var(--git-added) 17%, transparent);
+  background: color-mix(in srgb, var(--diff-added) 17%, transparent);
 }
 .diff-line.removed {
-  background: color-mix(in srgb, var(--git-deleted) 19%, transparent);
+  background: color-mix(in srgb, var(--diff-removed) 19%, transparent);
 }
 /* The parts of a changed line that differ between the two versions, while
-   "Highlight changed words" is on. They have a stronger green or red than
-   the row they are in, which keeps its own colour around them. A part that
+   "Highlight changed words" is on. They have a stronger shade of the colour
+   of the row they are in, which keeps its own colour around them. A part that
    runs across the colours of the code is several elements that touch, so
    the corners are square and no gap shows between them. */
 .diff-line.added .diff-word {
-  background: color-mix(in srgb, var(--git-added) 34%, transparent);
+  background: color-mix(in srgb, var(--diff-added) 34%, transparent);
 }
 .diff-line.removed .diff-word {
-  background: color-mix(in srgb, var(--git-deleted) 36%, transparent);
+  background: color-mix(in srgb, var(--diff-removed) 36%, transparent);
 }
 /* The uses of the name that was selected in the diff view, in the colour
    the source view gives the uses of a selected name
@@ -6003,10 +6118,10 @@ button.diff-hash:hover {
   -webkit-user-select: none;
 }
 .diff-line.added .diff-sign {
-  color: var(--git-added);
+  color: var(--diff-added);
 }
 .diff-line.removed .diff-sign {
-  color: var(--git-deleted);
+  color: var(--diff-removed);
 }
 /* The row that stands for unchanged lines that are folded away. Its words
    stay at the left edge of the column when the column is scrolled

@@ -92,6 +92,14 @@
       });
   });
 
+  // Tells the style sheets which colours the diff view uses for removed and
+  // added lines. They read the `diffColours` setting from the
+  // `data-diff-colours` attribute of the page's root element.
+  $effect(() => {
+    const colours = app.settings?.diffColours;
+    if (colours) document.documentElement.dataset.diffColours = colours;
+  });
+
   // The heights of the title bar, the row of file tabs and the toolbar, which
   // the grid in app-shell.css also uses.
   const TITLE_HEIGHT = 36;
@@ -447,6 +455,15 @@
     if (app.workspace && !app.dialog && key === 'y' && event.shiftKey) {
       event.preventDefault();
       app.dockOpen = !app.dockOpen;
+      return;
+    }
+    // The key with Shift and N opens a new window of the app. On macOS the
+    // menu bar has an item with that key, which opens the window, so the
+    // key is left alone here.
+    const newWindowKey = key === 'n' && event.shiftKey && !event.altKey;
+    if (newWindowKey && app.info?.platform !== 'macos') {
+      event.preventDefault();
+      void app.newWindow();
       return;
     }
     // The key with Shift and F finds text in the files. It opens the
@@ -823,6 +840,7 @@
               ) + '?embed=1'}
               title={app.currentArtifact.title}
               steps={isStepped(app.currentArtifact.kind)}
+              fullScreen
               artifactId={app.currentArtifact.id}
               onselect={(nodeId) => (app.selectedNode = nodeId)}
               onnote={(_id, open) => {

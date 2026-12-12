@@ -94,14 +94,18 @@
   // The switches and the two buttons are kept in the settings with the
   // layout of the panels.
   //
-  // Changed words. A changed line is drawn on a red or a green background
+  // The two colours. A removed line is red and an added line is green. With
+  // the setting "Blue and orange" a removed line is orange and an added line
+  // is blue (`--diff-removed` and `--diff-added` in app-extra.css).
+  //
+  // Changed words. A changed line is drawn on a background of its colour
   // from its first character to its last. While `app.diffWords` is on, the
   // parts of the line that differ between the two versions have a stronger
-  // red or green, so that a reader sees what was changed in a line that is
-  // mostly the same. The core works the parts out when it compares the two
-  // versions (`GitFileDiff.words`). A run of changed lines that has lines
-  // in one version only has no such parts, and neither has a run whose
-  // two versions are very different.
+  // shade of that colour, so that a reader sees what was changed in a line
+  // that is mostly the same. The core works the parts out when it compares
+  // the two versions (`GitFileDiff.words`). A run of changed lines that has
+  // lines in one version only has no such parts, and neither has a run
+  // whose two versions are very different.
   //
   // Names. A click on a name in the code selects it, as in the text of a
   // file: its uses in the same version are marked, and the panel on the
@@ -138,9 +142,10 @@
   // Ticks. A strip at the right edge of the view has a tick for each place
   // where lines changed. The whole list of rows is fitted into the height of
   // the view, so a tick is as far down the strip as its change is down the
-  // list. A change that only adds lines has a green tick. A change that only
-  // removes lines has a red tick. A change that does both has a tick that is
-  // half red and half green. A click on a tick goes to its change, as the
+  // list. A change that only adds lines has a tick in the colour of added
+  // lines. A change that only removes lines has a tick in the colour of
+  // removed lines. A change that does both has a tick that is half one
+  // colour and half the other. A click on a tick goes to its change, as the
   // buttons for the next and the previous change do. In two columns the
   // strip is at the right edge of the right column.
   //
