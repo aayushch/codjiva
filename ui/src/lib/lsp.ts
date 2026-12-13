@@ -7,6 +7,7 @@
 // list are counted from 0. The line numbers of a diagnostic and of a
 // change for a server are counted from 1, as everywhere in ipc/types.ts.
 
+import { GRAMMARS } from './highlight-core';
 import type { LspChange, LspDiagnostic } from './ipc/types';
 
 // The lines that differ between an older text and the text as it is now.
@@ -273,55 +274,151 @@ export function columnsIn(
   return { column, endColumn: column + 1 };
 }
 
-// One part of what a server says about a name: `code` is true for a
-// block of code and false for a paragraph of text.
-export type HoverBlock = { code: boolean; text: string };
+// One part of what a server says about a name.
+//   - A block of code has the kind `code`. `language` is the app's id for
+//     the language to colour the block with (a key of GRAMMARS in
+//     highlight-core.ts), or "" for a block that is not coloured. `html`
+//     is the block as coloured lines of HTML, one string for each line of
+//     `text`. It is missing until SourceView.svelte has had the block
+//     coloured.
+//   - A paragraph of text has the kind `text`. `pieces` are the words of
+//     the paragraph in their order, cut where a link starts and ends.
+//   - A line that the server put between two parts has the kind `rule`.
+export type HoverBlock =
+  | { kind: 'code'; text: string; language: string; html?: string[] }
+  | { kind: 'text'; pieces: HoverPiece[] }
+  | { kind: 'rule' };
 
-// What a server says about a name, as the blocks the card shows. The
-// text is shown as text and never as HTML, because it comes from the
-// files of the workspace.
+// Some words of a paragraph. `address` is the web address the words link
+// to, which starts with "http://" or "https://", or "" for words that
+// are not a link.
+export type HoverPiece = { text: string; address: string };
+
+// What a server says about a name, as the blocks the card shows.
+// `language` is the app's id for the language of the file the name is in,
+// or "" for none.
 //   - Plain text is one paragraph.
 //   - In Markdown, the lines between two lines that start with three
-//     backticks are a block of code. Everything else is paragraphs, which
-//     an empty line or a line of dashes ends.
-//   - In a paragraph, the marks of Markdown that would only be noise are
-//     removed: a backslash in front of a punctuation mark, and the
-//     brackets and the address of a link, of which the text is kept.
-export function hoverBlocks(text: string, markdown: boolean): HoverBlock[] {
+//     backticks are a block of code. The word after the opening backticks
+//     is the language of the block, as in "```go". The block is coloured
+//     when that word is a language the app colours, and is not coloured
+//     when the word is missing or is another word.
+//   - In Markdown, a line of three or more dashes, stars or underscores
+//     is a line between two parts. Such a line is left out at the start,
+//     at the end, and directly after another such line.
+//   - Everything else in Markdown is paragraphs, which an empty line
+//     ends.
+//   - In a paragraph of Markdown, a backslash in front of a punctuation
+//     mark is removed. A link, which Markdown writes as `[words](address)`,
+//     becomes a piece of its own with the words. The piece has the
+//     address when the address is a web address. A link to anything else,
+//     such as a file, is kept as its words without an address.
+//   - A Markdown answer that is nothing but one line of text without a
+//     link is a block of code in the language of the file. The Go
+//     language server answers in this way for a type that is written out
+//     in the code, such as `struct{Name string}` or `[]int`.
+export function hoverBlocks(
+  text: string,
+  markdown: boolean,
+  language: string,
+): HoverBlock[] {
   if (!markdown) {
     const plain = text.trim();
-    return plain ? [{ code: false, text: plain }] : [];
+    if (!plain) return [];
+    return [{ kind: 'text', pieces: [{ text: plain, address: '' }] }];
   }
   const blocks: HoverBlock[] = [];
   let lines: string[] = [];
+  // True while the lines are inside a block of code, and the language of
+  // that block.
   let inCode = false;
-  // Ends the block that `lines` holds, which is a block of code when
-  // `code` is true.
-  const close = (code: boolean) => {
-    let joined = lines.join('\n');
-    if (!code) joined = cleaned(joined).trim();
-    if (joined.trim()) blocks.push({ code, text: joined });
+  let codeLanguage = '';
+  // True once a paragraph had a link, to a web address or to anything
+  // else.
+  let hasLink = false;
+  // Ends the paragraph or the block of code that `lines` holds.
+  const close = () => {
+    const joined = lines.join('\n');
     lines = [];
+    if (inCode) {
+      if (joined.trim())
+        blocks.push({ kind: 'code', text: joined, language: codeLanguage });
+      return;
+    }
+    const pieces = piecesOf(joined.trim());
+    if (pieces.length) blocks.push({ kind: 'text', pieces });
+    if (joined.search(LINK) >= 0) hasLink = true;
   };
   for (const line of text.split(/\r?\n/)) {
-    const fence = line.trimStart().startsWith('```');
+    const fence = /^\s*```\s*([\w+#-]*)/.exec(line);
+    const isRule = /^\s*(-{3,}|\*{3,}|_{3,})\s*$/.test(line);
     if (fence) {
-      close(inCode);
+      close();
       inCode = !inCode;
-    } else if (!inCode && (!line.trim() || /^\s*(-{3,}|\*{3,})\s*$/.test(line)))
-      close(false);
-    else lines.push(line);
+      codeLanguage = '';
+      const word = fence[1].toLowerCase();
+      if (inCode && Object.hasOwn(GRAMMARS, word)) codeLanguage = word;
+    } else if (inCode) {
+      lines.push(line);
+    } else if (isRule) {
+      close();
+      const last = blocks[blocks.length - 1];
+      if (last && last.kind !== 'rule') blocks.push({ kind: 'rule' });
+    } else if (!line.trim()) {
+      close();
+    } else {
+      lines.push(line);
+    }
   }
-  close(inCode);
-  return blocks;
+  close();
+  if (blocks[blocks.length - 1]?.kind === 'rule') blocks.pop();
+
+  // An answer that is nothing but one line of text without a link is
+  // code.
+  if (blocks.length !== 1 || hasLink) return blocks;
+  const only = blocks[0];
+  if (only.kind !== 'text') return blocks;
+  // A paragraph without a link is one piece.
+  const line = only.pieces[0].text;
+  if (line.includes('\n')) return blocks;
+  return [{ kind: 'code', text: line, language }];
 }
 
-// A paragraph of Markdown without the marks that would only be noise
-// (see `hoverBlocks`).
-function cleaned(text: string): string {
-  return text
-    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
-    .replace(/\\([\\`*_{}[\]()#+\-.!<>|])/g, '$1');
+// A link as Markdown writes it: the words in square brackets, then what
+// the words link to in round brackets.
+const LINK = /\[([^\]]*)\]\(([^)]*)\)/g;
+
+// The pieces of a paragraph of Markdown (see `hoverBlocks`). Words that
+// follow each other and are not a link are one piece.
+function piecesOf(paragraph: string): HoverPiece[] {
+  const pieces: HoverPiece[] = [];
+  // Adds words to `pieces`, without the backslash that Markdown puts in
+  // front of a punctuation mark.
+  const add = (words: string, address: string) => {
+    const text = words.replace(/\\([\\`*_{}[\]()#+\-.!<>|])/g, '$1');
+    if (!text) return;
+    const last = pieces[pieces.length - 1];
+    if (last && !last.address && !address) last.text += text;
+    else pieces.push({ text, address });
+  };
+  // The place in `paragraph` up to which the words are in `pieces`.
+  let done = 0;
+  for (const link of paragraph.matchAll(LINK)) {
+    add(paragraph.slice(done, link.index), '');
+    add(link[1], webAddress(link[2]));
+    done = link.index + link[0].length;
+  }
+  add(paragraph.slice(done), '');
+  return pieces;
+}
+
+// The web address in what Markdown has between the round brackets of a
+// link, or "" when that is not a web address. A title in quotes can
+// follow the address there, after a space, and is left out.
+function webAddress(target: string): string {
+  const address = target.trim().split(/\s+/)[0];
+  if (/^https?:\/\//i.test(address)) return address;
+  return '';
 }
 
 // The part of a name in front of column `column` of the line `text`: the

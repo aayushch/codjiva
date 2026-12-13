@@ -355,6 +355,17 @@ pub struct Settings {
     /// this many characters of code, to show where that column is, for
     /// example 80. With 0, which is the default, no line is drawn.
     pub margin_column: u32,
+    /// The families of languages whose files are formatted when the user
+    /// saves one in the source view (see `format.rs`). A family is named
+    /// as `lsp::Family` is written in JSON, such as `go` or `cpp`. The
+    /// list is empty by default, so no file is formatted on a save until
+    /// the user turns that on for its language.
+    pub format_on_save: Vec<String>,
+    /// The formatter the user picked for a family of languages that has
+    /// more than one, by the name of the family: `ruff` or `black` for
+    /// `python`. A family without an entry uses the first formatter that
+    /// is installed.
+    pub formatters: BTreeMap<String, String>,
 }
 
 impl Default for Settings {
@@ -394,6 +405,8 @@ impl Default for Settings {
             tab_size: 4,
             trim_trailing_whitespace: false,
             margin_column: 0,
+            format_on_save: Vec::new(),
+            formatters: BTreeMap::new(),
         }
     }
 }

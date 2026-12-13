@@ -65,15 +65,18 @@ export default ts.config(
   },
   {
     // SourceView, LargeSourceView, LogFilterView, CodeExcerpt and DiffView
-    // put the lines of a file on the page as HTML. Each line has been
-    // escaped first, by lib/highlight-core.ts or by lib/line-paint.ts, so
-    // it holds no markup of the file's own.
+    // put the lines of a file on the page as HTML. LspCard does the same
+    // with the lines of code in the answer of a language server. Each line
+    // has been escaped first, by lib/highlight-core.ts or by
+    // lib/line-paint.ts, so it holds no markup of the file's or the
+    // server's own.
     files: [
       'ui/src/components/SourceView.svelte',
       'ui/src/components/LargeSourceView.svelte',
       'ui/src/components/LogFilterView.svelte',
       'ui/src/components/CodeExcerpt.svelte',
       'ui/src/components/DiffView.svelte',
+      'ui/src/components/LspCard.svelte',
     ],
     rules: { 'svelte/no-at-html-tags': 'off' },
   },

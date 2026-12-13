@@ -28,7 +28,7 @@
 // not saved, and the functions that translate line numbers, work for both.
 
 import { SvelteSet } from 'svelte/reactivity';
-import { api, type AppError, type Settings } from '$lib/ipc';
+import { api, type AppError, type FormatHunk, type Settings } from '$lib/ipc';
 import {
   lineColours,
   type LineAnswer,
@@ -37,6 +37,7 @@ import {
 import { editedHtml } from '$lib/edit-html';
 import { Editor } from '$lib/edit-keys';
 import { LineOrigins } from '$lib/edit-origin';
+import { applyHunks } from '$lib/format';
 import {
   EditBuffer,
   indentStep,
@@ -284,6 +285,14 @@ export class EditFile {
       }
     });
     if (drawn) this.rev++;
+  }
+
+  // Makes the lines a formatter changed (see state/format.svelte.ts), as
+  // one step that undo takes back as a whole. The caret stays with its
+  // line where that line is still there (see `caretAfter` in format.ts).
+  format(hunks: readonly FormatHunk[]) {
+    this.editor.place(applyHunks(this.buffer, this.editor.pos, hunks));
+    this.sync();
   }
 
   // Tells the reactive fields what the buffer says after an undo, a redo

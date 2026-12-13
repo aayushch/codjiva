@@ -17,7 +17,7 @@
   } from '$lib/find';
   import { FILE_KINDS } from '$lib/artifacts';
   import { asMade, sameScope, scopeTitle, type FileScope } from '$lib/discuss';
-  import { linesOf, plainLines } from '$lib/highlight';
+  import { highlightLines, linesOf, plainLines } from '$lib/highlight';
   import { columnsIn, hoverBlocks, prefixAt, type HoverBlock } from '$lib/lsp';
   import { inspect, inspectLabel } from '$lib/inspect';
   import { largeFiles } from '$lib/large-files.svelte';
@@ -2576,6 +2576,36 @@
     event.clipboardData?.setData('text/plain', code().join('\n'));
   }
 
+  // True after Command or Control with K was pressed in the code, until
+  // the next key. That next key formats the code when it is Command or
+  // Control with F (see `formatSelection`). Any other key does what it
+  // always does. A key that is only Command, Control, Shift or Alt is not
+  // counted as the next key, so the user can let go of Command between
+  // the two keys.
+  let formatKeyPending = false;
+
+  // Formats the selected lines with the formatter of the language of the
+  // file, or the whole file when nothing is selected (see
+  // `AppState.formatFile`). The file is not saved.
+  function formatSelection() {
+    const made = startEdit();
+    if (!made) return;
+    if (!made.editor.canEdit) return sayLocked();
+    let lines: { first: number; last: number } | null = null;
+    const selection = window.getSelection();
+    const hasSelection =
+      !!selection && !selection.isCollapsed && selection.rangeCount > 0;
+    // With all the code selected (`allSelected`), the whole file is
+    // formatted, as with nothing selected.
+    if (hasSelection && !allSelected) {
+      const found = linesIn(selection.getRangeAt(0));
+      if (found) lines = { first: found[0], last: found[1] };
+    }
+    selection?.removeAllRanges();
+    discuss.clearSelection();
+    void app.formatFile(made, lines);
+  }
+
   function onKey(event: KeyboardEvent) {
     underline(event);
     if (app.dialog || app.menu) return;
@@ -2583,6 +2613,24 @@
     // of the search itself. Command and Control both count, as for the
     // app's other keys in App.svelte.
     const command = event.metaKey || event.ctrlKey;
+    // The second key of Command with K, then Command with F. It is looked
+    // at before the keys of the search, which also use Command with F.
+    const onlyModifier = ['Meta', 'Control', 'Shift', 'Alt'].includes(
+      event.key,
+    );
+    if (formatKeyPending && !onlyModifier) {
+      formatKeyPending = false;
+      const isFormatKey =
+        command &&
+        !event.altKey &&
+        !event.shiftKey &&
+        event.key.toLowerCase() === 'f';
+      if (isFormatKey) {
+        event.preventDefault();
+        formatSelection();
+        return;
+      }
+    }
     // With Shift as well, the key finds text in every file. App.svelte
     // handles that.
     if (
@@ -2604,7 +2652,9 @@
     // outside every text field.
     const target = event.target as HTMLElement;
     if (target !== field && target.closest('input, textarea, select')) return;
-    // Command with S (Control outside macOS) saves the changes.
+    // Command with S (Control outside macOS) saves the changes. The file
+    // is formatted first when the user turned that on for its language
+    // (see `AppState.saveFile`).
     if (
       command &&
       !event.altKey &&
@@ -2612,7 +2662,22 @@
       event.key.toLowerCase() === 's'
     ) {
       event.preventDefault();
-      void app.saveFile(relPath);
+      void app.saveFile(relPath, true);
+      return;
+    }
+    // Command with K (Control outside macOS) is the first of the two keys
+    // that format the code. It counts only while the code is where the
+    // keyboard acts (`codeActive`), as for the keys that change the text,
+    // so that Command with Z takes the formatting back.
+    if (
+      codeActive &&
+      command &&
+      !event.altKey &&
+      !event.shiftKey &&
+      event.key.toLowerCase() === 'k'
+    ) {
+      event.preventDefault();
+      formatKeyPending = true;
       return;
     }
     if (command && !event.altKey && event.key.toLowerCase() === 'a') {
@@ -2715,7 +2780,8 @@
   //   - `marks` are the diagnostics at the place of the pointer.
   //   - `blocks` are what the server says about the name there. They are
   //     empty until the server has answered, and stay empty when it says
-  //     nothing.
+  //     nothing. Their code is plain text at first and gets its colours a
+  //     moment later (see `runColours`).
   // The card opens only when it has something to show.
   let card = $state.raw<{
     x: number;
@@ -2906,12 +2972,73 @@
         if (hoverWant !== want) continue;
         hoverWant = null;
         if (!answer || cardKey !== want.key || relPath !== want.path) continue;
-        const blocks = hoverBlocks(answer.text, answer.markdown);
-        if (blocks.length) card = { ...want.at, marks: want.marks, blocks };
+        const blocks = hoverBlocks(
+          answer.text,
+          answer.markdown,
+          shown?.highlighter ?? '',
+        );
+        if (!blocks.length) continue;
+        card = { ...want.at, marks: want.marks, blocks };
+        colourWant = blocks;
+        void runColours();
       }
     } finally {
       hoverBusy = false;
     }
+  }
+
+  // The blocks of the card whose code is coloured next, or null. The card
+  // opens with its code as plain text, and the colours are added when
+  // they are there, so the card does not wait for them.
+  //
+  // One list of blocks is being coloured at a time (`colourBusy`). Blocks
+  // that arrive meanwhile take the place of the blocks that wait here,
+  // and are coloured when the running ones are done.
+  //
+  // The colouring is done off the main thread (`highlightLines` in
+  // lib/highlight.ts). The text of a card is short: the core cuts what a
+  // server says to a fixed number of characters (`HOVER_CHARS` in the
+  // module `lsp` of codjiva-core).
+  let colourWant: HoverBlock[] | null = null;
+  let colourBusy = false;
+  async function runColours() {
+    if (colourBusy) return;
+    colourBusy = true;
+    try {
+      while (colourWant) {
+        const blocks = colourWant;
+        colourWant = null;
+        const coloured = await colouredBlocks(blocks);
+        // The card was closed meanwhile, or shows other blocks.
+        if (!coloured || card?.blocks !== blocks) continue;
+        card = { ...card, blocks: coloured };
+      }
+    } finally {
+      colourBusy = false;
+    }
+  }
+
+  // The blocks `blocks` of the card, with the coloured lines of every
+  // block of code that has a language. Null when no block has a language,
+  // and when the card stopped showing `blocks` before all of them were
+  // coloured.
+  async function colouredBlocks(
+    blocks: HoverBlock[],
+  ): Promise<HoverBlock[] | null> {
+    const coloured: HoverBlock[] = [];
+    let changed = false;
+    for (const block of blocks) {
+      if (block.kind !== 'code' || !block.language) {
+        coloured.push(block);
+        continue;
+      }
+      const html = await highlightLines(block.text, block.language);
+      if (card?.blocks !== blocks) return null;
+      coloured.push({ ...block, html });
+      changed = true;
+    }
+    if (!changed) return null;
+    return coloured;
   }
 
   // Closes the card, and lets none open that was about to.
@@ -2920,6 +3047,7 @@
     clearTimeout(cardClosing);
     cardKey = null;
     hoverWant = null;
+    colourWant = null;
     card = null;
   }
 
@@ -3639,6 +3767,8 @@
     above={card.above}
     marks={card.marks}
     blocks={card.blocks}
+    onlink={(address) =>
+      api.openWebAddress(address).catch((error) => app.fail(error))}
     onenter={() => clearTimeout(cardClosing)}
     onleave={hideCardSoon}
   />

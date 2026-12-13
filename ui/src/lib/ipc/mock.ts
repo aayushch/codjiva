@@ -13,6 +13,7 @@ import { linesOf } from '../highlight-core';
 import { globList } from '../search';
 import { jsPattern, logsMock, parseSyntax } from './mock-logs';
 import { tableMock } from './mock-table';
+import { formatMock } from './mock-format';
 import { lspMock } from './mock-lsp';
 import { terminalMock } from './mock-terminal';
 import type {
@@ -350,6 +351,8 @@ const DEFAULT_SETTINGS: Settings = {
   tabSize: 4,
   trimTrailingWhitespace: false,
   marginColumn: 0,
+  formatOnSave: [],
+  formatters: {},
 };
 
 // A small stand-in for the desktop app's pattern matching. It knows the three
@@ -1535,6 +1538,7 @@ export const mockApi: Api = {
   ...tableMock({ file: logFile, syntax: logs.syntaxNow }),
   ...terminalMock(),
   ...lspMock,
+  ...formatMock,
   // The mock has no gzip. A mock file whose name ends with `.gz` holds
   // plain text, and "unpacking" it copies that text.
   async logUnpack(relPath) {
@@ -3329,6 +3333,11 @@ export const mockApi: Api = {
   },
   async openReleases() {
     (window as any).__mockOpenedReleases = true;
+  },
+  // The mock opens no browser. The end-to-end test reads the address
+  // that was asked for last from `window.__mockOpenedAddress`.
+  async openWebAddress(address) {
+    (window as any).__mockOpenedAddress = address;
   },
 };
 

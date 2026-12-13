@@ -141,7 +141,10 @@ const TRAILING = /[ \t]+$/;
 // A change gives its lines to `Array.prototype.splice` as arguments, and an
 // engine takes only so many arguments in one call (about 65,000 in
 // WebKit). 4,096 is far below that.
-const TRIM_BLOCK = 4096;
+//
+// `applyHunks` in format.ts gives `EditBuffer.replace` at most this many
+// lines in one call, for the same reason.
+export const TRIM_BLOCK = 4096;
 
 export class EditBuffer {
   // The lines as they are now. Only this class changes the list.

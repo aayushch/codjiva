@@ -323,7 +323,11 @@ mod tests {
         })
         .unwrap();
         watcher.set(&["src".to_string()]);
-        std::thread::sleep(Duration::from_millis(200));
+        // The operating system can report that `src` and `src/a.txt` were
+        // created after the watching began. Those reports have all
+        // arrived before the next file is written.
+        std::thread::sleep(Duration::from_millis(600));
+        while rx.try_recv().is_ok() {}
         // The next report that names `path`, read for up to five seconds.
         let report_of = |path: &str| {
             let deadline = Instant::now() + Duration::from_secs(5);

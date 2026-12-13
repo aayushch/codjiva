@@ -361,6 +361,15 @@ export const tauriApi: Api = {
     invoke('lsp_completion', { relPath, line, column, prefix, trigger }),
   onLspChanged: (handler) =>
     listen<LspReport>('lsp-changed', (event) => handler(event.payload)),
+  formatStatus: () => invoke('format_status'),
+  formatText: (relPath, text, lines, formatter) =>
+    invoke('format_text', {
+      relPath,
+      text,
+      firstLine: lines?.first ?? null,
+      lastLine: lines?.last ?? null,
+      formatter,
+    }),
   navCancel: () => invoke('nav_cancel'),
   navOutline: (relPath) => invoke('nav_outline', { relPath }),
   navSymbols: (query, limit) => invoke('nav_symbols', { query, limit }),
@@ -466,5 +475,9 @@ export const tauriApi: Api = {
   async openReleases() {
     const { openUrl } = await import('@tauri-apps/plugin-opener');
     await openUrl(RELEASES);
+  },
+  async openWebAddress(address) {
+    const { openUrl } = await import('@tauri-apps/plugin-opener');
+    await openUrl(address);
   },
 };

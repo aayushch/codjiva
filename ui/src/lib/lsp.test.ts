@@ -279,25 +279,117 @@ describe('the characters a diagnostic covers on a line', () => {
 });
 
 describe('what a server says about a name', () => {
-  it('is one paragraph when it is plain text', () => {
-    expect(hoverBlocks(' func run() \n', false)).toEqual([
-      { code: false, text: 'func run()' },
-    ]);
-    expect(hoverBlocks('  ', false)).toEqual([]);
+  // A paragraph without a link.
+  const words = (text: string) => ({
+    kind: 'text',
+    pieces: [{ text, address: '' }],
   });
-  it('is blocks of code and paragraphs when it is Markdown', () => {
+
+  it('is one paragraph when it is plain text', () => {
+    expect(hoverBlocks(' func run() \n', false, 'go')).toEqual([
+      words('func run()'),
+    ]);
+    expect(hoverBlocks('  ', false, 'go')).toEqual([]);
+  });
+  it('is blocks of code, lines and paragraphs when it is Markdown', () => {
     const text =
-      '```go\nfunc run(n int) error\n```\n\n---\n\nRuns the job. See [the ' +
-      'docs](https://example.com/x) for `n`\\.\n\nSecond paragraph.';
-    expect(hoverBlocks(text, true)).toEqual([
-      { code: true, text: 'func run(n int) error' },
-      { code: false, text: 'Runs the job. See the docs for `n`.' },
-      { code: false, text: 'Second paragraph.' },
+      '```go\nfunc run(n int) error\n```\n\n---\n\nRuns the job for `n`\\.\n\n' +
+      'Second paragraph.';
+    expect(hoverBlocks(text, true, 'go')).toEqual([
+      { kind: 'code', text: 'func run(n int) error', language: 'go' },
+      { kind: 'rule' },
+      words('Runs the job for `n`.'),
+      words('Second paragraph.'),
     ]);
   });
   it('keeps the lines of a block of code as they are', () => {
-    expect(hoverBlocks('```\na\n\n  b\\_c\n```', true)).toEqual([
-      { code: true, text: 'a\n\n  b\\_c' },
+    expect(hoverBlocks('```\na\n\n  b\\_c\n---\n```', true, 'go')).toEqual([
+      { kind: 'code', text: 'a\n\n  b\\_c\n---', language: '' },
+    ]);
+  });
+  it('colours a block of code only in a language its first line names', () => {
+    const languageOf = (first: string) => {
+      const [block] = hoverBlocks(`${first}\nx\n\`\`\`\n\ntext`, true, 'go');
+      expect(block.kind).toBe('code');
+      if (block.kind !== 'code') return null;
+      return block.language;
+    };
+    expect(languageOf('```rust')).toBe('rust');
+    expect(languageOf('``` Rust')).toBe('rust');
+    expect(languageOf('```cpp')).toBe('cpp');
+    // No language, and a word that is not a language the app colours.
+    expect(languageOf('```')).toBe('');
+    expect(languageOf('```text')).toBe('');
+    expect(languageOf('```constructor')).toBe('');
+  });
+  it('has a line where the server put one, but not twice or at an edge', () => {
+    const text =
+      '---\n```rust\nmod a\n```\n\n```rust\nfn b()\n```\n___\n\n***\n\nDocs.\n\n---\n';
+    expect(hoverBlocks(text, true, 'rust')).toEqual([
+      { kind: 'code', text: 'mod a', language: 'rust' },
+      { kind: 'code', text: 'fn b()', language: 'rust' },
+      { kind: 'rule' },
+      words('Docs.'),
+    ]);
+  });
+  it('makes a link to a web address a piece with that address', () => {
+    const text =
+      'See [`edit.Meter` on pkg.go.dev](https://pkg.go.dev/example.com/edit#Meter) ' +
+      'and [the notes](http://example.com/notes "Notes")\\.';
+    expect(hoverBlocks(text, true, 'go')).toEqual([
+      {
+        kind: 'text',
+        pieces: [
+          { text: 'See ', address: '' },
+          {
+            text: '`edit.Meter` on pkg.go.dev',
+            address: 'https://pkg.go.dev/example.com/edit#Meter',
+          },
+          { text: ' and ', address: '' },
+          { text: 'the notes', address: 'http://example.com/notes' },
+          { text: '.', address: '' },
+        ],
+      },
+    ]);
+  });
+  it('keeps the words of a link to anything else, without an address', () => {
+    const text =
+      'Uses [Print](file:///work/print.go#271,6), [run](javascript:alert(1)) ' +
+      'and [mail](mailto:someone@example.com).';
+    const [block] = hoverBlocks(text, true, 'go');
+    expect(block.kind).toBe('text');
+    if (block.kind !== 'text') return;
+    expect(block.pieces.every((piece) => piece.address === '')).toBe(true);
+    expect(block.pieces.map((piece) => piece.text).join('')).toContain(
+      'Uses Print, run',
+    );
+  });
+  it('is code in the language of the file when it is one line of Markdown', () => {
+    expect(hoverBlocks('struct{Name string; Value int}\n', true, 'go')).toEqual(
+      [
+        {
+          kind: 'code',
+          text: 'struct{Name string; Value int}',
+          language: 'go',
+        },
+      ],
+    );
+    expect(hoverBlocks('map\\[string]\\[]int\n', true, 'go')).toEqual([
+      { kind: 'code', text: 'map[string][]int', language: 'go' },
+    ]);
+    // Two lines, two paragraphs, and a line with a link stay text.
+    expect(hoverBlocks('One line\nand another.', true, 'go')).toEqual([
+      words('One line\nand another.'),
+    ]);
+    expect(hoverBlocks('One.\n\nTwo.', true, 'go')).toEqual([
+      words('One.'),
+      words('Two.'),
+    ]);
+    expect(hoverBlocks('[docs](https://example.com/x)', true, 'go')).toEqual([
+      {
+        kind: 'text',
+        pieces: [{ text: 'docs', address: 'https://example.com/x' }],
+      },
     ]);
   });
 });

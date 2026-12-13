@@ -4,6 +4,7 @@
   import { SHORTCUT_GROUPS } from '$lib/shortcuts';
   import { TAB_SIZES, tabSizeOf } from '$lib/whitespace';
   import { app, codeFontSize, TEXT_SIZES } from '$lib/state/app.svelte';
+  import { formats } from '$lib/state/format.svelte';
   import { lsp } from '$lib/state/lsp.svelte';
   import { updater } from '$lib/state/updater.svelte';
   import ApiProviders from './ApiProviders.svelte';
@@ -42,6 +43,11 @@
       'Language servers',
       'Errors, types and completion in the source view come from the ' +
         'language servers installed on this computer.',
+    ],
+    [
+      'formatters',
+      'Formatters',
+      'Code is formatted by the formatters installed on this computer.',
     ],
     [
       'logs',
@@ -123,6 +129,24 @@
     ['spaces', 'Spaces'],
     ['tabs', 'Tabs'],
   ];
+  // The families of `list` with the family `family` when `on` is true,
+  // and without it when `on` is false. The Formatters section uses it for
+  // the setting `formatOnSave`.
+  function withFamily(
+    list: Settings['formatOnSave'],
+    family: Settings['formatOnSave'][number],
+    on: boolean,
+  ): Settings['formatOnSave'] {
+    const others = list.filter((one) => one !== family);
+    if (!on) return others;
+    return [...others, family];
+  }
+  // The keys that save a file and that format it, as the Formatters
+  // section names them. They are written as the Keyboard shortcuts
+  // section writes them on this system.
+  const onMac = $derived(app.info?.platform === 'macos');
+  const saveKeys = $derived(onMac ? '⌘S' : 'Ctrl+S');
+  const formatKeys = $derived(onMac ? '⌘K ⌘F' : 'Ctrl+K Ctrl+F');
   // What the Language servers section says at the end of a row, for each
   // phase of a server (see `LspServer` in lib/ipc/types.ts). A server that
   // is installed and not running has nothing there.
@@ -221,12 +245,12 @@
         {@const s = app.settings}
 
         {#if section === 'agent'}
-          <!-- One row for each agent: its name and its version. The path
-               of its program, what is known about it and what it may
-               change in a workspace are the label of the "ⓘ" at the end
-               of the row, which is shown while the pointer is over it. The settings of the chosen agent, its model and
-               whether it loads the user's own setup, are directly below
-               its row. -->
+          <!-- One row for each agent: its name and its version. The path of its
+               program, what is known about it and what it may change in a
+               workspace are the label of the "ⓘ" at the end of the row, which
+               is shown while the pointer is over it. The settings of the chosen
+               agent, its model and whether it loads the user's own setup, are
+               directly below its row. -->
           {#each app.agents as agent (agent.id)}
             {@const chosen = app.activeAgent?.id === agent.id}
             {@const about = [
@@ -664,6 +688,86 @@
             Codjiva does not install language servers. Install one yourself, and
             it is found when the folder is opened.
           </p>
+        {:else if section === 'formatters'}
+          <!-- One row for each family of languages: its name, the
+               formatter that is used for it with its version, and the
+               switch that formats a file of the family when it is saved.
+               A family with more than one installed formatter has a list
+               to pick one from. The path of the program is the label of
+               the "ⓘ" at the end of the row. -->
+          {#each formats.families as family (family.family)}
+            {@const used = formats.picked(family, s)}
+            <div class="agent" class:off={!used}>
+              <span class="agent-pick server-row">
+                <span class="agent-name">{family.label}</span>
+                {#if family.formatters.length > 1}
+                  <select
+                    class="format-pick"
+                    aria-label="Formatter for {family.label}"
+                    value={used?.name}
+                    onchange={(e) =>
+                      set('formatters', {
+                        ...s.formatters,
+                        [family.family]: e.currentTarget.value,
+                      })}
+                  >
+                    {#each family.formatters as one (one.name)}
+                      <option value={one.name}>{one.name}</option>
+                    {/each}
+                  </select>
+                {/if}
+                {#if used}<span class="agent-version"
+                    >{used.name} · {used.version ?? 'version unknown'}</span
+                  >{/if}
+              </span>
+              {#if used}
+                <label class="format-save">
+                  <input
+                    type="checkbox"
+                    checked={s.formatOnSave.includes(family.family)}
+                    onchange={(e) =>
+                      set(
+                        'formatOnSave',
+                        withFamily(
+                          s.formatOnSave,
+                          family.family,
+                          e.currentTarget.checked,
+                        ),
+                      )}
+                  />
+                  Format on save
+                </label>
+                <span
+                  class="agent-about tip-end"
+                  class:tip-up={aboutAbove}
+                  role="img"
+                  data-tip={used.program}
+                  aria-label="About the formatter for {family.label}: {used.program}"
+                  onmouseenter={placeAbout}>ⓘ</span
+                >
+              {:else}
+                <span class="agent-missing">Not installed</span>
+              {/if}
+            </div>
+          {:else}
+            <p class="server-note">
+              {#if formats.looking}
+                Looking for formatters…
+              {:else}
+                Open a folder to see its formatters.
+              {/if}
+            </p>
+          {/each}
+          <p class="server-note">
+            Codjiva does not install formatters. Install one yourself, and it is
+            found when the folder is opened.
+          </p>
+          <p class="server-note">
+            With "Format on save" on, saving a file of that language with
+            {saveKeys} formats it first. {formatKeys} formats the selected lines,
+            or the whole file when nothing is selected, whether "Format on save" is
+            on or off.
+          </p>
         {:else if section === 'logs'}
           <LogSyntaxSettings />
         {:else if section === 'appearance'}
@@ -947,7 +1051,25 @@
   .server-row {
     cursor: default;
   }
-  /* The sentences under the rows of the Language servers section. */
+  /* The list that picks the formatter of a family, in a row of the
+     Formatters section. */
+  .format-pick {
+    font: inherit;
+    font-size: calc(12px * var(--ui-scale));
+  }
+  /* The switch "Format on save" at the end of a row of the Formatters
+     section. It keeps its words on one line. */
+  .format-save {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: none;
+    font-size: calc(11px * var(--ui-scale));
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  /* The sentences under the rows of the Language servers section and of
+     the Formatters section. */
   .server-note {
     margin: 10px 0 0;
     font-size: calc(11px * var(--ui-scale));

@@ -122,6 +122,11 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
     title: 'Source view',
     shortcuts: [
       command('Save the changes of the file', 'S'),
+      {
+        does: 'Format the selected lines, or the whole file',
+        mac: ['⌘K ⌘F'],
+        other: ['Ctrl+K Ctrl+F'],
+      },
       command('Take the last change back, and make it again', 'Z', '⇧Z'),
       command('Find in the file', 'F'),
       command('Next and previous match, while the search is open', 'G', '⇧G'),

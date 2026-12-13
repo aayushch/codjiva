@@ -415,7 +415,11 @@
     if (speed === 0) return;
     // A frame that comes late, for example after the window was hidden,
     // counts as 50 milliseconds at most, so that the tree does not jump.
-    const elapsed = Math.min(now - scrollAt, 50);
+    // The time of the first frame can be before `scrollAt`, because the
+    // browser takes the time of a frame before it handles the pointer
+    // event that started the scrolling. That frame counts as 0
+    // milliseconds.
+    const elapsed = Math.max(0, Math.min(now - scrollAt, 50));
     scrollAt = now;
     const wanted = scrollRest + (speed * elapsed) / 1000;
     const whole = Math.trunc(wanted);

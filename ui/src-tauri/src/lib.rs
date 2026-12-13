@@ -12,6 +12,7 @@
 mod artifacts;
 mod blame;
 mod capture;
+mod format;
 mod git_diff;
 mod git_status;
 mod jobs;
@@ -123,6 +124,7 @@ async fn workspace_open(
         win.commands.stop_all();
         win.terminals.close_all();
         lsp::begin(app, win, &ws);
+        format::begin(win, &ws);
         let root = ws.root().to_string_lossy().into_owned();
         // Recent workspaces are a convenience. Failing to record one must
         // not stop the folder opening.
@@ -1077,6 +1079,8 @@ pub fn run() {
             lsp::lsp_close,
             lsp::lsp_hover,
             lsp::lsp_completion,
+            format::format_status,
+            format::format_text,
             threads::thread_list,
             threads::thread_ask,
             threads::thread_delete,

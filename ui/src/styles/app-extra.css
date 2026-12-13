@@ -1975,7 +1975,12 @@ button.log-command:hover {
 /* The card of the language server (LspCard.svelte). It is placed in the
    window by the component, and is as wide as its text needs, up to the
    width SourceView.svelte keeps free for it (`CARD_WIDTH`). A long text
-   scrolls inside the card. Its text can be selected. */
+   scrolls inside the card. Its text can be selected.
+
+   The text of the card is 12/13 as large as the code in the source view,
+   at every text size the user can choose in Settings. `--panel-scale` is
+   the size of the code divided by 13px. App.svelte sets it on `.app` from
+   the setting `codeFontSize`. */
 .lsp-card {
   position: fixed;
   z-index: 20;
@@ -1987,7 +1992,7 @@ button.log-command:hover {
   border-radius: 8px;
   background: var(--shell-bar);
   box-shadow: 0 6px 18px var(--drop);
-  font-size: calc(12px * var(--ui-scale));
+  font-size: calc(12px * var(--panel-scale, 1));
   line-height: 1.5;
   color: var(--ink);
   user-select: text;
@@ -2017,6 +2022,9 @@ button.log-command:hover {
   margin-left: 6px;
   color: var(--muted);
 }
+/* A line across the card. LspCard.svelte draws one between the errors
+   and warnings and what the server says about the name, and one wherever
+   the server put a line between two parts of what it says. */
 .lsp-card-rule {
   margin: 8px -12px;
   border-top: 1px solid var(--shell-border);
@@ -2027,10 +2035,29 @@ button.log-command:hover {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+/* A block of code has the same font size as a paragraph. Both take the
+   font size of `.lsp-card`. A tab in a block of code is as wide as a tab
+   in the source view: App.svelte sets `--tab-size` on `.app` from the
+   setting `tabSize`. */
 .lsp-card-code {
   font-family: var(--mono, ui-monospace, monospace);
-  font-size: var(--source-font-size, 13px);
+  tab-size: var(--tab-size, 4);
   color: var(--second);
+}
+/* Words of a paragraph that link to a web address. They are a button
+   that looks like a link and wraps with the words around it. */
+.lsp-card-link {
+  display: inline;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--accent);
+  text-align: left;
+  text-decoration: underline;
+  white-space: inherit;
+  overflow-wrap: inherit;
+  cursor: pointer;
 }
 .lsp-card-code + .lsp-card-text,
 .lsp-card-text + .lsp-card-text,

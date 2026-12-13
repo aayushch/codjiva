@@ -18,9 +18,14 @@
 // They are reported a moment after the text changed, for the version of
 // the text they were worked out from.
 //
-// Hover. For a word of the file, the stand-in answers with the line of
-// the file that defines the word with `func`, `type`, `var` or `const`,
-// as a block of Go code. For any other word it answers with the word.
+// Hover. The stand-in answers in the forms the server for Go answers in.
+//   - For a word that a line of the file defines with `func`, `type`,
+//     `var` or `const`, it answers with that line as a block of Go code.
+//     When the line above is a comment, three more parts follow the
+//     block: a line of dashes, the text of the comment, another line of
+//     dashes, and a link to the page of the word on pkg.go.dev.
+//   - For any other word it answers with the word alone, on one line and
+//     not in a block of code.
 //
 // Completion. The stand-in answers with the words of the file that start
 // with the typed letters, without the word that is being typed. The
@@ -286,9 +291,17 @@ export const lspMock: Pick<
     const defines = new RegExp(
       `^\\s*(func|type|var|const)\\b.*(?<![\\w$])${word}(?![\\w$])`,
     );
-    const defined = doc.lines.find((text) => defines.test(text));
-    const shown = defined ? defined.trim().replace(/\s*\{$/, '') : word;
-    return { text: '```go\n' + shown + '\n```', markdown: true };
+    const at = doc.lines.findIndex((text) => defines.test(text));
+    if (at < 0) return { text: word + '\n', markdown: true };
+    const shown = doc.lines[at].trim().replace(/\s*\{$/, '');
+    let text = '```go\n' + shown + '\n```';
+    const above = (doc.lines[at - 1] ?? '').trim();
+    if (above.startsWith('//')) {
+      const page = `https://pkg.go.dev/example.com/edit#${word}`;
+      text += '\n\n---\n\n' + above.replace(/^\/\/\s*/, '');
+      text += '\n\n---\n\n[`edit.' + word + '` on pkg.go.dev](' + page + ')';
+    }
+    return { text, markdown: true };
   },
   async lspCompletion(relPath, line, column, prefix, trigger) {
     await pause();

@@ -868,6 +868,15 @@ export type Settings = {
   // The source view and the diff view draw a thin vertical line after
   // this many characters of code. With 0, no line is drawn.
   marginColumn: number;
+  // The families of languages whose files are formatted by their
+  // formatter program when the user saves one in the source view with
+  // Command or Control and S (see `FormatterFamily`). Empty until the
+  // user turns that on for a language in Settings.
+  formatOnSave: LspFamily[];
+  // The formatter the user picked for a family that has more than one
+  // installed, by the family: `ruff` or `black` for `python`. A family
+  // without an entry uses the first formatter that is installed.
+  formatters: Partial<Record<LspFamily, string>>;
 };
 
 // A newer version of the app that the latest release offers. `notes` is the
@@ -1460,6 +1469,48 @@ export type NavRefsEvent =
 
 // The languages one language server serves.
 export type LspFamily = 'cpp' | 'rust' | 'go' | 'script' | 'python';
+
+// A formatter program that is installed on this computer, such as
+// `gofmt`.
+//   - `program` is the full path of the program.
+//   - `version` is the first line the program prints as its version, or
+//     null for a program that cannot be asked.
+//   - `ranges` is true when the program can format some lines of a file
+//     and leave the other lines as they are.
+export type Formatter = {
+  name: string;
+  program: string;
+  version: string | null;
+  ranges: boolean;
+};
+// The formatters of one family of languages.
+//   - `label` is the name of the languages, such as "C and C++".
+//   - `endings` are the endings of the names of the files of the family,
+//     in small letters and without the dot, such as `go`.
+//   - `formatters` are the ones that are installed. The list is empty
+//     when none is.
+export type FormatterFamily = {
+  family: LspFamily;
+  label: string;
+  endings: string[];
+  formatters: Formatter[];
+};
+// Lines that a formatter changed: at position `at` of the lines that were
+// sent, counted from 0, `removed` lines are replaced with the lines
+// `added`.
+export type FormatHunk = { at: number; removed: number; added: string[] };
+// What a formatter did to a text.
+//   - `formatter` is the name of the formatter that ran.
+//   - `hunks` are the lines that differ, in the order they are in the
+//     text. The list is empty when the formatter changed nothing.
+//   - `whole` is true when only some lines were to be formatted and the
+//     whole text was formatted instead, because the formatter cannot
+//     format a part of a file.
+export type Formatted = {
+  formatter: string;
+  hunks: FormatHunk[];
+  whole: boolean;
+};
 // What is known about the language server of one family.
 //   - `label` is the name of the languages, such as "C and C++".
 //   - `endings` are the endings of the names of the files the family
@@ -2646,6 +2697,26 @@ export interface Api {
     trigger: string | null,
   ): Promise<LspCompletions>;
   onLspChanged(handler: (report: LspReport) => void): Promise<() => void>;
+  // The formatter programs (see `FormatterFamily`).
+  //   - `formatStatus` lists the installed formatters of every family of
+  //     languages. The first call after a folder was opened looks for
+  //     them.
+  //   - `formatText` runs the formatter of the language of the file at
+  //     `relPath` on `text`, which is the text of the file as the editor
+  //     has it, with "\n" between its lines. The file on disk is not read
+  //     and not written. `lines` is the first and the last line to
+  //     format, counted from 1, or null for the whole text. `formatter` is
+  //     the name of the formatter the user picked for the language, or
+  //     null. The promise is rejected, with a message for the user, when
+  //     no formatter is installed, when the formatter reports an error,
+  //     and when it runs longer than its time limit.
+  formatStatus(): Promise<FormatterFamily[]>;
+  formatText(
+    relPath: string,
+    text: string,
+    lines: { first: number; last: number } | null,
+    formatter: string | null,
+  ): Promise<Formatted>;
   navCancel(): Promise<void>;
   // Lists what a file defines, in the order of the file. Returns null for
   // a file that has no outline: a file whose language has no parser, a file
@@ -2719,4 +2790,7 @@ export interface Api {
   relaunch(): Promise<void>;
   // Opens the page of the latest release in the user's browser.
   openReleases(): Promise<void>;
+  // Opens the web address `address` in the user's browser. `address`
+  // starts with "http://" or "https://".
+  openWebAddress(address: string): Promise<void>;
 }

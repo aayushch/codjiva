@@ -58,6 +58,9 @@ mod client;
 mod servers;
 
 pub use servers::{Family, Found};
+// The formatters are looked for in the same places as the language
+// servers (see `format.rs`).
+pub(crate) use servers::{extra_folders, first_line, program_in, quiet};
 
 use crate::env::ShellEnv;
 use client::{Answer, Client, Failure, Handler};
@@ -850,7 +853,11 @@ impl Lsp {
             return Some(rel.clone());
         }
         let path = path_of(uri)?;
-        let inside = path.strip_prefix(&self.shared.root).ok()?;
+        // `path_of` gives a path without the prefix `\\?\`, so the folder
+        // of the workspace is compared without it too.
+        let root = self.shared.root.to_string_lossy();
+        let root = Path::new(without_long_prefix(&root));
+        let inside = path.strip_prefix(root).ok()?;
         Some(inside.to_string_lossy().replace('\\', "/"))
     }
 
@@ -1714,12 +1721,26 @@ fn completions_of(
     Completions { items, more }
 }
 
+/// The text of a path without the prefix `\\?\`. Windows gives that
+/// prefix to the full form of a path on a drive, as in `\\?\C:\folder`,
+/// and the address of a file has no place for it. A path on a network
+/// share, which starts with `\\?\UNC\`, is returned as it is. So is a
+/// path without the prefix.
+fn without_long_prefix(text: &str) -> &str {
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) if !rest.starts_with(r"UNC\") => rest,
+        _ => text,
+    }
+}
+
 /// The address a language server knows the file at `path` by: `file://`
 /// and the path, with every character that is not a letter, a digit or
 /// one of `-._~/` written as `%` and its two hexadecimal digits. On
-/// Windows the path starts with a slash and has slashes for backslashes.
+/// Windows the path starts with a slash, has slashes for backslashes, and
+/// is written without the prefix `\\?\` (see `without_long_prefix`).
 fn uri_of(path: &Path) -> String {
-    let text = path.to_string_lossy().replace('\\', "/");
+    let text = path.to_string_lossy();
+    let text = without_long_prefix(&text).replace('\\', "/");
     let mut uri = String::from("file://");
     if !text.starts_with('/') {
         uri.push('/');

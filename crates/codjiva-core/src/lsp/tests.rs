@@ -654,10 +654,38 @@ fn what_a_server_can_do_is_read_from_its_greeting() {
 
 #[test]
 fn the_address_of_a_file_is_written_and_read_back() {
-    let path = Path::new("/work/my project/naïve#1.go");
+    // A full path names a drive on Windows, and starts with a slash on
+    // the other systems.
+    #[cfg(windows)]
+    let (path, address) = (
+        r"C:\work\my project\naïve#1.go",
+        "file:///C:/work/my%20project/na%C3%AFve%231.go",
+    );
+    #[cfg(not(windows))]
+    let (path, address) = (
+        "/work/my project/naïve#1.go",
+        "file:///work/my%20project/na%C3%AFve%231.go",
+    );
+    let path = Path::new(path);
     let uri = uri_of(path);
-    assert_eq!(uri, "file:///work/my%20project/na%C3%AFve%231.go");
+    assert_eq!(uri, address);
     assert_eq!(path_of(&uri).unwrap(), path);
     assert!(path_of("untitled:Untitled-1").is_none());
     assert!(path_of("file:///a%zz").is_none());
+}
+
+#[test]
+fn the_address_of_a_file_has_no_long_path_prefix() {
+    assert_eq!(without_long_prefix(r"\\?\C:\work\a.go"), r"C:\work\a.go");
+    assert_eq!(without_long_prefix(r"C:\work\a.go"), r"C:\work\a.go");
+    assert_eq!(without_long_prefix("/work/a.go"), "/work/a.go");
+    // A path on a network share keeps its prefix.
+    let shared = r"\\?\UNC\server\share\a.go";
+    assert_eq!(without_long_prefix(shared), shared);
+    // The address of a path with the prefix is the address of the same
+    // path without it.
+    assert_eq!(
+        uri_of(Path::new(r"\\?\C:\work\a.go")),
+        uri_of(Path::new(r"C:\work\a.go")),
+    );
 }

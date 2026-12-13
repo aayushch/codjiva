@@ -77,7 +77,8 @@ import {
 } from '$lib/changes';
 import { changes } from './changes.svelte';
 import { diffs } from './diffs.svelte';
-import { edits } from './edits.svelte';
+import { edits, type EditFile } from './edits.svelte';
+import { formats } from './format.svelte';
 import { lsp } from './lsp.svelte';
 import type { LargeEdit } from './large-edit.svelte';
 import { search } from './search.svelte';
@@ -3245,6 +3246,7 @@ class AppState {
       this.dockTab = 'jobs';
       terminals.reset();
       void lsp.reset(true);
+      void formats.reset(true);
       this.places = [];
       this.placeIndex = -1;
       this.filmTimes.clear();
@@ -3273,6 +3275,7 @@ class AppState {
     watches.clear();
     terminals.reset();
     void lsp.reset(false);
+    void formats.reset(false);
     this.dockTab = 'jobs';
     this.workspace = null;
     this.selected = null;
@@ -3904,12 +3907,20 @@ class AppState {
   //
   // The bookmarks and the pins of the file keep the text of their lines.
   // After a save they take the text those lines have now.
-  async saveFile(path: string): Promise<boolean> {
+  //
+  // With `format` true, the file is first formatted by the formatter of
+  // its language, when the user turned that on for the language in the
+  // settings (`formatOnSave`). Only the source view passes true, for
+  // Command or Control and S on the file on screen. Every other save
+  // writes the text as it is. A formatter that fails does not stop the
+  // save: the user is told why, and the text is written as it is.
+  async saveFile(path: string, format = false): Promise<boolean> {
     const large = edits.large(path);
     if (large) return this.saveLargeFile(path, large);
     const file = edits.of(path);
     if (!file?.changed) return true;
     if (!file.dirty && !file.diskChanged) return true;
+    if (format) await this.formatForSave(file);
     const lineEnding = this.settings?.lineEnding ?? 'git';
     const trim = this.settings?.trimTrailingWhitespace ?? false;
     const result = await file.save(lineEnding, trim);
@@ -3933,6 +3944,51 @@ class AppState {
     this.setBookmarks(path, retexted(this.bookmarksOf(path), lines));
     this.setPins(path, retexted(this.pinsOf(path), lines));
     return !file.dirty;
+  }
+
+  // Formats `file` before it is saved, when the setting `formatOnSave`
+  // has the family of its language and a formatter for it is installed.
+  // Nothing is formatted while a save of the file runs, and while the
+  // file on disk is not the file the changes started from, because that
+  // save writes nothing.
+  private async formatForSave(file: EditFile) {
+    if (file.saving || file.diskChanged) return;
+    if (!formats.onSave(file.path, this.settings)) return;
+    const result = await formats.run(file, null, this.settings);
+    if (result.how !== 'failed') return;
+    const name = file.path.split('/').pop();
+    this.notify(
+      `${name} was saved without formatting. ${result.message}`,
+      'error',
+    );
+  }
+
+  // Formats the file `file`, which the source view shows, because the
+  // user pressed Command or Control with K and then with F. `lines` is
+  // the first and the last selected line, counted from 1, or null when
+  // nothing is selected, and the whole file is formatted then. The file
+  // is not saved.
+  //
+  // The user is told when nothing was formatted and why, and when the
+  // whole file was formatted although lines were selected.
+  async formatFile(
+    file: EditFile,
+    lines: { first: number; last: number } | null,
+  ) {
+    const result = await formats.run(file, lines, this.settings);
+    if (result.how === 'busy') return;
+    if (result.how === 'none') return this.notify(result.message);
+    if (result.how === 'failed') return this.notify(result.message, 'error');
+    if (result.how === 'stale')
+      return this.notify(
+        'The text changed while it was formatted, so it was left as it is.',
+      );
+    if (result.whole)
+      return this.notify(
+        `${result.formatter} cannot format a selection, so the whole file ` +
+          'was formatted.',
+      );
+    if (!result.changed) this.notify(`${result.formatter} changed nothing.`);
   }
 
   // True once the user was told that a save of a large file leaves the

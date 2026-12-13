@@ -216,7 +216,11 @@ fn candidates(family: Family) -> &'static [Candidate] {
 /// folders of `PATH`: where a project of the workspace at `root` keeps its
 /// own tools, and where the tools of a language are installed when that
 /// folder is often not on the `PATH`.
-fn extra_folders(family: Family, root: &Path, env: &ShellEnv) -> Vec<PathBuf> {
+pub(crate) fn extra_folders(
+    family: Family,
+    root: &Path,
+    env: &ShellEnv,
+) -> Vec<PathBuf> {
     let home = env
         .get("HOME")
         .or_else(|| env.get("USERPROFILE"))
@@ -261,7 +265,11 @@ fn major_of(text: &str) -> Option<u32> {
 /// Starts `program` with `args` and returns the first line it prints, or
 /// `None` when it cannot be started, ends with an error, prints nothing
 /// or takes longer than [`PROBE_LIMIT`].
-fn first_line(program: &Path, args: &[&str], env: &ShellEnv) -> Option<String> {
+pub(crate) fn first_line(
+    program: &Path,
+    args: &[&str],
+    env: &ShellEnv,
+) -> Option<String> {
     let mut command = Command::new(program);
     command.args(args).env_clear().envs(env.vars());
     quiet(&mut command);
@@ -285,7 +293,11 @@ pub fn quiet(command: &mut Command) {
 /// The program `name` in `folder`, if it is there and can be run. On
 /// Windows the file can have one of the endings of a program after its
 /// name.
-fn program_in(folder: &Path, name: &str, env: &ShellEnv) -> Option<PathBuf> {
+pub(crate) fn program_in(
+    folder: &Path,
+    name: &str,
+    env: &ShellEnv,
+) -> Option<PathBuf> {
     let endings: &[&str] = if cfg!(windows) {
         &["", ".exe", ".cmd", ".bat"]
     } else {

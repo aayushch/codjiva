@@ -4801,11 +4801,15 @@ await swatch('Mark this tab blue').click();
 const blueLine = await fileTab('store.go').evaluate(
   (tab) => getComputedStyle(tab).boxShadow,
 );
+// The blue of a tab is `--tab-blue`, which has one value in the dark theme
+// and another in the light theme.
+let tabBlue = 'rgb(83, 155, 245)';
+if (scheme === 'light') tabBlue = 'rgb(9, 105, 218)';
 check(
   (await page.locator('.menu').count()) === 0 &&
     (await tabColour('store.go')) === 'blue' &&
     (await tabColour('handler.go')) === null &&
-    blueLine.includes('rgb(83, 155, 245)'),
+    blueLine.includes(tabBlue),
   'a colour chosen in the menu of a tab is drawn on that tab only',
   blueLine,
 );
@@ -5917,7 +5921,7 @@ check(
   (await page.locator('.dialog.settings [role=tab]').allTextContents()).join(
     ', ',
   ) ===
-    'Agent, API keys, Jobs, Films, Companion files, Source code, Language servers, Log syntax, Appearance, Keyboard shortcuts, Experimental, Updates' &&
+    'Agent, API keys, Jobs, Films, Companion files, Source code, Language servers, Formatters, Log syntax, Appearance, Keyboard shortcuts, Experimental, Updates' &&
     (await page.locator('.pane h3').textContent()) === 'Agent',
   'Settings is divided into sections and opens on the first',
 );
@@ -7084,7 +7088,36 @@ await page.keyboard.press(`${mod}+KeyP`);
 await page.locator('.dialog.quick .input').fill('nav/limits');
 await page.locator('.quick-row').first().waitFor();
 await page.keyboard.press('Enter');
-await page.locator('.source-line[data-line="3"] .tk-number').waitFor();
+// When the coloured constant does not appear, the test prints what the
+// window shows instead, and then ends with the error of the wait.
+await page
+  .locator('.source-line[data-line="3"] .tk-number')
+  .waitFor()
+  .catch(async (error) => {
+    const shown = await page.evaluate(() => {
+      const text = (selector) =>
+        document.querySelector(selector)?.textContent.trim() ?? null;
+      const line = document.querySelector('.source-line[data-line="3"]');
+      return {
+        tab: text('.file-tab.on'),
+        crumb: text('.toolbar .crumb'),
+        note: text('.source-note'),
+        quickDialogOpen: !!document.querySelector('.dialog.quick'),
+        reader: document.querySelector('.source')?.dataset.reader ?? null,
+        lines: document.querySelectorAll('.source-line').length,
+        colouredPieces: document.querySelectorAll('.source-line [class^="tk-"]')
+          .length,
+        line3: line?.innerHTML ?? null,
+        toast: text('.toast'),
+      };
+    });
+    console.log(
+      'The constant on line 3 of nav/limits.ts did not get its colour. ' +
+        'The window shows: ' +
+        JSON.stringify(shown),
+    );
+    throw error;
+  });
 const constantUse = await pointOf(3, 'MAX_BATCH');
 const constantKind = await page.evaluate(
   ([x, y]) => document.elementFromPoint(x, y).className,
@@ -9250,6 +9283,269 @@ check(
   await page.locator('.file-tab .unsaved').waitFor({ state: 'detached' });
   await closeMade('tabbed');
 
+  // ---- formatting a file
+  {
+    // The mock has stand-ins for the formatter programs (see
+    // ui/src/lib/ipc/mock-format.ts): `gofmt` for Go, which cannot format a
+    // part of a file, and `ruff` and `black` for Python, which can. A
+    // stand-in removes the spaces at the end of a line and puts spaces
+    // around `=` and `:=`, and in a Go file it turns every two spaces at
+    // the start of a line into a tab. A text with `@@` makes it fail.
+    const UNFORMATTED = [
+      'package edit',
+      '',
+      'func total() int {',
+      '  x:=1',
+      '  y:=2   ',
+      '  return x',
+      '}',
+    ];
+    const FORMATTED = [
+      'func total() int {',
+      '\tx := 1',
+      '\ty := 2',
+      '\treturn x',
+    ];
+    // The text of the lines 3 to 6 of the file on screen.
+    const bodyNow = async () =>
+      (await page.locator('.source-line .source-text').allTextContents()).slice(
+        2,
+        6,
+      );
+    const bodyIs = (wanted) =>
+      page.waitForFunction(
+        (wanted) =>
+          [...document.querySelectorAll('.source-line .source-text')]
+            .slice(2, 6)
+            .map((line) => line.textContent)
+            .join('\n') === wanted.join('\n'),
+        wanted,
+      );
+    const formatKeys = async () => {
+      await page.keyboard.press(`${mod}+k`);
+      await page.keyboard.press(`${mod}+f`);
+    };
+    const formatAsks = () => page.evaluate(() => window.__mockFormat ?? []);
+    const toast = (words) => page.locator('.toast', { hasText: words });
+    // Selects the code of the lines `from` to `to` of the file on screen.
+    const selectLines = (from, to) =>
+      page.evaluate(
+        ([from, to]) => {
+          const holder = (line) =>
+            document.querySelector(
+              `.source-line[data-line="${line}"] .source-text`,
+            );
+          const range = new Range();
+          range.setStart(holder(from), 0);
+          range.setEnd(holder(to), holder(to).childNodes.length);
+          const selection = getSelection();
+          selection.removeAllRanges();
+          selection.addRange(range);
+        },
+        [from, to],
+      );
+    // Does `act` in the Formatters section of the settings.
+    const inFormatterSettings = async (act) => {
+      await page.keyboard.press(`${mod}+,`);
+      const dialog = page.locator('.dialog.settings');
+      await dialog
+        .getByRole('tab', { name: 'Formatters', exact: true })
+        .click();
+      const result = await act(dialog);
+      await page.getByRole('button', { name: 'Done' }).click();
+      await dialog.waitFor({ state: 'detached' });
+      return result;
+    };
+
+    await openMade('unformatted', UNFORMATTED.join('\n') + '\n');
+    await clickAt(1, 99);
+    await page.keyboard.type(' // a');
+    await page.keyboard.press(`${mod}+s`);
+    await page.locator('.file-tab .unsaved').waitFor({ state: 'detached' });
+    check(
+      (await lastSave()) ===
+        ['package edit // a', ...UNFORMATTED.slice(1)].join('\n') + '\n' &&
+        (await formatAsks()).length === 0,
+      'a save does not format the file while "Format on save" is off for its language, which it is at first',
+      JSON.stringify({ saved: await lastSave(), asks: await formatAsks() }),
+    );
+
+    // Command with K, then Command with F.
+    await formatKeys();
+    await bodyIs(FORMATTED);
+    const keyed = {
+      unsaved: await unsavedTabs(),
+      searchOpen: await page.locator('.source-find-holder').count(),
+      asks: await formatAsks(),
+    };
+    await page.keyboard.press(`${mod}+z`);
+    await bodyIs(UNFORMATTED.slice(2, 6));
+    check(
+      keyed.unsaved === 1 &&
+        keyed.searchOpen === 0 &&
+        keyed.asks.length === 1 &&
+        keyed.asks[0].lines === null &&
+        (await unsavedTabs()) === 0,
+      'Command with K and then with F formats the whole file when nothing is selected, does not save it and does not open the search, and one undo takes the formatting back',
+      JSON.stringify(keyed),
+    );
+    await selectLines(4, 4);
+    await formatKeys();
+    await toast('gofmt cannot format a selection').waitFor();
+    const wholeAsk = (await formatAsks()).pop();
+    check(
+      JSON.stringify(await bodyNow()) === JSON.stringify(FORMATTED) &&
+        wholeAsk.lines.first === 4 &&
+        wholeAsk.lines.last === 4,
+      'with lines selected, a formatter that cannot format a part of a file formats the whole file, and the user is told so',
+      JSON.stringify({ body: await bodyNow(), wholeAsk }),
+    );
+    await page.keyboard.press(`${mod}+z`);
+    await bodyIs(UNFORMATTED.slice(2, 6));
+
+    // The Formatters section of the settings.
+    const formatterRows = await inFormatterSettings(async (dialog) => {
+      const rows = await dialog.locator('.agent').allInnerTexts();
+      await page.screenshot({
+        path: path.join(out, `${engineName}-12r-formatters.png`),
+      });
+      await dialog
+        .locator('.agent', { hasText: 'Go' })
+        .getByLabel('Format on save')
+        .check();
+      await dialog
+        .getByLabel('Formatter for Python', { exact: true })
+        .selectOption('black');
+      return rows.map((row) => row.replace(/\s+/g, ' ').trim());
+    });
+    check(
+      formatterRows.length === 5 &&
+        formatterRows[0] === 'C and C++ Not installed' &&
+        formatterRows[2] === 'Go gofmt · gofmt 1.0.0 (mock) Format on save ⓘ' &&
+        /^Python .*ruff · ruff 1\.0\.0 \(mock\) Format on save ⓘ$/.test(
+          formatterRows[4],
+        ),
+      'the Formatters section lists every family of languages with its installed formatter and a switch "Format on save", or says that none is installed',
+      JSON.stringify(formatterRows),
+    );
+
+    // A save with "Format on save" on.
+    await clickAt(1, 99);
+    await page.keyboard.type(' b');
+    await page.keyboard.press(`${mod}+s`);
+    await page.locator('.file-tab .unsaved').waitFor({ state: 'detached' });
+    check(
+      (await lastSave()) ===
+        ['package edit // a b', '', ...FORMATTED, '}'].join('\n') + '\n' &&
+        JSON.stringify(await bodyNow()) === JSON.stringify(FORMATTED),
+      'with "Format on save" on for its language, Command with S formats the file and then saves it',
+      JSON.stringify({ saved: await lastSave(), body: await bodyNow() }),
+    );
+
+    // A formatter that fails.
+    await clickAt(2, 99);
+    await page.keyboard.type('@@  ');
+    await page.keyboard.press(`${mod}+s`);
+    await toast('unformatted.go was saved without formatting').waitFor();
+    await page.locator('.file-tab .unsaved').waitFor({ state: 'detached' });
+    const failedSave = {
+      saved: await lastSave(),
+      toast: await toast('was saved without formatting').textContent(),
+    };
+    await clickAt(1, 99);
+    await page.keyboard.type('  ');
+    const beforeKeys = await page
+      .locator('.source-line .source-text')
+      .allTextContents();
+    await formatKeys();
+    await page
+      .locator('.toast', {
+        hasText: /^gofmt: edit\/unformatted\.go:2:1: expected declaration/,
+      })
+      .waitFor();
+    const afterKeys = await page
+      .locator('.source-line .source-text')
+      .allTextContents();
+    check(
+      failedSave.saved ===
+        ['package edit // a b', '@@  ', ...FORMATTED, '}'].join('\n') + '\n' &&
+        /gofmt: edit\/unformatted\.go:2:1: expected declaration/.test(
+          failedSave.toast,
+        ) &&
+        JSON.stringify(afterKeys) === JSON.stringify(beforeKeys),
+      'when the formatter fails, a save writes the file as it is and says why it was not formatted, and Command with K and then with F says why and changes nothing',
+      JSON.stringify({
+        failedSave,
+        same: afterKeys.join() === beforeKeys.join(),
+      }),
+    );
+    await page.keyboard.press(`${mod}+s`);
+    await page.locator('.file-tab .unsaved').waitFor({ state: 'detached' });
+    await closeMade('unformatted');
+
+    // A formatter that can format a part of a file, and the formatter the
+    // user picked for a language that has two.
+    await page.evaluate(
+      (text) => window.__mockSetFile('edit/shape.py', text),
+      ['def total():', '    x=1', '    y=2', '    z=3', '    return x'].join(
+        '\n',
+      ) + '\n',
+    );
+    await page.keyboard.press(`${mod}+KeyP`);
+    await page.locator('.dialog.quick .input').fill('edit/shape');
+    await page.locator('.quick-row', { hasText: 'shape.py' }).first().waitFor();
+    await page.keyboard.press('Enter');
+    await page.locator('.file-tab.on', { hasText: 'shape.py' }).waitFor();
+    await page.locator('.source-line[data-line="1"]').waitFor();
+    await clickAt(1, 99);
+    await selectLines(3, 4);
+    await formatKeys();
+    await page.waitForFunction(
+      () =>
+        document.querySelector('.source-line[data-line="3"] .source-text')
+          ?.textContent === '    y = 2',
+    );
+    const partAsk = (await formatAsks()).pop();
+    const partBody = await page
+      .locator('.source-line .source-text')
+      .allTextContents();
+    check(
+      JSON.stringify(partBody) ===
+        JSON.stringify([
+          'def total():',
+          '    x=1',
+          '    y = 2',
+          '    z = 3',
+          '    return x',
+        ]) &&
+        partAsk.formatter === 'black' &&
+        partAsk.lines.first === 3 &&
+        partAsk.lines.last === 4,
+      'with lines selected, a formatter that can format a part of a file formats only those lines, and it is the formatter picked in the settings',
+      JSON.stringify({ partBody, partAsk }),
+    );
+    await page.keyboard.press(`${mod}+z`);
+    await page.locator('.file-tab .unsaved').waitFor({ state: 'detached' });
+    await page
+      .locator('.file-tab', { hasText: 'shape.py' })
+      .locator('.file-tab-close')
+      .click();
+    await page
+      .locator('.file-tab', { hasText: 'shape.py' })
+      .waitFor({ state: 'detached' });
+    await page.evaluate(() => window.__mockDeleteFile('edit/shape.py'));
+    // The settings as they were.
+    await inFormatterSettings(async (dialog) => {
+      await dialog
+        .locator('.agent', { hasText: 'Go' })
+        .getByLabel('Format on save')
+        .uncheck();
+      await dialog
+        .getByLabel('Formatter for Python', { exact: true })
+        .selectOption('ruff');
+    });
+  }
+
   // ---- the language server of a file
   // The mock has a stand-in for the language server of Go (see
   // ui/src/lib/ipc/mock-lsp.ts). The word `nope` is an error for it, the
@@ -9404,6 +9700,70 @@ check(
     'the pointer resting on a name opens a card with what the server says about the name, which stays while the pointer is on it and closes when the pointer leaves',
     JSON.stringify(typeCard),
   );
+  // The parts of the card, in their order, each as its kind and its text.
+  // `colours` are the kinds of the coloured pieces of the code in it.
+  const cardParts = () =>
+    page.locator('.lsp-card').evaluate((card) => ({
+      parts: [...card.children].map((part) => [
+        part.className,
+        part.textContent,
+      ]),
+      colours: [...card.querySelectorAll('.lsp-card-code [class^="tk-"]')].map(
+        (piece) => `${piece.className}:${piece.textContent}`,
+      ),
+    }));
+  // The stand-in answers for `Meter` with the line that defines it as a
+  // block of Go code, the comment above that line, and a link to a page
+  // of pkg.go.dev, with a line of dashes in front of each of the two.
+  const meterType = await wordPoint(8, 'Meter');
+  await page.mouse.move(meterType.x, meterType.y, { steps: 3 });
+  await page.locator('.lsp-card-code .tk-keyword').waitFor();
+  const docCard = await cardParts();
+  check(
+    JSON.stringify(docCard.parts) ===
+      JSON.stringify([
+        ['lsp-card-code', 'type Meter struct'],
+        ['lsp-card-rule', ''],
+        ['lsp-card-text', 'Meter counts what passes.'],
+        ['lsp-card-rule', ''],
+        ['lsp-card-text', '`edit.Meter` on pkg.go.dev'],
+      ]) &&
+      docCard.colours.includes('tk-type:Meter') &&
+      docCard.colours.includes('tk-keyword:struct'),
+    'the card shows the code of the server in the colours of the source view, then a line where the server put one, then the documentation as text',
+    JSON.stringify(docCard),
+  );
+  await shot('12s-lsp-doc-card');
+  // The link of the card. The mock opens no browser and keeps the address
+  // it was asked to open in `window.__mockOpenedAddress`.
+  const cardLink = page.locator('.lsp-card-link');
+  const linkWords = await cardLink.textContent();
+  const linkTip = await cardLink.getAttribute('title');
+  await cardLink.click();
+  const openedAddress = await page.evaluate(() => window.__mockOpenedAddress);
+  check(
+    linkWords === '`edit.Meter` on pkg.go.dev' &&
+      linkTip === 'https://pkg.go.dev/example.com/edit#Meter' &&
+      openedAddress === linkTip &&
+      (await page.locator('.lsp-card').count()) === 1,
+    'a link in the card has its address as its tooltip, and a click on it asks for that address to be opened in the browser and leaves the card open',
+    JSON.stringify({ linkWords, linkTip, openedAddress }),
+  );
+  // No line of the file defines `return`, so the stand-in answers for it
+  // with the word alone, on one line and not in a block of code.
+  const bareWord = await wordPoint(9, 'return');
+  await page.mouse.move(bareWord.x, bareWord.y, { steps: 3 });
+  await page.locator('.lsp-card-code .tk-keyword').waitFor();
+  const bareCard = await cardParts();
+  check(
+    JSON.stringify(bareCard.parts) ===
+      JSON.stringify([['lsp-card-code', 'return']]) &&
+      bareCard.colours.join() === 'tk-keyword:return',
+    'an answer of the server that is one line of text and not a block of code is drawn as code in the colours of the language of the file',
+    JSON.stringify(bareCard),
+  );
+  await page.mouse.move(typeCard.box.x + 700, nope.y + 300, { steps: 4 });
+  await page.locator('.lsp-card').waitFor({ state: 'detached' });
 
   // A change of the text: the marks move with their lines at once, and
   // the server is told the lines that changed.
@@ -13993,9 +14353,13 @@ const words = async (locator) =>
   await page.evaluate(() => {
     document.documentElement.dataset.diffColours = 'red-green';
   });
+  // The blue and the orange of the setting have one value each in the dark
+  // theme and another in the light theme.
+  let blueAndOrange = ['#58a6ff', '#f0883e'];
+  if (scheme === 'light') blueAndOrange = ['#0969da', '#bc4c00'];
   check(
-    otherColours[0] === '#58a6ff' &&
-      otherColours[1] === '#f0883e' &&
+    otherColours[0] === blueAndOrange[0] &&
+      otherColours[1] === blueAndOrange[1] &&
       otherColours[2] !== colours[0] &&
       otherColours[3] !== colours[2],
     'with the setting "Blue and orange" added rows are blue and removed rows are orange',

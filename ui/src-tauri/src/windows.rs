@@ -104,6 +104,9 @@ pub struct WindowState {
     /// while no folder is open. They are ended when the commands above are
     /// stopped.
     pub lsp: Mutex<Option<codjiva_core::lsp::Lsp>>,
+    /// The formatter programs of the open folder (see `format.rs`).
+    /// `None` while no folder is open.
+    pub formatters: Mutex<Option<Arc<codjiva_core::format::Formatters>>>,
     /// True while the interface of the window holds changes of files that
     /// are not saved (see `unsaved_set`).
     unsaved: AtomicBool,
@@ -133,6 +136,7 @@ impl WindowState {
             terminals: Terminals::default(),
             nav: nav::NavState::default(),
             lsp: Mutex::new(None),
+            formatters: Mutex::new(None),
             unsaved: AtomicBool::new(false),
             start: Mutex::new(start),
             layout: Mutex::new(layout),
@@ -216,6 +220,7 @@ impl WindowState {
             .followed
             .lock()
             .expect("the followed file lock is not poisoned") = None;
+        *self.formatters.lock().expect("the lock is not poisoned") = None;
         *self
             .workspace
             .write()
