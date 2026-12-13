@@ -4,6 +4,7 @@
   import { splitPath } from '$lib/nav';
   import {
     currentStop,
+    filesOfTree,
     howTag,
     rootOf,
     stopById,
@@ -11,7 +12,8 @@
     trailRows,
     type TrailStop,
   } from '$lib/trail';
-  import { app } from '$lib/state/app.svelte';
+  import { app, type MenuItem, type MenuSwatches } from '$lib/state/app.svelte';
+  import { sharedColour, TAB_COLOURS } from '$lib/tabs';
   import Icon from './Icon.svelte';
   import TrailRails from './TrailRails.svelte';
 
@@ -58,6 +60,22 @@
   // it shows its stops again. A file that hides the current stop is drawn
   // as chosen.
   //
+  // The context menu of a row of the code trail (`openMenu`). Two of its
+  // commands are about the tree the row is in: the file the user opened
+  // that is at the top of the tree, and every stop under that file. The
+  // files of the tree are that file and every file one of those stops is
+  // in.
+  //   - "Close the tabs of other files" closes every file tab that is not
+  //     the tab of a file of the tree.
+  //   - The row of colours gives the tabs of the files of the tree one
+  //     colour, or takes their colours away. The menu has the row only
+  //     while a file of the tree has a tab.
+  //   - "Remove from the trail" takes the row out of the trail. The row of
+  //     a file is taken out with every stop under it. Any other row is
+  //     taken out alone.
+  //   - "Copy path" and "Copy relative path" copy the path of the file of
+  //     the row.
+  //
   // The pinned lines (`app.allPins`) are the lines the user pinned in any
   // file of the workspace, in the order of the files. A click on a row goes
   // to the line, and the button at the end of the row removes the pin.
@@ -101,6 +119,66 @@
     app.tab === 'source' &&
     app.sourceLine === pin.line;
 
+  // The row of colours in the context menu of a row of the trail. `files`
+  // holds the paths of the files of the tree the row is in. The button of a
+  // colour is drawn as chosen when every tab of those files has that
+  // colour. The button for no colour is drawn as chosen when none of those
+  // tabs has a colour.
+  function coloursFor(files: string[]): MenuSwatches {
+    const shared = sharedColour(app.openFiles, new Set(files));
+    const choices = TAB_COLOURS.map((colour) => ({
+      colour: `var(--tab-${colour})`,
+      label: `Mark the tabs of these files ${colour}`,
+      chosen: shared === colour,
+      action: () => app.colourOpenFiles(files, colour),
+    }));
+    return {
+      label: 'Tab colour',
+      choices: [
+        {
+          colour: null,
+          label: 'No colour for the tabs of these files',
+          chosen: shared === null,
+          action: () => app.colourOpenFiles(files, null),
+        },
+        ...choices,
+      ],
+    };
+  }
+
+  // Opens the context menu of the row of `stop` (see the top of this file).
+  function openMenu(event: MouseEvent, stop: TrailStop) {
+    const fileName = splitPath(rootOf(app.trail, stop).path).name;
+    const files = filesOfTree(app.trail, stop.id);
+    const inTree = new Set(files);
+    const tabsOfTree = app.openFiles.filter((file) => inTree.has(file.path));
+    const otherTabs = app.openFiles.length - tabsOfTree.length;
+
+    let removes = 'Takes this stop out of the trail. The stops under it stay.';
+    if (stop.parent == null)
+      removes = `Takes ${fileName} and every stop under it out of the trail. No tab is closed.`;
+
+    const items: MenuItem[] = [
+      {
+        label: 'Close the tabs of other files',
+        detail: `Keeps the tabs of ${fileName} and of the files that were reached from it. Every other tab is closed.`,
+        disabled: otherTabs === 0,
+        action: () => void app.closeFilesExcept(files, stop.path),
+      },
+      {
+        label: 'Remove from the trail',
+        detail: removes,
+        action: () => app.removeFromTrail(stop.id),
+      },
+      'separator',
+      { label: 'Copy path', action: () => app.copyPath(stop.path, true) },
+      { label: 'Copy relative path', action: () => app.copyPath(stop.path) },
+    ];
+    let colours: MenuSwatches | undefined;
+    if (tabsOfTree.length) colours = coloursFor(files);
+    app.openMenu(event, items, colours);
+  }
+
   // The key that pins a line with a double click on its number, as each
   // system writes it.
   const alt = $derived(app.info?.platform === 'macos' ? '⌥' : 'Alt+');
@@ -125,12 +203,16 @@
       {@const tag = howTag(stop.how)}
       {@const pinned = isPinned(stop)}
       {@const isFile = stop.parent == null}
+      <!-- The row takes no keyboard focus. The buttons in it do. The row
+           listens only for the right-click that opens its menu. -->
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
       <div
         class="trail-row"
         class:file={isFile}
         class:on={stop.id === app.trail.current ||
           (!open && stop.id === currentFile)}
         data-level={level}
+        oncontextmenu={(event) => openMenu(event, stop)}
       >
         {#if isFile}
           {#if under}

@@ -272,6 +272,51 @@ export function removed(trail: Trail, id: number): Trail {
   };
 }
 
+// The stops of the tree that the stop `id` is in, in the order of
+// `trail.stops`: the file the user opened that is at the top of the tree,
+// and every stop under that file at any depth. Empty when the trail has no
+// stop `id`.
+//
+// The list is read once from its start to its end. That finds every stop of
+// the tree, because a stop is always later in `trail.stops` than its
+// parent.
+export function treeOf(trail: Trail, id: number): TrailStop[] {
+  const stop = stopById(trail, id);
+  if (!stop) return [];
+  const inTree = new Set([rootOf(trail, stop).id]);
+  const tree: TrailStop[] = [];
+  for (const one of trail.stops) {
+    const belongs =
+      inTree.has(one.id) || (one.parent != null && inTree.has(one.parent));
+    if (!belongs) continue;
+    inTree.add(one.id);
+    tree.push(one);
+  }
+  return tree;
+}
+
+// The paths of the files of the tree that the stop `id` is in (see
+// `treeOf`), each path once, in the order the stops were added.
+export function filesOfTree(trail: Trail, id: number): string[] {
+  return [...new Set(treeOf(trail, id).map((stop) => stop.path))];
+}
+
+// `trail` without the tree that the stop `id` is in (see `treeOf`): the
+// file the user opened and every stop under it. If the current stop was in
+// that tree, the trail has no current stop afterwards. Returns `trail`
+// itself when it has no stop `id`.
+export function withoutTree(trail: Trail, id: number): Trail {
+  const gone = new Set(treeOf(trail, id).map((stop) => stop.id));
+  if (!gone.size) return trail;
+  let current = trail.current;
+  if (current != null && gone.has(current)) current = null;
+  return {
+    ...trail,
+    stops: trail.stops.filter((stop) => !gone.has(stop.id)),
+    current,
+  };
+}
+
 // The stop that "back in the trail" goes to: the parent of the current
 // stop. Null when the current stop is a file the user opened, and when the
 // trail is empty.

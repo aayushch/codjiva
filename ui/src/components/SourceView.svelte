@@ -1425,7 +1425,8 @@
     // a Unix time as a date (see lib/inspect.ts).
     const readable = !!selected && inspect(selected).length > 0;
     // Anywhere but on a name, on the path of an import, on selected lines
-    // or on such a text, the webview's own menu is left to open.
+    // or on such a text, this view has no menu. ContextMenu.svelte then
+    // offers Copy for a right-click on selected text.
     if (!name && !imported && !scope && !readable) return;
     hover = null;
     const items: MenuItem[] = [];

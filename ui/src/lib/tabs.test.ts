@@ -2,9 +2,11 @@ import { describe, expect, it } from 'vitest';
 import {
   absolutePath,
   labelsOf,
+  sharedColour,
   tabsOfSession,
   withArtifactIds,
   withColour,
+  withColours,
   withOpened,
   withoutClosed,
   type OpenFile,
@@ -152,6 +154,54 @@ describe('withColour', () => {
   it('takes the colour of a tab away', () => {
     const coloured = withColour(files, 'a.go', 'pink');
     expect(withColour(coloured, 'a.go', null)).toEqual(files);
+  });
+});
+
+describe('withColours', () => {
+  const files = [tab('a.go'), tab('b.go'), tab('c.go')];
+
+  it('gives every tab with one of the paths the colour', () => {
+    expect(withColours(files, new Set(['a.go', 'c.go']), 'blue')).toEqual([
+      { ...tab('a.go'), colour: 'blue' },
+      tab('b.go'),
+      { ...tab('c.go'), colour: 'blue' },
+    ]);
+  });
+
+  it('takes the colours of those tabs away', () => {
+    const coloured = withColours(files, new Set(['a.go', 'b.go']), 'red');
+    expect(withColours(coloured, new Set(['a.go', 'b.go']), null)).toEqual(
+      files,
+    );
+  });
+
+  it('ignores a path that has no tab', () => {
+    expect(withColours(files, new Set(['gone.go']), 'red')).toEqual(files);
+  });
+});
+
+describe('sharedColour', () => {
+  const files = [
+    { ...tab('a.go'), colour: 'red' as const },
+    { ...tab('b.go'), colour: 'red' as const },
+    tab('c.go'),
+    tab('d.go'),
+  ];
+
+  it('is the colour that every one of the tabs has', () => {
+    expect(sharedColour(files, new Set(['a.go', 'b.go']))).toBe('red');
+  });
+
+  it('is null when none of the tabs has a colour', () => {
+    expect(sharedColour(files, new Set(['c.go', 'd.go']))).toBeNull();
+  });
+
+  it('is undefined when the tabs differ', () => {
+    expect(sharedColour(files, new Set(['a.go', 'c.go']))).toBeUndefined();
+  });
+
+  it('is undefined when no tab has one of the paths', () => {
+    expect(sharedColour(files, new Set(['gone.go']))).toBeUndefined();
   });
 });
 

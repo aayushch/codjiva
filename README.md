@@ -1,7 +1,8 @@
 # Codjiva
 
-Codjiva is a desktop app that looks like a code editor but shows a **picture of the code** in place of its text.
-You open a folder, pick a file, and an AI agent you already use reads the code and draws how it works.
+Codjiva is a code editor built from the ground up to **draw code as well as edit it**. You open a folder and
+work on its files as in any editor. For any file, an AI agent you already use reads the code and draws how it
+works.
 
 [![The Codjiva window. The source of a Go file is on screen. The Visuals menu opens and Film is chosen. The film then plays: an order moves through the machines of a Go order handler, and a caption explains each step.](docs/images/film.gif)](https://aayushch.github.io/codjiva/#demo)
 
@@ -9,13 +10,31 @@ You open a folder, pick a file, and an AI agent you already use reads the code a
 recording is silent. [The project's web page](https://aayushch.github.io/codjiva/#demo) plays the same film
 with sound.*
 
-Everything Codjiva makes is plain HTML, saved in a `.codjiva/` folder inside your project. An exported artifact
+Everything Codjiva draws is plain HTML, saved in a `.codjiva/` folder inside your project. An exported artifact
 is one file that opens in any browser, offline. Codjiva runs on macOS, Windows and Linux.
 
 **[Download](https://github.com/aayushch/codjiva/releases/latest)** ·
 **[Live example](https://aayushch.github.io/codjiva/#demo)** · **[Guide](docs/GUIDE.md)**
 
-## What it makes
+## Core features
+
+### Editing
+
+The **Source** view is the editor. Type in it and save with ⌘S (Ctrl+S).
+
+- **Any size of file.** A file over 2 MiB is read and saved in pieces and is never loaded whole.
+- **Vim keys**, if you like.
+- **Follow names.** Definitions and references for eight languages are built in and need no other program.
+  Codjiva also works with the language servers and formatters you have installed.
+- **Git.** What changed in each file and on each line, the commits of the branch, and the diff between any
+  two versions of a file.
+- **A terminal**, find in files, an outline of the file, and several windows with one folder each.
+
+More in the [guide](docs/GUIDE.md#editing-a-file).
+
+### Visuals
+
+Your agent draws these from the code, and Codjiva tests each one before you see it.
 
 | | |
 |---|---|
@@ -28,15 +47,15 @@ is one file that opens in any browser, offline. Codjiva runs on macOS, Windows a
 | **Map** | A folder level by level, down to single functions. |
 | **Compose** | The pictures of several files joined into one pipeline, where their code meets. |
 
+- **Select code** in the editor to draw or discuss only that function or type.
 - **Ask** the agent that drew a picture. Its answer names the lines of code it relies on, and it can put
   notes on the picture.
-- **Select code** to discuss or draw only that function or type.
-- **Follow names** in the Source view: definitions and references, for eight languages.
-- **Edit** a file in the Source view and save it with ⌘S, with Vim keys if you like.
+- **Stale marks.** A picture is marked stale when you change the code it was drawn from. Nothing is drawn
+  again until you ask.
 
-## Logs
+### Logs
 
-Codjiva is also a viewer for log files of any size.
+A log file of any size opens in a view of its own.
 
 ![The log view. The lines of a made-up log are coloured by their level. The panel on the right counts the errors and warnings, lists two watches and shows the most frequent values of each field.](docs/images/log-view.png)
 
@@ -55,7 +74,7 @@ More in the [guide](docs/GUIDE.md#logs).
 
 ## What you need
 
-One of these, to do the reading and drawing:
+Editing needs nothing else. To draw and to answer questions, Codjiva needs one of these:
 
 | | How Codjiva uses it |
 |---|---|
@@ -70,7 +89,7 @@ a key.
 
 ## Quick start
 
-1. **Open a folder** and select a file.
+1. **Open a folder** and select a file. The **Source** view shows its text, and you edit it there.
 2. Click **Blueprint** on its card. Say what the picture should show, or leave that empty. A blueprint takes
    about three minutes, and the job panel shows what the agent is doing.
 3. **Click a part** to see its role, its code and its edge cases.
@@ -78,11 +97,11 @@ a key.
    your agent say which one suits the file.
 5. Write what should change under the picture, or open the **Ask** tab and ask about it.
 
-The [guide](docs/GUIDE.md) describes each of these, the Source view, parts of a file, versions and settings.
+The [guide](docs/GUIDE.md) describes each of these, editing, parts of a file, versions and settings.
 
 ## Your project and your privacy
 
-- Codjiva writes only inside `<your project>/.codjiva/`, and to a file you edited when you save it.
+- Codjiva saves the files you edit. Everything else it writes goes inside `<your project>/.codjiva/`.
 - After every agent run it compares the project with a snapshot taken before. A file that changed outside
   `.codjiva/` is listed, with a button that restores it.
 - A picture is shown in a sandboxed frame that cannot reach the app, your files or the network.

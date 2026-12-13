@@ -1,11 +1,25 @@
 <script lang="ts">
   import { app, type MenuItem, type MenuSwatch } from '$lib/state/app.svelte';
+  import { textMenuAt } from '$lib/text-menu';
   import Icon from './Icon.svelte';
 
   // The app's menu: a short list of commands. It is used as the context menu,
   // at the point where the user right-clicked, and as the menu of a button,
   // under that button. `app.menu` holds the commands and the point. This
   // component draws the menu while `app.menu` is set.
+  //
+  // The webview's own context menu never opens in this window. This
+  // component cancels every `contextmenu` event of the window
+  // (`onContextMenu`), so a right-click shows a menu of the app or no menu.
+  //   - A component that has a menu for the place opens it with
+  //     `app.openMenu`.
+  //   - Where no component opened a menu, a text field gets a menu with
+  //     Cut, Copy, Paste and Select all, and a right-click on selected text
+  //     gets a menu with Copy (see lib/text-menu.ts).
+  //   - Anywhere else no menu opens.
+  // A page inside a frame is a document of its own, and its right-clicks
+  // do not reach this window. The page of an artifact cancels them itself
+  // (see `protocol.rs` in src-tauri).
   //
   // Placing. The menu's top-left corner is at the point in `app.menu`. If the
   // menu would reach past the right or the bottom edge of the window there,
@@ -114,6 +128,27 @@
     else explained = Number(position);
   }
 
+  // Handles every right-click in the window, before the element under the
+  // pointer does.
+  //
+  // The event is cancelled here, so the webview's own menu does not open.
+  // The listener is in the capture phase because some elements stop the
+  // event from reaching the window, and the event must be cancelled for
+  // those as well.
+  //
+  // The menu for text is opened by a timer, so that it runs after every
+  // other listener of the event. By then a component that has a menu for
+  // the place has opened it, and `app.menu` is set. The menu for text opens
+  // only when `app.menu` is still empty.
+  function onContextMenu(event: MouseEvent) {
+    event.preventDefault();
+    setTimeout(() => {
+      if (app.menu) return;
+      const items = textMenuAt(event.target, event.clientX, event.clientY);
+      if (items) app.openMenu(event, items);
+    });
+  }
+
   // A press of the pointer outside the menu closes it. The listener is on the
   // window in the capture phase, so it also sees a press that the element
   // under the pointer handles itself.
@@ -123,6 +158,7 @@
 </script>
 
 <svelte:window
+  oncontextmenucapture={onContextMenu}
   onpointerdowncapture={onPress}
   onresize={() => app.closeMenu()}
   onblur={() => app.closeMenu()}

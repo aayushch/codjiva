@@ -4,6 +4,7 @@ import {
   emptyTrail,
   fileAfter,
   fileBefore,
+  filesOfTree,
   followed,
   howTag,
   opened,
@@ -15,7 +16,9 @@ import {
   trailFound,
   trailFromSaved,
   trailRows,
+  treeOf,
   visited,
+  withoutTree,
   type Followed,
   type Trail,
 } from './trail';
@@ -499,5 +502,80 @@ describe('trailFromSaved', () => {
     const lost = saved(investigation());
     lost.stops[3].parent = 99;
     expect(trailFromSaved(lost)).toEqual(emptyTrail());
+  });
+});
+
+describe('the tree a stop is in', () => {
+  // The trail of `investigation`, and a second file the user opened with
+  // one name followed from it.
+  function twoTrees(): { trail: Trail; other: number } {
+    let trail = opened(investigation(), 'cmd/main.go');
+    const other = trail.current!;
+    trail = followed(trail, other, definition(STORE, 40, 'Open', 9));
+    return { trail, other };
+  }
+  const names = (trail: Trail, id: number) =>
+    treeOf(trail, id).map((stop) => stop.name ?? stop.path);
+
+  it('is the file the user opened and every stop under it', () => {
+    const { trail } = twoTrees();
+    const handler = trail.stops[0].id;
+    expect(names(trail, handler)).toEqual([
+      HANDLER,
+      'Allow',
+      'refill',
+      'WriteBatch',
+    ]);
+  });
+
+  it('is the same tree for every stop in it', () => {
+    const { trail } = twoTrees();
+    const refill = trail.stops.find((stop) => stop.name === 'refill')!;
+    expect(names(trail, refill.id)).toEqual(names(trail, trail.stops[0].id));
+  });
+
+  it('leaves out the stops of other files the user opened', () => {
+    const { trail, other } = twoTrees();
+    expect(names(trail, other)).toEqual(['cmd/main.go', 'Open']);
+  });
+
+  it('is empty for a stop the trail does not have', () => {
+    expect(treeOf(investigation(), 999)).toEqual([]);
+  });
+
+  it('names each file of the tree once', () => {
+    const { trail, other } = twoTrees();
+    expect(filesOfTree(trail, trail.stops[0].id)).toEqual([
+      HANDLER,
+      LIMITER,
+      STORE,
+    ]);
+    expect(filesOfTree(trail, other)).toEqual(['cmd/main.go', STORE]);
+  });
+});
+
+describe('withoutTree', () => {
+  it('takes the file and every stop under it out of the trail', () => {
+    let trail = opened(investigation(), 'cmd/main.go');
+    const other = trail.current!;
+    trail = withoutTree(trail, trail.stops[0].id);
+    expect(trail.stops.map((stop) => stop.path)).toEqual(['cmd/main.go']);
+    expect(trail.current).toBe(other);
+  });
+
+  it('takes the tree out when it is given a stop under the file', () => {
+    const trail = investigation();
+    const refill = trail.stops.find((stop) => stop.name === 'refill')!;
+    expect(withoutTree(trail, refill.id).stops).toEqual([]);
+  });
+
+  it('leaves no current stop when the current stop was in the tree', () => {
+    const trail = investigation();
+    expect(withoutTree(trail, trail.stops[0].id).current).toBeNull();
+  });
+
+  it('returns the trail itself for a stop the trail does not have', () => {
+    const trail = investigation();
+    expect(withoutTree(trail, 999)).toBe(trail);
   });
 });

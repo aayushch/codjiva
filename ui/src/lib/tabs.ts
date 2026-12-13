@@ -122,6 +122,39 @@ export function withColour(
   });
 }
 
+// Returns `files` with the colour of every tab whose path is in `paths` set
+// to `colour`. With `colour` null those tabs have no colour afterwards. A
+// path in `paths` that has no tab is ignored.
+export function withColours(
+  files: OpenFile[],
+  paths: ReadonlySet<string>,
+  colour: TabColour | null,
+): OpenFile[] {
+  return files.map((file) => {
+    if (!paths.has(file.path)) return file;
+    const { colour: _before, ...plain } = file;
+    if (!colour) return plain;
+    return { ...plain, colour };
+  });
+}
+
+// The colour that the tabs with a path in `paths` have in common.
+//   - A colour of `TAB_COLOURS` when every one of those tabs has it.
+//   - Null when none of those tabs has a colour.
+//   - Undefined when those tabs differ, and when no tab has a path in
+//     `paths`.
+export function sharedColour(
+  files: OpenFile[],
+  paths: ReadonlySet<string>,
+): TabColour | null | undefined {
+  const tabs = files.filter((file) => paths.has(file.path));
+  if (!tabs.length) return undefined;
+  const first = tabs[0].colour ?? null;
+  const allAlike = tabs.every((file) => (file.colour ?? null) === first);
+  if (!allAlike) return undefined;
+  return first;
+}
+
 // The path a file tab has once the artifacts in `ids` have other ids. `ids`
 // gives the new id of each of them by the id it had. Only the path of a
 // pipeline's tab holds an id, so every other path is returned as it is.

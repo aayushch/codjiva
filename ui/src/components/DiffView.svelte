@@ -861,7 +861,8 @@
   // Opens the menu of a right click in the code. On a name it has "Go to
   // definition", "Go to declaration" for C and C++, and "Find
   // references". On the path of an import it has "Go to file". Anywhere
-  // else the webview's own menu is left to open.
+  // else this view has no menu. ContextMenu.svelte then offers Copy for a
+  // right-click on selected text.
   function onMenu(event: MouseEvent) {
     const { clientX: x, clientY: y } = event;
     const items: MenuItem[] = [];

@@ -14209,6 +14209,142 @@ const words = async (locator) =>
     'the left and right arrows and a click on the arrow of a file hide and show its stops in the dialog, and the key with E closes the dialog',
     folds,
   );
+
+  // The context menu of a row of the trail. Its commands for tabs are about
+  // the tree the row is in: the file the user opened and the files that
+  // were reached from it. The tree of handler.go holds limiter.go, and the
+  // tree of chain.go holds only chain.go.
+  const fileRow = (name) => trail.locator('.trail-row.file', { hasText: name });
+  const stopRow = (name) =>
+    trail.locator('.trail-row:not(.file)', {
+      has: page.locator('.trail-go .name', { hasText: name }),
+    });
+  const menuLabels = async () =>
+    (await page.locator('.menu-item .menu-label').allTextContents())
+      .map((label) => label.trim())
+      .join('|');
+  // The colour of the tab of each file, or `-` for a tab without one.
+  const tabColours = async (...names) => {
+    const found = [];
+    for (const name of names)
+      found.push((await fileTab(name).getAttribute('data-colour')) ?? '-');
+    return found.join();
+  };
+  await fileRow('handler.go').click({ button: 'right' });
+  check(
+    (await menuLabels()) ===
+      'Close the tabs of other files|Remove from the trail|Copy path|Copy relative path' &&
+      (await page.locator('.menu-swatch').count()) === 6,
+    'a right-click on a row of the trail opens its menu, with a row of colours',
+    await menuLabels(),
+  );
+  await swatch('Mark the tabs of these files green').click();
+  check(
+    (await tabColours('handler.go', 'limiter.go', 'chain.go')) ===
+      'green,green,-',
+    'a colour of that menu is given to the tabs of the files of the tree, and to no other tab',
+    await tabColours('handler.go', 'limiter.go', 'chain.go'),
+  );
+  await fileRow('handler.go').click({ button: 'right' });
+  const greenChosen = await swatch(
+    'Mark the tabs of these files green',
+  ).getAttribute('aria-checked');
+  await swatch('No colour for the tabs of these files').click();
+  check(
+    greenChosen === 'true' &&
+      (await tabColours('handler.go', 'limiter.go')) === '-,-',
+    'the colour the tabs of the tree share is drawn as chosen, and the first button takes it away',
+    `${greenChosen} / ${await tabColours('handler.go', 'limiter.go')}`,
+  );
+
+  // A stop is taken out of the trail alone. The stops under it stay.
+  const chainFold = fileRow('chain.go').locator('.trail-fold');
+  if ((await chainFold.getAttribute('aria-expanded')) === 'false')
+    await chainFold.click();
+  await stopRow('Two').click({ button: 'right' });
+  const stopMenu = await menuLabels();
+  await menuCommand('Remove from the trail').click();
+  await stopRow('Two').waitFor({ state: 'detached' });
+  check(
+    stopMenu.includes('Remove from the trail') &&
+      (await stopRow('Three').count()) === 1 &&
+      (await stopRow('Four').count()) === 1,
+    'Remove from the trail takes a stop out of the trail and leaves the stops under it',
+    (await stops()).join(' | '),
+  );
+
+  // Every tab that is not the tab of a file of the tree is closed.
+  await fileRow('chain.go').click({ button: 'right' });
+  await menuCommand('Close the tabs of other files').click();
+  await fileTab('handler.go').waitFor({ state: 'detached' });
+  check(
+    (await tabNames()).join() === 'chain.go' &&
+      (await page.locator('.file-tab.on .name').textContent()) === 'chain.go',
+    'Close the tabs of other files leaves the tabs of the files of the tree, and shows one of them',
+    (await tabNames()).join(),
+  );
+  await fileRow('chain.go').click({ button: 'right' });
+  const nothingToClose = await menuCommand(
+    'Close the tabs of other files',
+  ).isDisabled();
+  await menuCommand('Remove from the trail').click();
+  await fileRow('chain.go').waitFor({ state: 'detached' });
+  check(
+    nothingToClose &&
+      (await stopRow('Three').count()) === 0 &&
+      (await fileRow('handler.go').count()) === 1 &&
+      (await tabNames()).join() === 'chain.go',
+    'Remove from the trail takes a file out with the stops under it, and closes no tab',
+    (await stops()).join(' | '),
+  );
+
+  // A right-click where the app has no menu opens no menu, and the menu of
+  // the browser is cancelled.
+  const cancelled = await page.evaluate(() => {
+    const event = new MouseEvent('contextmenu', {
+      bubbles: true,
+      cancelable: true,
+    });
+    document.querySelector('.trail-head').dispatchEvent(event);
+    return event.defaultPrevented;
+  });
+  await page.waitForTimeout(50);
+  check(
+    cancelled && (await page.locator('.menu').count()) === 0,
+    'a right-click where the app has no menu is cancelled and opens no menu',
+  );
+
+  // A text field has a menu with Cut, Copy, Paste and Select all.
+  await tab('Search').click();
+  const findBox = page.getByLabel('Find in files');
+  await findBox.fill('needle');
+  await findBox.click({ button: 'right' });
+  // This menu opens a moment after the click, once no other part of the
+  // window has opened a menu of its own.
+  await page.locator('.menu').waitFor();
+  const fieldMenu = await menuLabels();
+  await menuCommand('Select all').click();
+  await findBox.click({ button: 'right' });
+  await menuCommand('Cut').click();
+  const afterCut = await findBox.inputValue();
+  await page.evaluate(() => (window.__mockClipboard = 'pasted text'));
+  await findBox.click({ button: 'right' });
+  const cutWithNothingSelected = await menuCommand('Cut').isDisabled();
+  await menuCommand('Paste').click();
+  await page.waitForFunction(
+    () =>
+      document.querySelector('[aria-label="Find in files"]').value ===
+      'pasted text',
+  );
+  check(
+    fieldMenu === 'Cut|Copy|Paste|Select all' &&
+      afterCut === '' &&
+      cutWithNothingSelected,
+    'a right-click on a text field opens a menu that cuts, pastes and selects its text',
+    `${fieldMenu} / "${afterCut}" / ${cutWithNothingSelected}`,
+  );
+  await findBox.fill('');
+  await tab('Trail').click();
 }
 
 // ---- tabs in the diff view

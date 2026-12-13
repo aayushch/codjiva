@@ -60,6 +60,7 @@ import {
   stopForward,
   trailFromSaved,
   visited,
+  withoutTree,
   type Followed,
   type Trail,
   type TrailStop,
@@ -96,6 +97,7 @@ import {
   tabsOfSession,
   withArtifactIds,
   withColour,
+  withColours,
   withOpened,
   withoutClosed,
   type OpenFile,
@@ -1325,6 +1327,19 @@ class AppState {
     this.saveSession();
   }
 
+  // Takes the stop `id` out of the code trail of the open workspace, also
+  // for the next time the folder is opened.
+  //   - A file the user opened is taken out with every stop under it.
+  //   - Any other stop is taken out alone. The stops under it are then
+  //     listed under the stop it was followed from.
+  removeFromTrail(id: number) {
+    const stop = stopById(this.trail, id);
+    if (!stop) return;
+    if (stop.parent == null) this.trail = withoutTree(this.trail, id);
+    else this.trail = removed(this.trail, id);
+    this.saveSession();
+  }
+
   // Empties the code trail in the app and leaves the saved trail of the
   // folder as it is. `openWorkspace` and `closeWorkspace` call it when the
   // app goes from one folder to another.
@@ -1881,6 +1896,15 @@ class AppState {
     this.saveSession();
   }
 
+  // Gives every file tab whose path is in `paths` the colour `colour`. With
+  // `colour` null those tabs have no colour afterwards. A path that has no
+  // tab is ignored. The colours are kept with the tabs for the next time
+  // the folder is opened.
+  colourOpenFiles(paths: string[], colour: TabColour | null) {
+    this.openFiles = withColours(this.openFiles, new Set(paths), colour);
+    this.saveSession();
+  }
+
   // What the operating system calls the place deleted files go to.
   private get trashName(): string {
     if (this.info?.platform === 'windows') return 'Recycle Bin';
@@ -2167,6 +2191,37 @@ class AppState {
     this.saveSession();
   }
 
+  // Closes every file tab whose path is not in `kept`.
+  //
+  // The tabs with changes that are not saved are closed only after the user
+  // was asked about them (see `settleUnsaved`). If the user cancels that
+  // question, no tab is closed.
+  //
+  // When the tab on screen is one of the closed tabs, another tab is shown
+  // in its place.
+  //   - The tab of `preferred` is shown when it is one of the tabs that
+  //     stay.
+  //   - Otherwise the first tab that stays is shown.
+  //   - When no tab stays, nothing is selected afterwards.
+  async closeFilesExcept(kept: string[], preferred: string) {
+    const stays = new Set(kept);
+    const closing = this.openFiles
+      .map((file) => file.path)
+      .filter((path) => !stays.has(path));
+    if (!closing.length) return;
+    if (!(await this.settleUnsaved(closing))) return;
+    closing.forEach((path) => edits.close(path));
+    const left = this.openFiles.filter((file) => stays.has(file.path));
+    const shownIsClosing = this.selected != null && !stays.has(this.selected);
+    if (shownIsClosing) {
+      const next = left.find((file) => file.path === preferred) ?? left[0];
+      if (next) await this.showOpenFile(next.path);
+      else this.clearSelection();
+    }
+    this.openFiles = this.openFiles.filter((file) => stays.has(file.path));
+    this.saveSession();
+  }
+
   // Leaves nothing selected, so that the editor area shows its hint to select
   // a file.
   private clearSelection() {
@@ -2291,7 +2346,7 @@ class AppState {
   }
 
   // Shows a context menu with the given commands at the point of the window
-  // where `event` happened, in place of the menu the webview would show.
+  // where `event` happened.
   openMenu(event: MouseEvent, items: MenuItem[], swatches?: MenuSwatches) {
     event.preventDefault();
     this.menu = { x: event.clientX, y: event.clientY, items, swatches };

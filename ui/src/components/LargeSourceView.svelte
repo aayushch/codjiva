@@ -2343,8 +2343,9 @@
     // A text selected inside one line of a log can be made a watch.
     const watchable =
       log && !!selected && selected.trim() !== '' && !selected.includes('\n');
-    // Anywhere but on a name, on selected lines or on such a text, the
-    // webview's own menu is left to open.
+    // Anywhere but on a name, on selected lines or on such a text, this
+    // view has no menu. ContextMenu.svelte then offers Copy for a
+    // right-click on selected text.
     if (!name && !scope && !readable && !watchable) return;
     hover = null;
     const items: MenuItem[] = [];

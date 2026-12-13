@@ -1,10 +1,14 @@
 # Codjiva
 
-> Codjiva is a free, open-source desktop app that shows what code does instead of showing the code. It opens a folder like an IDE. For a file you pick, the coding agent you already use reads the code and draws it as a blueprint of machines, pipes, tanks and limits, as a short narrated film that follows one unit of work through the file, or as one of four more views for code that is not a flow of work: a step-through of its states, its data shapes, the exchange between its parties, or a data structure in memory. The agent can also say which of these views fits a file, and it answers questions about what it drew. Licence: Apache 2.0. Platforms: macOS, Windows, Linux.
+> Codjiva is a free, open-source code editor for the desktop, built from the ground up to draw code as well as edit it. It opens a folder, and its files are edited as in any code editor. For a file you pick, the coding agent you already use reads the code and draws it as a blueprint of machines, pipes, tanks and limits, as a short narrated film that follows one unit of work through the file, or as one of four more views for code that is not a flow of work: a step-through of its states, its data shapes, the exchange between its parties, or a data structure in memory. The agent can also say which of these views fits a file, and it answers questions about what it drew. Licence: Apache 2.0. Platforms: macOS, Windows, Linux.
 
-Codjiva contains no AI model. It runs a coding agent installed on the computer (Claude Code, Cursor Agent, Codex CLI, Gemini CLI, Antigravity, Pi), or calls a model provider with the user's own API key (Anthropic, OpenAI, Google Gemini, or any server that speaks the OpenAI chat format). It has no servers, no accounts and no telemetry.
+Codjiva contains no AI model. Editing needs no agent. For drawing and for answering questions it runs a coding agent installed on the computer (Claude Code, Cursor Agent, Codex CLI, Gemini CLI, Antigravity, Pi), or calls a model provider with the user's own API key (Anthropic, OpenAI, Google Gemini, or any server that speaks the OpenAI chat format). It has no servers, no accounts and no telemetry.
 
-## What it makes
+## Editing
+
+The source view is a code editor. The user types in a file and saves it, with Vim keys if they are switched on. A file of more than 2 MiB is read and saved in pieces and is never loaded whole. Definitions and references are found for eight languages (C, C++, Go, Java, JavaScript, Python, Rust, TypeScript) by Codjiva itself, without another program, and the language servers and formatters installed on the computer are used as well. The window also has a terminal, find in files, an outline of the file, and what git knows: the files and lines that changed, the commits of the branch, and the diff between two versions of a file. Several windows can be open, each with one folder. Closing a file, a window or the app asks before changes that are not saved are lost.
+
+## What it draws
 
 Six views can be made of one file:
 
@@ -33,7 +37,7 @@ Logs: Codjiva also shows log files of any size, read in pieces. A syntax, a smal
 1. The user picks a file and can say what the picture should show.
 2. The agent reads the file and writes a small set of source files (a plant, scenes, a declarative film.json) against Codjiva's drawing runtime. For a schema, lanes, structure or map view it writes only data, and Codjiva lays the view out. It may write only inside the workspace's `.codjiva/` folder; a write guard checks this and can undo anything else.
 3. Codjiva builds those sources into one self-contained HTML page and tests it in a hidden frame: overlapping labels, text that overflows its box, scenes that are not deterministic, state that jumps between chapters. Failures go back to the agent to fix, up to a set number of rounds.
-4. The result is shown in a sandboxed frame without network access. Each version is kept. When a source file changes, the artifact is marked stale; nothing is regenerated automatically.
+4. The result is shown in a sandboxed frame without network access. Each version is kept. When a source file changes, whether the user edited it in Codjiva or another program changed it, the artifact is marked stale; nothing is regenerated automatically.
 5. Feedback: the user writes what should change, optionally pinned to a moment of the film and to an element they point at. A new version is made with only that change.
 6. A question is not a job. It is one turn of the agent, which may write no file, and it adds no version.
 
