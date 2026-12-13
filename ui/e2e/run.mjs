@@ -2350,16 +2350,27 @@ check(
       await rowOf(2).textContent(),
     );
 
-    // A command runs in the folder the file of the row is in, and the
-    // log view follows the file its output is written to.
+    // The menu of a file has no command that runs a command.
     await treeRow('old.log.gz').click({ button: 'right' });
-    await menuItem('Follow the output of a command…').click();
-    const logDialog = page.locator('.dialog.log-dialog');
+    await menuItem('Open as a log').waitFor();
     check(
-      (await logDialog.locator('.lead').textContent()).includes(
-        'the top folder',
-      ) && (await logDialog.getByRole('button', { name: 'Run' }).isDisabled()),
+      (await menuItem('Run a command…').count()) === 0,
+      'the menu of a file has no command that runs a command',
+    );
+    await page.keyboard.press('Escape');
+    // A command runs in the folder of the row, and the log view follows
+    // the file its output is written to.
+    await row('web').click({ button: 'right' });
+    await menuItem('Run a command…').click();
+    const logDialog = page.locator('.dialog.log-dialog');
+    const lead = (await logDialog.locator('.lead').textContent())
+      .replace(/\s+/g, ' ')
+      .trim();
+    check(
+      lead === 'Runs in web/. Its output opens as a log.' &&
+        (await logDialog.getByRole('button', { name: 'Run' }).isDisabled()),
       'the dialog of a command names the folder the command runs in, and needs a command',
+      lead,
     );
     await logDialog.locator('.input').fill('tail -f app.log');
     await page.keyboard.press('Enter');
@@ -2372,14 +2383,14 @@ check(
       const path = '.codjiva/logs/cmd-1-tail.log';
       window.__mockSetFile(
         path,
-        'started tail -f app.log in the top folder\nprinted later\n',
+        'started tail -f app.log in web/\nprinted later\n',
       );
       window.__mockEditFile(path);
     });
     await logLines.filter({ hasText: '2 lines' }).waitFor();
     check(
       (await rowOf(1).textContent()).includes(
-        'started tail -f app.log in the top folder',
+        'started tail -f app.log in web/',
       ) && (await rowOf(2).textContent()).includes('printed later'),
       'the output of a command is followed as the command prints it',
       await rowOf(1).textContent(),
@@ -4456,6 +4467,24 @@ check(
   /Connects to/.test(await page.locator('.inspector').textContent()),
   'an artifact that meets another in the code says what it connects to',
 );
+// How far the middle of the tick box of a library item is to the side of
+// the middle of the cross of its delete button, in pixels.
+const tickBesideCross = await page
+  .locator('.lib-item', { hasText: 'store.go' })
+  .evaluate((item) => {
+    const middle = (element) => {
+      const box = element.getBoundingClientRect();
+      return box.left + box.width / 2;
+    };
+    const cross = item.querySelector('.lib-del .ico');
+    const tick = item.querySelector('.lib-tick');
+    return Math.abs(middle(cross) - middle(tick));
+  });
+check(
+  tickBesideCross <= 0.5,
+  'the tick box of a library item is straight below the cross of its delete button',
+  `${tickBesideCross} pixels to the side`,
+);
 await page
   .locator('.lib-item', { hasText: 'store.go' })
   .locator('.lib-tick')
@@ -5251,7 +5280,7 @@ const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
 await row('limiter.go').click({ button: 'right' });
 check(
   (await menuItems()).join('|') ===
-    'Visualise…|Animate…|Step through…|Schema view…|Lanes view…|Structure view…|Show history|Follow the output of a command…|Copy path|Copy relative path|Delete…' &&
+    'Visualise…|Animate…|Step through…|Schema view…|Lanes view…|Structure view…|Show history|Copy path|Copy relative path|Delete…' &&
     (await page.evaluate(() => document.activeElement.textContent)) ===
       'Visualise…',
   'a right-click on a file opens a menu, with keyboard focus on its first command',
@@ -5294,7 +5323,7 @@ check(
 await row('billing').click({ button: 'right' });
 check(
   (await menuItems()).join('|') ===
-    'Visualise this folder…|Map this folder…|Follow the output of a command…|Copy path|Copy relative path|Delete…',
+    'Visualise this folder…|Map this folder…|Run a command…|Copy path|Copy relative path|Delete…',
   'the menu of a folder has no Animate command',
   (await menuItems()).join('|'),
 );

@@ -253,27 +253,25 @@
       });
     // The log view. A gzip file is unpacked and shown as a log. A file
     // the user treats as a log can be merged with other logs. A command
-    // can be run in the folder of the row, or in the folder the file of
-    // the row is in, and its output followed.
-    items.push('separator');
+    // can be run in the folder of a folder row, and the log view shows
+    // what it prints.
+    const logItems: MenuItem[] = [];
     if (!isDir && path.endsWith('.gz'))
-      items.push({
+      logItems.push({
         label: 'Open as a log',
         action: () => void app.unpackLog(path),
       });
     if (!isDir && app.isLog(path))
-      items.push({
+      logItems.push({
         label: 'Merge with other logs by time…',
         action: () => (app.logDialog = { kind: 'merge', path }),
       });
-    items.push({
-      label: 'Follow the output of a command…',
-      action: () =>
-        (app.logDialog = {
-          kind: 'command',
-          dir: isDir ? path : path.slice(0, path.lastIndexOf('/') + 1),
-        }),
-    });
+    if (isDir)
+      logItems.push({
+        label: 'Run a command…',
+        action: () => (app.logDialog = { kind: 'command', dir: path }),
+      });
+    if (logItems.length) items.push('separator', ...logItems);
     items.push(
       'separator',
       { label: 'Copy path', action: () => app.copyPath(path, true) },

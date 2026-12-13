@@ -57,12 +57,10 @@
     role="dialog"
     aria-labelledby="log-command-title"
   >
-    <h2 id="log-command-title">Follow the output of a command</h2>
+    <h2 id="log-command-title">Run a command</h2>
     <p class="lead">
-      The command runs with the shell in
-      {#if dir}<code>{dir}</code>{:else}the top folder{/if}. What it prints is
-      written to a file in <code>.codjiva/logs</code>, and the log view follows
-      that file. The command is stopped when you close the folder or the app.
+      Runs in {#if dir}<code>{dir}</code>{:else}the top folder{/if}. Its output
+      opens as a log.
     </p>
     <div class="field">
       <label for="log-command">Command</label>

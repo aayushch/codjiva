@@ -139,7 +139,7 @@ A log file is shown in the **log view**, which reads a file of any size in piece
 - **Watches**, in the same panel, look for a text or a pattern in a log, also while another file is on
   screen. When a new line holds it, the watch says so and the file gets a dot on its tab and in the
   explorer. Add one in the panel, or select a text in the log and choose **Watch for this text**.
-- **Follow the output of a command…**, in the menu of a row in the explorer, runs a command and shows what
+- **Run a command…**, in the menu of a folder in the explorer, runs a command in that folder and shows what
   it prints as a log.
 - **Merge with other logs by time…** makes one log of several, in the order of their times.
 

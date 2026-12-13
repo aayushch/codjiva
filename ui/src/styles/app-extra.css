@@ -2935,10 +2935,9 @@ button.log-command:hover {
 .lib-item .stale {
   color: var(--main);
 }
-/* The delete button and the tick box of a library item are 20 pixels from
-   the right edge. macOS draws the scroll bar of the list over the items,
-   about 16 pixels wide while the pointer is near it, so that strip is
-   left free. */
+/* The delete button of a library item is 20 pixels from the right edge.
+   macOS draws the scroll bar of the list over the items, about 16 pixels
+   wide while the pointer is near it, so that strip is left free. */
 .lib-del {
   position: absolute;
   right: 20px;
@@ -2999,9 +2998,14 @@ button.log-command:hover {
 
 /* ---- pipelines: ticking artifacts in the library, and the pipeline inspector
    */
+/* The tick box of a library item is below the cross of the delete button
+   (`.lib-del`), on the same vertical line. The button is 26 pixels wide and
+   20 pixels from the right edge, and its cross is 12 pixels wide, so the
+   cross starts 27 pixels from the right edge. The tick box is 12 pixels
+   wide in WebKit and 13 in Chromium. */
 .lib-item .lib-tick {
   position: absolute;
-  right: 20px;
+  right: 27px;
   bottom: 8px;
   margin: 0;
   opacity: 0;
