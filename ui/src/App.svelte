@@ -5,8 +5,13 @@
   import { fileKey, largeFiles } from '$lib/large-files.svelte';
   import { applyTheme, onSystemThemeChange } from '$lib/theme';
   import { marginColumnOf, tabSizeOf } from '$lib/whitespace';
-  import { matchingCommits, matchingFiles } from '$lib/changes';
+  import {
+    matchingBranches,
+    matchingCommits,
+    matchingFiles,
+  } from '$lib/changes';
   import { searchSeed } from '$lib/search';
+  import { branches } from '$lib/state/branches.svelte';
   import { changes, type SideTab } from '$lib/state/changes.svelte';
   import { search } from '$lib/state/search.svelte';
   import { discuss } from '$lib/state/discuss.svelte';
@@ -26,6 +31,8 @@
   import AnimateDialog from './components/AnimateDialog.svelte';
   import ChangesPanel from './components/ChangesPanel.svelte';
   import ChangeTalk from './components/ChangeTalk.svelte';
+  import BranchChanges from './components/BranchChanges.svelte';
+  import BranchList from './components/BranchList.svelte';
   import CommitList from './components/CommitList.svelte';
   import SideSearch from './components/SideSearch.svelte';
   import ComposeDialog from './components/ComposeDialog.svelte';
@@ -134,11 +141,15 @@
   const hasSidebar = $derived(!!app.workspace && !app.theater);
   const showSidebar = $derived(hasSidebar && app.sidebarOpen);
   // The tab of the sidebar that is open. Outside a git repository the
-  // sidebar has no Commits tab, and shows the file tree in its place.
-  const sideTab = $derived<SideTab>(
-    changes.tab === 'commits' && !app.gitRepo ? 'files' : changes.tab,
-  );
+  // sidebar has no Commits tab and no Branches tab, and shows the file tree
+  // in their place.
+  const sideTab = $derived.by<SideTab>(() => {
+    const needsGit = changes.tab === 'commits' || changes.tab === 'branches';
+    if (needsGit && !app.gitRepo) return 'files';
+    return changes.tab;
+  });
   const commitsOpen = $derived(sideTab === 'commits');
+  const branchesOpen = $derived(sideTab === 'branches');
   // The modifier keys as each system writes them, for the labels of the
   // tabs.
   const cmd = $derived(app.info?.platform === 'macos' ? '⌘' : 'Ctrl+');
@@ -158,6 +169,23 @@
     }
     if (!changes.commitQuery.trim()) return '';
     return `${matchingCommits(changes.commits, changes.commitQuery).length}`;
+  });
+  // What the button that opens the search box of the Branches tab says. It
+  // names the list that is on screen in that tab.
+  const branchSearchLabel = $derived.by(() => {
+    if (branches.compared) return 'Find in the files that differ';
+    return 'Find in the branches';
+  });
+  // The same for the list of the Branches tab that is on screen: the files
+  // that differ between two branches, or the branches.
+  const branchSearchCount = $derived.by(() => {
+    if (branches.compared) {
+      if (!branches.fileQuery.trim()) return '';
+      const files = branches.set?.files ?? [];
+      return `${matchingFiles(files, branches.fileQuery).length}`;
+    }
+    if (!branches.branchQuery.trim()) return '';
+    return `${matchingBranches(branches.list, branches.branchQuery).length}`;
   });
   const showArtifact = $derived(app.artifactShown);
   const hasInspector = $derived(
@@ -330,6 +358,7 @@
     e: 'files',
     t: 'trail',
     c: 'commits',
+    b: 'branches',
   };
 
   function onKey(event: KeyboardEvent) {
@@ -484,10 +513,11 @@
       search.open(searchSeed(window.getSelection()?.toString() ?? ''));
       return;
     }
-    // The key with Shift and E, T or C opens the sidebar on its Files, Trail
-    // or Commits tab. C does nothing in a folder that is not inside a git
-    // repository, which has no Commits tab. In full screen the sidebar is
-    // hidden, so the keys do nothing there.
+    // The key with Shift and E, T, C or B opens the sidebar on its Files,
+    // Trail, Commits or Branches tab. C and B do nothing in a folder that
+    // is not inside a git repository, which has neither a Commits tab nor a
+    // Branches tab. In full screen the sidebar is hidden, so the keys do
+    // nothing there.
     if (
       app.workspace &&
       !app.dialog &&
@@ -497,7 +527,8 @@
       key in SIDE_KEYS
     ) {
       const tab = SIDE_KEYS[key];
-      if (tab === 'commits' && !app.gitRepo) return;
+      const needsGit = tab === 'commits' || tab === 'branches';
+      if (needsGit && !app.gitRepo) return;
       event.preventDefault();
       app.sidebarOpen = true;
       changes.tab = tab;
@@ -604,15 +635,42 @@
            finds text in the files (SearchPanel.svelte), "Trail" with the
            code trail and the pinned lines (TrailPanel.svelte), and
            "Commits" with the commits of the branch (see
-           lib/state/changes.svelte.ts). The
-           Commits tab is there only in a git repository. It is the last
-           tab, so the other tabs do not move when git has answered and it
-           appears. While the search of the Commits tab is open, the box
-           for its words and a button that closes it take the place of the
-           tabs and of the other buttons, so the head keeps its height and
-           the list below it does not move. -->
+           lib/state/changes.svelte.ts), and "Branches" with the branches
+           of the repository (see lib/state/branches.svelte.ts). The
+           Commits tab and the Branches tab are there only in a git
+           repository. They are the last tabs, so the other tabs do not
+           move when git has answered and they appear. While the search of
+           the Commits tab or of the Branches tab is open, the box for its
+           words and a button that closes it take the place of the tabs and
+           of the other buttons, so the head keeps its height and the list
+           below it does not move. -->
       <div class="side-head">
-        {#if commitsOpen && changes.searching}
+        {#if branchesOpen && branches.searching}
+          {#if branches.compared}
+            <SideSearch
+              bind:value={branches.fileQuery}
+              label="Find in the files that differ"
+              placeholder="Part of a path"
+              count={branchSearchCount}
+              onclose={() => branches.toggleSearch()}
+            />
+          {:else}
+            <SideSearch
+              bind:value={branches.branchQuery}
+              label="Find in the branches"
+              placeholder="Name or author"
+              count={branchSearchCount}
+              onclose={() => branches.toggleSearch()}
+            />
+          {/if}
+          <button
+            class="tb-btn tip-end"
+            data-tip="Close the search"
+            aria-label="Close the search"
+            onclick={() => branches.toggleSearch()}
+            ><Icon name="close" /></button
+          >
+        {:else if commitsOpen && changes.searching}
           {#if changes.listed}
             <SideSearch
               bind:value={changes.fileQuery}
@@ -679,6 +737,16 @@
                 onclick={() => (changes.tab = 'commits')}
                 ><Icon name="commit" size={15} /></button
               >
+              <button
+                class="side-tab tip-start"
+                class:on={branchesOpen}
+                role="tab"
+                aria-selected={branchesOpen}
+                aria-label="Branches"
+                data-tip="Branches ({shift}{cmd}B)"
+                onclick={() => (changes.tab = 'branches')}
+                ><Icon name="branch" size={15} /></button
+              >
             {/if}
           </div>
           <span class="grow"></span>
@@ -695,7 +763,23 @@
               ><Icon name="search" /></button
             >
           {/if}
-          {#if commitsOpen && changes.listed}
+          {#if branchesOpen}
+            <button
+              class="tb-btn tip-end"
+              data-tip={branchSearchLabel}
+              aria-label={branchSearchLabel}
+              onclick={() => branches.toggleSearch()}
+              ><Icon name="search" /></button
+            >
+          {/if}
+          {#if branchesOpen && branches.compared}
+            <button
+              class="tb-btn tip-end"
+              data-tip="Back to the branches"
+              aria-label="Back to the branches"
+              onclick={() => branches.back()}><Icon name="back" /></button
+            >
+          {:else if commitsOpen && changes.listed}
             <button
               class="tb-btn tip-end"
               data-tip="Back to the commits"
@@ -733,7 +817,11 @@
           {/if}
         {/if}
       </div>
-      {#if commitsOpen && changes.listed}
+      {#if branchesOpen && branches.compared}
+        <BranchChanges />
+      {:else if branchesOpen}
+        <BranchList />
+      {:else if commitsOpen && changes.listed}
         <ChangesPanel />
       {:else if commitsOpen}
         <CommitList />

@@ -7,13 +7,21 @@
 // is a file tab that shows one file of a change set as the lines the change
 // removed and added. It is not a file of the workspace, so it can show a
 // file that was deleted or that is outside the workspace folder.
+//
+// A change tab can also show one file of a "comparison": the files that
+// differ between two branches, `GitComparison`, which the Branches tab of
+// the sidebar lists. The end of this file has what that tab needs to cut
+// its list of branches down to words.
 
 import { ORDER } from './gitStatus';
 import type {
   ChangeRef,
+  GitBranch,
+  GitBranchTip,
   GitChange,
   GitChangedFile,
   GitChangeSet,
+  GitComparison,
   GitLogEntry,
   GitSide,
   GitStatus,
@@ -23,7 +31,14 @@ import type {
 // tab. The hash of the commit follows, then a colon, then the path of the
 // file as the change set gives it. The hash is empty for a change that is
 // not committed.
+//
+// A change tab can also show one file of a comparison of two branches
+// (`GitComparison`). In place of the hash, its name then has the full
+// names of the two branches with `BETWEEN` between them, the branch the
+// files are compared from first. Git allows neither a colon nor two dots
+// in the name of a branch, so the parts can be told apart.
 export const CHANGE_PREFIX = 'change:';
+const BETWEEN = '..';
 
 export const isChangeTab = (path: string) => path.startsWith(CHANGE_PREFIX);
 
@@ -33,6 +48,11 @@ export const isChangeTab = (path: string) => path.startsWith(CHANGE_PREFIX);
 //     as in `GitChangeSet`. `commit` is null for a change that is not
 //     committed.
 //   - `file` is the file, with the two versions that are compared.
+//   - `compare` is set for a tab that shows a file of a comparison of two
+//     branches: the branch the file is compared from, `base`, and the
+//     branch it is compared to, `head`. `commit` is then null and `author`,
+//     `summary` and `body` are empty, because the difference between two
+//     branches is not the change of one commit.
 export type ChangeTab = {
   key: string;
   commit: string | null;
@@ -41,10 +61,57 @@ export type ChangeTab = {
   summary: string;
   body: string;
   file: GitChangedFile;
+  compare?: { base: GitBranchTip; head: GitBranchTip };
 };
 
 export const changeKey = (commit: string | null, path: string) =>
   `${CHANGE_PREFIX}${commit ?? ''}:${path}`;
+
+// The `path` of the change tab that shows the file at `path` of a
+// comparison of the branches with the full names `base` and `head`.
+export const compareKey = (base: string, head: string, path: string) =>
+  `${CHANGE_PREFIX}${base}${BETWEEN}${head}:${path}`;
+
+// The change tab for the file `file` of the comparison `compared`.
+export const compareTabOf = (
+  compared: GitComparison,
+  file: GitChangedFile,
+): ChangeTab => ({
+  key: compareKey(compared.base.refname, compared.head.refname, file.path),
+  commit: null,
+  author: '',
+  time: 0,
+  summary: '',
+  body: '',
+  file,
+  compare: { base: compared.base, head: compared.head },
+});
+
+// The name the interface shows for the branch with the full name
+// `refname`: the name without `refs/heads/` or `refs/remotes/`.
+export const branchName = (refname: string) =>
+  refname.replace(/^refs\/(heads|remotes)\//, '');
+
+// The two branches a change tab compares, as the names the interface
+// shows, when `key` is the `path` of a tab that shows a file of a
+// comparison of two branches. Null for any other change tab.
+export function branchesOfChangeKey(
+  key: string,
+): { base: string; head: string } | null {
+  const named = partsOfChangeKey(key).commit ?? '';
+  const at = named.indexOf(BETWEEN);
+  if (at < 0) return null;
+  return {
+    base: branchName(named.slice(0, at)),
+    head: branchName(named.slice(at + BETWEEN.length)),
+  };
+}
+
+// How the interface writes the two branches of a comparison where there is
+// one line for them: the branch the files are compared from, an arrow, and
+// the branch they are compared to.
+export const comparedLabel = (base: string, head: string) =>
+  `${base} → ${head}`;
 
 // The change tab for the file `file` of the change set `set`.
 export const changeTabOf = (
@@ -61,7 +128,9 @@ export const changeTabOf = (
 });
 
 // The two parts of the `path` of a change tab: the hash of the commit, or
-// null for a change that is not committed, and the path of the file.
+// null for a change that is not committed, and the path of the file. For a
+// tab that shows a file of a comparison of two branches, `commit` holds
+// the two names of the branches instead (see `branchesOfChangeKey`).
 export function partsOfChangeKey(key: string): {
   commit: string | null;
   path: string;
@@ -211,16 +280,19 @@ export function changeNote(file: GitChangedFile): string {
 //     two versions the user chose, which belongs to no single change.
 export type ShownChange = { file: ChangeRef; whole: ChangeRef | null };
 
-// The change a change tab shows.
-export const shownChangeOfTab = (tab: ChangeTab): ShownChange => ({
-  file: {
+// The change a change tab shows. A tab that shows a file of a comparison
+// of two branches belongs to no single change, so its `whole` is null, as
+// for two versions the user chose.
+export function shownChangeOfTab(tab: ChangeTab): ShownChange {
+  const file: ChangeRef = {
     commit: tab.commit ?? undefined,
     path: tab.file.path,
     old: tab.file.old ?? undefined,
     new: tab.file.new ?? undefined,
-  },
-  whole: { commit: tab.commit ?? undefined },
-});
+  };
+  if (tab.compare) return { file, whole: null };
+  return { file, whole: { commit: tab.commit ?? undefined } };
+}
 
 // The change the diff view shows for the file at `path` of the workspace.
 // `change` is the change on screen and `sides` the two versions that are
@@ -272,6 +344,21 @@ export function matchingFiles(
   if (!words.length) return files;
   return files.filter((file) => {
     const text = `${file.path}\n${file.from ?? ''}`.toLowerCase();
+    return words.every((word) => text.includes(word));
+  });
+}
+
+// The branches of `branches` that hold every word of `query`: in the name
+// of the branch or in the name of the author of its newest commit. Capital
+// and small letters count as the same. An empty `query` keeps every branch.
+export function matchingBranches(
+  branches: GitBranch[],
+  query: string,
+): GitBranch[] {
+  const words = wordsOf(query);
+  if (!words.length) return branches;
+  return branches.filter((one) => {
+    const text = `${one.name}\n${one.author}`.toLowerCase();
     return words.every((word) => text.includes(word));
   });
 }

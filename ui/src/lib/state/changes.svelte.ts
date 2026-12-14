@@ -4,7 +4,8 @@
 //
 // `tab` says which tab of the sidebar is open. "Files" holds the file tree,
 // "Search" finds text in the files (lib/state/search.svelte.ts), "Trail"
-// holds the code trail and the pinned lines (TrailPanel.svelte), and
+// holds the code trail and the pinned lines (TrailPanel.svelte), "Branches"
+// holds the branches of the repository (lib/state/branches.svelte.ts), and
 // "Commits" holds one of two lists.
 //   - While `listed` is null, it is the list of the commits of the current
 //     branch (CommitList.svelte): `commits`, read from git in parts of
@@ -21,15 +22,15 @@ import { api, type GitChangeSet, type GitLogEntry } from '$lib/ipc';
 import type { ChangeTab } from '$lib/changes';
 
 // The tabs of the sidebar.
-export type SideTab = 'files' | 'search' | 'trail' | 'commits';
+export type SideTab = 'files' | 'search' | 'trail' | 'commits' | 'branches';
 
 // How many commits are read from git at a time.
 export const LOG_PAGE = 200;
 
 class ChangesState {
-  // Which tab of the sidebar is open. The Commits tab exists only in a git
-  // repository. App.svelte shows the file tree when `tab` is `commits` and
-  // the open folder is not inside one.
+  // Which tab of the sidebar is open. The Commits tab and the Branches tab
+  // exist only in a git repository. App.svelte shows the file tree when
+  // `tab` is `commits` or `branches` and the open folder is not inside one.
   tab = $state<SideTab>('files');
   // The commits of the current branch that were read so far, newest first.
   commits = $state.raw<GitLogEntry[]>([]);

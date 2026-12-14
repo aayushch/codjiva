@@ -9279,6 +9279,51 @@ check(
   );
   await notice.getByRole('button', { name: 'Hide the update notice' }).click();
   await page.evaluate(() => delete window.__mockUpdate);
+
+  // Switching to another branch while `tabbed.go` has changes that are
+  // not saved. The user is asked first. "Cancel" does not switch, and "Do
+  // not save" switches and keeps the changes in the editor.
+  const switching = {};
+  const switchTo = async (name) => {
+    await page
+      .locator('.branch-log .log-row', { hasText: name })
+      .click({ button: 'right' });
+    await page
+      .locator('.menu .menu-item', { hasText: 'Switch to the branch' })
+      .click();
+  };
+  await page.evaluate(() => (window.__mockSwitches = []));
+  await page.getByRole('tab', { name: 'Branches', exact: true }).click();
+  await page.locator('.branch-log .log-row').nth(1).waitFor();
+  await switchTo('batch-limit');
+  await prompt.waitFor();
+  switching.asks = await prompt.textContent();
+  await answer('Cancel');
+  switching.afterCancel = await page.evaluate(() => window.__mockSwitches);
+  await switchTo('batch-limit');
+  await prompt.waitFor();
+  await answer('Do not save');
+  await page
+    .locator('.toast', { hasText: 'Switched to batch-limit' })
+    .waitFor();
+  switching.afterDrop = await page.evaluate(() => window.__mockSwitches);
+  switching.unsavedKept = await unsavedTabs();
+  check(
+    /Save the changes to tabbed\.go\?/.test(switching.asks) &&
+      /Switching to batch-limit changes files on disk/.test(switching.asks) &&
+      /stay in the editor/.test(switching.asks) &&
+      switching.afterCancel.length === 0 &&
+      switching.afterDrop.join() === 'refs/heads/batch-limit' &&
+      switching.unsavedKept === 1,
+    'switching to a branch asks about changes that are not saved, does not switch on Cancel, and keeps the changes in the editor on "Do not save"',
+    JSON.stringify(switching),
+  );
+  await page.evaluate(() => {
+    delete window.__mockGitBranch;
+    delete window.__mockSwitches;
+    window.dispatchEvent(new Event('focus'));
+  });
+  await page.getByRole('tab', { name: 'Files', exact: true }).click();
   await page.keyboard.press(`${mod}+s`);
   await page.locator('.file-tab .unsaved').waitFor({ state: 'detached' });
   await closeMade('tabbed');
@@ -11659,6 +11704,435 @@ check(
   });
   await logRows.filter({ hasText: 'Add two prices' }).waitFor();
 
+  // ---- the Branches tab of the sidebar
+  // The stand-in backend is given five branches. `fix/batch-limit` has
+  // another number in `diffs/price.go` than `main`, has a file
+  // `diffs/quota.go` that `main` lacks, and lacks `go.mod`. `origin/topic`
+  // is a remote-tracking branch without a local branch of its name.
+  await page.evaluate(() => {
+    const at = Math.floor(Date.now() / 1000);
+    const hash = (start) => start.padEnd(40, '0');
+    const main = {
+      commit: hash('b1'),
+      time: at - 2 * 86_400,
+      author: 'Bo Reader',
+      summary: 'Add two prices',
+      files: { 'diffs/price.go': 'package diffs\n\nconst Quota = 10\n' },
+    };
+    window.__mockBranches = [
+      { name: 'main', ...main },
+      {
+        name: 'fix/batch-limit',
+        commit: hash('b2'),
+        time: at - 3 * 3600,
+        author: 'Ada Writer',
+        summary: 'Limit the batch',
+        files: {
+          'diffs/price.go': 'package diffs\n\nconst Quota = 20\n',
+          'diffs/quota.go': 'package diffs\n\nconst Limit = 5\n',
+          'go.mod': null,
+        },
+      },
+      {
+        name: 'release',
+        commit: hash('b3'),
+        time: at - 30 * 86_400,
+        author: 'Ada Writer',
+        summary: 'Cut the release',
+      },
+      { name: 'origin/main', remote: true, ...main },
+      {
+        name: 'origin/topic',
+        remote: true,
+        commit: hash('b4'),
+        time: at - 5 * 86_400,
+        author: 'Bo Reader',
+        summary: 'Try a topic',
+      },
+    ];
+    window.__mockSwitches = [];
+  });
+  const branchesTab = page.getByRole('tab', { name: 'Branches', exact: true });
+  const branchRows = page.locator('.branch-log .log-row');
+  const branchRow = (name) =>
+    branchRows.filter({
+      has: page.locator('.log-summary').getByText(name, { exact: true }),
+    });
+  // The rows of the list: each name, with the words after it in brackets.
+  const branchNames = async () =>
+    (
+      await branchRows.evaluateAll((rows) =>
+        rows.map((row) => {
+          const marks = [...row.querySelectorAll('.log-merge')]
+            .map((mark) => mark.textContent.trim())
+            .join(',');
+          const name = row.querySelector('.log-summary').textContent;
+          return marks ? `${name} [${marks}]` : name;
+        }),
+      )
+    ).join('|');
+  const menuLabels = async () =>
+    (await page.locator('.menu .menu-item .menu-label').allTextContents()).join(
+      '|',
+    );
+  const menuItem = (label) =>
+    page.locator('.menu .menu-item', { hasText: label });
+  await branchesTab.click();
+  await branchRows.nth(4).waitFor();
+  check(
+    (await branchesTab.getAttribute('aria-selected')) === 'true' &&
+      (await branchNames()) ===
+        'main [current]|fix/batch-limit|release|origin/main [remote]|' +
+          'origin/topic [remote]' &&
+      (await branchRow('fix/batch-limit').locator('.log-detail').innerText())
+        .replace(/\s+/g, ' ')
+        .trim() === 'b200000 · 3 hours ago · Limit the batch' &&
+      (await sidebarTop('.branch-log')) === topOfTree,
+    'the Branches tab lists the branch that is checked out, the other local branches and then the remote ones',
+    await branchNames(),
+  );
+  await shot('12w-branches-tab');
+
+  // The search box cuts the list down to the branches that hold the
+  // words, in their name or in the name of the author of their newest
+  // commit.
+  await page.getByRole('button', { name: 'Find in the branches' }).click();
+  const branchBox = page.locator('.side-search input');
+  await branchBox.waitFor();
+  await branchBox.fill('ORIGIN');
+  const byRemote = await branchNames();
+  const branchCount = (
+    await page.locator('.side-search .muted').innerText()
+  ).trim();
+  await branchBox.fill('batch fix');
+  const byWords = await branchNames();
+  await branchBox.fill('ada');
+  const byBranchAuthor = await branchNames();
+  await branchBox.fill('origin reader');
+  const byNameAndAuthor = await branchNames();
+  await branchBox.fill('no such branch');
+  const noBranch = (await page.locator('.changes-note').innerText()).trim();
+  await page.keyboard.press('Escape');
+  await branchRows.nth(4).waitFor();
+  check(
+    byRemote === 'origin/main [remote]|origin/topic [remote]' &&
+      branchCount === '2' &&
+      byWords === 'fix/batch-limit' &&
+      byBranchAuthor === 'fix/batch-limit|release' &&
+      byNameAndAuthor === 'origin/main [remote]|origin/topic [remote]' &&
+      noBranch === 'No branch has these words.' &&
+      (await page.locator('.side-search').count()) === 0 &&
+      (await sidebarTop('.branch-log')) === topOfTree,
+    'the search box of the Branches tab finds branches by their name and by the author of their newest commit, and Escape shows them all again',
+    `${byRemote} / ${branchCount} / ${byWords} / ${byBranchAuthor} / ${byNameAndAuthor} / ${noBranch}`,
+  );
+
+  // A branch that was made outside the app is in the list when the window
+  // comes to the front again. Making a branch changes neither the changed
+  // files nor the branch and the commit that are checked out, so git's
+  // answer about those is the same as before.
+  await page.evaluate(() => {
+    window.__mockBranches = [
+      ...window.__mockBranches,
+      {
+        name: 'made-outside',
+        commit: 'b5'.padEnd(40, '0'),
+        time: Math.floor(Date.now() / 1000) - 60 * 86_400,
+        author: 'Ada Writer',
+        summary: 'Start outside',
+      },
+    ];
+  });
+  const beforeFocus = await branchRow('made-outside').count();
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await branchRow('made-outside').waitFor();
+  await page.evaluate(() => {
+    window.__mockBranches = window.__mockBranches.filter(
+      (branch) => branch.name !== 'made-outside',
+    );
+    window.dispatchEvent(new Event('focus'));
+  });
+  await branchRow('made-outside').waitFor({ state: 'detached' });
+  check(
+    beforeFocus === 0 && (await branchRows.count()) === 5,
+    'a branch that was made or deleted outside the app is listed or gone when the window comes to the front',
+    `${beforeFocus} before, ${await branchRows.count()} rows after`,
+  );
+
+  // The menu of a branch switches to it or selects it for compare. The
+  // branch that is checked out cannot be switched to.
+  await branchRow('fix/batch-limit').click({ button: 'right' });
+  await page.locator('.menu').waitFor();
+  const plainMenu = await menuLabels();
+  await page.keyboard.press('Escape');
+  await branchRow('main').click({ button: 'right' });
+  await page.locator('.menu').waitFor();
+  const currentCannot = await menuItem('Switch to the branch').isDisabled();
+  await menuItem('Select for compare').click();
+  await branchRow('main').locator('.log-merge.picked').waitFor();
+  const ownMenu = async () => {
+    await branchRow('main').click({ button: 'right' });
+    await page.locator('.menu').waitFor();
+    const labels = await menuLabels();
+    await page.keyboard.press('Escape');
+    return labels;
+  };
+  const menuOfPicked = await ownMenu();
+  await branchRow('fix/batch-limit').click({ button: 'right' });
+  await page.locator('.menu').waitFor();
+  const menuAfterPick = await menuLabels();
+  check(
+    plainMenu === 'Switch to the branch|Select for compare' &&
+      currentCannot &&
+      menuOfPicked === plainMenu &&
+      menuAfterPick ===
+        'Switch to the branch|Select for compare|Compare with main' &&
+      (await branchNames()).startsWith('main [current,compare]|'),
+    'the menu of a branch switches to it or selects it for compare, and every other branch can then be compared with the selected one',
+    `${plainMenu} / ${currentCannot} / ${menuOfPicked} / ${menuAfterPick} / ${await branchNames()}`,
+  );
+
+  // The comparison lists the files that differ, in place of the branches.
+  await menuItem('Compare with main').click();
+  await changeRow('quota.go').waitFor();
+  const backToBranches = page.getByRole('button', {
+    name: 'Back to the branches',
+  });
+  check(
+    (await branchRows.count()) === 0 &&
+      (await changeNames()) === 'diffs/|  price.go M|  quota.go A|go.mod D' &&
+      (await page.locator('.changes-what').innerText())
+        .replace(/\s+/g, ' ')
+        .trim() === 'main → fix/batch-limit' &&
+      (await page.locator('.changes-count').innerText()).trim() === '3 files' &&
+      (await backToBranches.count()) === 1 &&
+      (await sidebarTop('.changes-tree')) === topOfTree,
+    'comparing two branches lists the files that differ, with a button that goes back to the branches',
+    `${await changeNames()} / ${await page.locator('.changes-what').innerText()}`,
+  );
+
+  // A file of the comparison opens a change tab with the version of each
+  // branch.
+  await changeRow('quota.go').click();
+  await page.locator('.diff-line.added').first().waitFor();
+  const comparedBar = await barText();
+  const comparedTab = {
+    name: await tabOn.locator('.name').textContent(),
+    where: await tabOn.locator('.where').textContent(),
+    tag: (await page.locator('.crumb-tag').innerText()).trim(),
+    counts: (await page.locator('.diff-counts').innerText()).replace(
+      /\s+/g,
+      ' ',
+    ),
+    selected: (await changeRow('quota.go').getAttribute('class')).includes(
+      'selected',
+    ),
+    explain: await page.getByRole('button', { name: /^Explain/ }).count(),
+  };
+  check(
+    comparedBar === 'main → fix/batch-limit all files · created the file' &&
+      comparedTab.name === 'quota.go' &&
+      comparedTab.where === 'main → fix/batch-limit' &&
+      comparedTab.tag === 'main → fix/batch-limit' &&
+      comparedTab.counts === '+3 −0' &&
+      comparedTab.selected &&
+      comparedTab.explain === 0,
+    'a file of the comparison opens a change tab that names the two branches',
+    `${comparedBar} / ${JSON.stringify(comparedTab)}`,
+  );
+  await shot('12x-branches-compared');
+  await changeRow('price.go').click();
+  await page.locator('.diff-line.removed').first().waitFor();
+  check(
+    (await texts('removed')) === 'const Quota = 10' &&
+      (await texts('added')) === 'const Quota = 20' &&
+      (await barText()) === 'main → fix/batch-limit all files',
+    'a file both branches have is compared with the old version from the first branch and the new version from the second',
+    `${await texts('removed')} / ${await texts('added')} / ${await barText()}`,
+  );
+
+  // The toolbar of a change tab has the button that copies the path.
+  await page.evaluate(() => {
+    navigator.clipboard.writeText = async (text) => {
+      window.__copied = text;
+    };
+  });
+  await page.locator('.toolbar .copy-path').click();
+  await page.locator('.toolbar .copy-path[data-tip="Copied"]').waitFor();
+  check(
+    (await page.evaluate(() => window.__copied)) === 'diffs/price.go' &&
+      (await page.locator('.toolbar .copy-path').count()) === 1,
+    'the copy button in the toolbar of a change tab copies the path of its file',
+    await page.evaluate(() => window.__copied),
+  );
+
+  // The search box finds files of the comparison, and the back button
+  // shows the branches again.
+  await page
+    .getByRole('button', { name: 'Find in the files that differ' })
+    .click();
+  await page.locator('.side-search input').fill('QUOTA');
+  const comparedFound = await changeNames();
+  await page.keyboard.press('Escape');
+  await changeRow('go.mod').waitFor();
+  await backToBranches.click();
+  await branchRows.nth(4).waitFor();
+  check(
+    comparedFound === 'diffs/|  quota.go A' &&
+      (await backToBranches.count()) === 0 &&
+      (await branchNames()).startsWith('main [current,compare]|'),
+    'the search box finds the files of a comparison, and the back button shows the branches again',
+    `${comparedFound} / ${await branchNames()}`,
+  );
+
+  // The link "all files" of the change tab lists the comparison again,
+  // also from another tab of the sidebar.
+  await filesTab.click();
+  await fileTree.waitFor();
+  await page.locator('.diff-what').getByText('all files').click();
+  await changeRow('quota.go').waitFor();
+  check(
+    (await branchesTab.getAttribute('aria-selected')) === 'true' &&
+      (await changeNames()) === 'diffs/|  price.go M|  quota.go A|go.mod D',
+    'the link "all files" of a compared file lists the comparison in the Branches tab',
+    await changeNames(),
+  );
+  await backToBranches.click();
+  await branchRows.nth(4).waitFor();
+
+  // Switching checks the branch out. The list then has it first, and the
+  // title bar names it.
+  await branchRow('fix/batch-limit').click({ button: 'right' });
+  await menuItem('Switch to the branch').click();
+  await page
+    .locator('.toast', { hasText: 'Switched to fix/batch-limit' })
+    .waitFor();
+  await branchRow('fix/batch-limit').locator('.log-merge').waitFor();
+  check(
+    (await branchNames()).startsWith(
+      'fix/batch-limit [current]|main [compare]|release|',
+    ) &&
+      (await page.locator('.titlebar .title-branch .name').innerText()) ===
+        'fix/batch-limit' &&
+      JSON.stringify(await page.evaluate(() => window.__mockSwitches)) ===
+        JSON.stringify(['refs/heads/fix/batch-limit']),
+    'switching to a branch checks it out, and the list and the title bar show it',
+    `${await branchNames()} / ${JSON.stringify(await page.evaluate(() => window.__mockSwitches))}`,
+  );
+
+  // While git switches, the row says so and no second switch can start.
+  await page.evaluate(() => (window.__mockSwitchDelay = 600));
+  await branchRow('release').click({ button: 'right' });
+  await menuItem('Switch to the branch').click();
+  await branchRow('release')
+    .locator('.log-merge', { hasText: 'switching…' })
+    .waitFor();
+  await branchRow('main').click({ button: 'right' });
+  await page.locator('.menu').waitFor();
+  const secondCannot = await menuItem('Switch to the branch').isDisabled();
+  await page.keyboard.press('Escape');
+  await page.locator('.toast', { hasText: 'Switched to release' }).waitFor();
+  await page.evaluate(() => delete window.__mockSwitchDelay);
+  check(
+    secondCannot && (await branchNames()).startsWith('release [current]|'),
+    'a branch says that git is switching to it, and no other switch can start meanwhile',
+    `${secondCannot} / ${await branchNames()}`,
+  );
+
+  // When git refuses, a dialog shows what git printed, and the branch
+  // stays as it is.
+  const refusal =
+    'error: Your local changes to the following files would be ' +
+    'overwritten by checkout:\n\tdiffs/price.go\nPlease commit your ' +
+    'changes or stash them before you switch branches.\nAborting';
+  await page.evaluate((text) => (window.__mockSwitchFails = text), refusal);
+  await branchRow('main').click({ button: 'right' });
+  await menuItem('Switch to the branch').click();
+  const refused = page.locator('.dialog.prompt');
+  await refused.waitFor();
+  const refusedSays = {
+    title: await refused.locator('h2').textContent(),
+    output: await refused.locator('.prompt-output').textContent(),
+    breaks: await refused
+      .locator('.prompt-output')
+      .evaluate((box) => getComputedStyle(box).whiteSpace),
+  };
+  await refused.getByRole('button', { name: 'OK', exact: true }).click();
+  await refused.waitFor({ state: 'detached' });
+  await page.evaluate(() => delete window.__mockSwitchFails);
+  check(
+    refusedSays.title === 'Git did not switch to main.' &&
+      refusedSays.output === refusal &&
+      refusedSays.breaks === 'pre-wrap' &&
+      (await branchNames()).startsWith('release [current]|'),
+    'when git refuses to switch, a dialog shows what git printed and the branch stays',
+    JSON.stringify(refusedSays),
+  );
+
+  // A remote-tracking branch is switched to as a local branch that
+  // follows it.
+  await branchRow('origin/topic').click({ button: 'right' });
+  await menuItem('Switch to the branch').click();
+  await page
+    .locator('.toast', {
+      hasText: 'Switched to a local branch that follows origin/topic',
+    })
+    .waitFor();
+  check(
+    (await page.evaluate(() => window.__mockSwitches.at(-1))) ===
+      'refs/remotes/origin/topic' &&
+      (await page.locator('.titlebar .title-branch .name').innerText()) ===
+        'topic',
+    'switching to a remote branch checks out a local branch that follows it',
+  );
+  await page.evaluate(() => {
+    delete window.__mockBranches;
+    delete window.__mockGitBranch;
+    delete window.__mockSwitches;
+    window.dispatchEvent(new Event('focus'));
+  });
+  await branchRow('batch-limit').waitFor();
+  // `main` is still the branch that was selected for compare.
+  check(
+    (await branchNames()) ===
+      'main [current,compare]|batch-limit|origin/main [remote]',
+    'the list of branches is read again when git gives another answer',
+    await branchNames(),
+  );
+  // The two change tabs of the comparison are closed with the menu of
+  // each tab, so that the row of file tabs is as it was before. The tab of
+  // `price.go` itself stays.
+  const comparedTabs = page.locator('.file-tab').filter({
+    has: page.locator('.where', { hasText: 'fix/batch-limit' }),
+  });
+  const comparedOpen = await comparedTabs.count();
+  for (let left = comparedOpen; left > 0; left--) {
+    await comparedTabs.first().click({ button: 'right' });
+    await page
+      .locator('.menu .menu-label')
+      .getByText('Close', { exact: true })
+      .click();
+    await page.waitForFunction(
+      (count) =>
+        [...document.querySelectorAll('.file-tab .where')].filter((where) =>
+          where.textContent.includes('fix/batch-limit'),
+        ).length === count,
+      left - 1,
+    );
+  }
+  const ownTabs = await page
+    .locator('.file-tab')
+    .filter({ hasText: 'price.go' })
+    .filter({ hasNot: page.locator('.where') })
+    .count();
+  check(
+    comparedOpen === 2 && ownTabs === 1,
+    'closing the change tabs of a comparison leaves the tab of the file itself',
+    `${comparedOpen} compared, ${ownTabs} of the file`,
+  );
+  await commitsTab.click();
+  await logRows.filter({ hasText: 'Add two prices' }).waitFor();
+
   // ---- the hash in the card about the last change of a line
   // The commit of that card is given a message that is longer than the bar
   // of the diff view is wide.
@@ -13461,28 +13935,28 @@ const words = async (locator) =>
   await page.locator('.tab.source-tab').click();
   await page.locator('.source-line').first().waitFor();
   check(
-    (await page.locator('.side-tabs .side-tab').count()) === 4 &&
-      (await page.locator('.side-tabs .side-tab .ico').count()) === 4 &&
+    (await page.locator('.side-tabs .side-tab').count()) === 5 &&
+      (await page.locator('.side-tabs .side-tab .ico').count()) === 5 &&
       (await page.locator('.side-tabs').innerText()).trim() === '',
-    'the tabs of the sidebar are four icons: files, search, trail and commits',
+    'the tabs of the sidebar are five icons: files, search, trail, commits and branches',
   );
 
-  // The key with Shift and T, C or E opens the Trail, the Commits or the
-  // Files tab.
+  // The key with Shift and T, C, B or E opens the Trail, the Commits, the
+  // Branches or the Files tab.
   const chosenTab = () =>
     page
       .locator('.side-tabs .side-tab[aria-selected="true"]')
       .getAttribute('aria-label');
   const byKey = [];
-  for (const letter of ['t', 'c', 'e']) {
+  for (const letter of ['t', 'c', 'b', 'e']) {
     await page.keyboard.press(`${mod}+Shift+${letter}`);
     await page.waitForTimeout(100);
     byKey.push(await chosenTab());
   }
   check(
-    byKey.join() === 'Trail,Commits,Files' &&
+    byKey.join() === 'Trail,Commits,Branches,Files' &&
       (await page.locator('.dialog').count()) === 0,
-    'the key with Shift and T, C or E opens the Trail, the Commits or the Files tab of the sidebar, and no dialog',
+    'the key with Shift and T, C, B or E opens the Trail, the Commits, the Branches or the Files tab of the sidebar, and no dialog',
     byKey.join(),
   );
 

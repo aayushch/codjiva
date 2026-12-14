@@ -322,6 +322,10 @@ export const tauriApi: Api = {
   gitLog: (skip, limit) => invoke('git_log', { skip, limit }),
   gitBranch: () => invoke('git_branch'),
   gitHead: () => invoke('git_head'),
+  gitBranches: () => invoke('git_branches'),
+  gitCompareBranches: (base, head) =>
+    invoke('git_compare_branches', { base, head }),
+  gitSwitchBranch: (refname) => invoke('git_switch_branch', { refname }),
   navLookup: (relPath, line, column, declaration, shown) =>
     invoke('nav_lookup', { relPath, line, column, declaration, shown }),
   async navReferences(relPath, line, column, onEvent, shown) {

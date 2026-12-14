@@ -11,6 +11,7 @@ import {
   type ArtifactSummary,
   type Bookmark,
   type Changes,
+  type GitBranch,
   type GitEntry,
   type Feedback,
   type FileInfo,
@@ -76,6 +77,7 @@ import {
   type ChangeTab,
   type ShownChange,
 } from '$lib/changes';
+import { branches } from './branches.svelte';
 import { changes } from './changes.svelte';
 import { diffs } from './diffs.svelte';
 import { edits, type EditFile } from './edits.svelte';
@@ -128,10 +130,13 @@ export type Dialog =
   | 'prompt';
 // A question with a few answers, which PromptDialog.svelte shows (see
 // `AppState.choose`). `id` of the answer the user picked is what `choose`
-// returns. The answer with `primary` is the one Enter picks.
+// returns. The answer with `primary` is the one Enter picks. `output` is
+// what a program printed, such as the reason git gives for refusing. The
+// dialog shows it below `text` with its line breaks kept.
 export type Prompt = {
   title: string;
   text: string;
+  output?: string;
   answers: { id: string; label: string; primary?: boolean }[];
 };
 export type Toast = { id: number; kind: 'info' | 'error'; text: string };
@@ -1497,6 +1502,67 @@ class AppState {
   showUncommitted() {
     this.sidebarOpen = true;
     void changes.show(null);
+  }
+
+  // Lists the files that differ between the branches with the full names
+  // `base` and `head` in the Branches tab of the sidebar, and opens the
+  // sidebar.
+  showComparison(base: string, head: string) {
+    this.sidebarOpen = true;
+    changes.tab = 'branches';
+    void branches.compare(base, head);
+  }
+
+  // Checks out `branch` with `git switch`, which changes the files of the
+  // repository on disk. One switch runs at a time.
+  //
+  // Changes that are not saved. The user is first asked what to do with
+  // them (see `settleUnsaved`). "Save" writes the files before git
+  // switches. With "Do not save" the changes stay in the source view, and
+  // a file that the switch changed on disk then has the bar that says so
+  // (`EditFile.diskChanged`). "Cancel" leaves the branch as it is.
+  //
+  // Git decides whether the switch can be made. When it refuses, a dialog
+  // shows what git printed, for example the files with changes that are
+  // not committed and would be overwritten.
+  //
+  // Afterwards git is asked for the changed files and the branch again
+  // (`refreshGit`), so that the title bar and the list of branches show
+  // the branch that is checked out now.
+  async switchBranch(branch: GitBranch) {
+    if (branches.switching) return;
+    const settled = await this.settleUnsaved(
+      [...edits.unsaved],
+      `Switching to ${branch.name} changes files on disk. ` +
+        'Changes that are not saved stay in the editor.',
+    );
+    if (!settled) return;
+    branches.switching = branch.refname;
+    let refused: unknown = null;
+    try {
+      await api.gitSwitchBranch(branch.refname);
+    } catch (error) {
+      refused = error;
+    }
+    branches.switching = null;
+    void this.refreshGit();
+    if (!refused) {
+      if (branch.remote)
+        this.notify(`Switched to a local branch that follows ${branch.name}`);
+      else this.notify(`Switched to ${branch.name}`);
+      return;
+    }
+    const said = (refused as AppError)?.detail;
+    if (!said) {
+      this.fail(refused);
+      return;
+    }
+    await this.choose({
+      title: messageOf(refused),
+      text: 'Git reported:',
+      output: said,
+      answers: [{ id: 'cancel', label: 'OK', primary: true }],
+    });
   }
 
   // Shows the change tab `entry`: what a change did to one file. The tab
@@ -3288,6 +3354,7 @@ class AppState {
       this.diffs = {};
       diffs.reset();
       changes.reset();
+      branches.reset();
       search.reset();
       this.menu = null;
       this.tab = 'visual';
@@ -3350,6 +3417,7 @@ class AppState {
     this.diffs = {};
     diffs.reset();
     changes.reset();
+    branches.reset();
     search.reset();
     this.menu = null;
     this.places = [];

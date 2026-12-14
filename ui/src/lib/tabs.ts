@@ -9,7 +9,13 @@
 // name of a change tab, which starts with `CHANGE_PREFIX`.
 
 import { isView, PIPELINE_PREFIX } from './artifacts';
-import { isChangeTab, partsOfChangeKey, shortHash } from './changes';
+import {
+  branchesOfChangeKey,
+  comparedLabel,
+  isChangeTab,
+  partsOfChangeKey,
+  shortHash,
+} from './changes';
 import type { SessionTab } from './ipc';
 import type { ViewTab } from './state/app.svelte';
 
@@ -186,7 +192,9 @@ export type TabLabel = { name: string; where: string };
 //
 // A change tab has the name of its file, and as `where` the start of the
 // hash of its commit, or "uncommitted" for a change that is not committed.
-// So it can be told from the tab of the file itself.
+// So it can be told from the tab of the file itself. A change tab that
+// shows a file of a comparison of two branches has the names of the two
+// branches as `where`, with an arrow between them.
 export function labelsOf(
   paths: string[],
   pipelineTitles: Record<string, string> = {},
@@ -207,6 +215,9 @@ export function labelsOf(
   return paths.map((path, i) => {
     const name = names[i];
     if (isChangeTab(path)) {
+      const compared = branchesOfChangeKey(path);
+      if (compared)
+        return { name, where: comparedLabel(compared.base, compared.head) };
       const commit = partsOfChangeKey(path).commit;
       return { name, where: commit ? shortHash(commit) : 'uncommitted' };
     }

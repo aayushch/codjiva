@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { shortHash } from '$lib/changes';
+  import { comparedLabel, shortHash } from '$lib/changes';
   import { FILE_KINDS, isView, showsFilm } from '$lib/artifacts';
   import { bookmarkLabel } from '$lib/bookmarks';
   import { counterpartWord } from '$lib/counterpart';
@@ -49,6 +49,11 @@
   // The copy button puts the path inside the workspace on the clipboard, which
   // is the path the bar shows. A right-click on the path opens a menu that
   // can also copy the full path on this computer.
+  //
+  // A change tab (`app.selectedChange`) has the copy button as well, after
+  // the path of its file. It copies the path the bar shows, which is the
+  // path from the workspace folder. For a file of the repository that is
+  // outside the workspace folder, that path starts with `../`.
   //
   // Header and source file. For a C or C++ header and for a C or C++ source
   // file, a button after the copy button goes to the other file of the two
@@ -196,13 +201,29 @@
     },
   ];
 
+  // What the bar says after the path of a change tab: which change the tab
+  // shows.
+  //   - For a file of a comparison of two branches, it is the names of the
+  //     two branches with an arrow between them.
+  //   - For a file of a commit, it is "at" and the start of the hash.
+  //   - For a file with changes that are not committed, it is "uncommitted".
+  const changeTag = $derived.by(() => {
+    const shown = app.selectedChange;
+    if (!shown) return '';
+    if (shown.compare)
+      return comparedLabel(shown.compare.base.name, shown.compare.head.name);
+    if (shown.commit) return `at ${shortHash(shown.commit)}`;
+    return 'uncommitted';
+  });
+
   // True for a moment after the copy button was pressed. The button shows a
   // tick meanwhile, in place of its icon.
   let copied = $state(false);
   let copiedTimer: ReturnType<typeof setTimeout> | undefined;
-  async function copyShownPath() {
-    if (!app.selected) return;
-    if (!(await app.copyPath(app.selected, false, false))) return;
+  // Copies `path`, which is the path the bar shows, and shows the tick.
+  async function copyShownPath(path: string | null) {
+    if (!path) return;
+    if (!(await app.copyPath(path, false, false))) return;
     copied = true;
     clearTimeout(copiedTimer);
     copiedTimer = setTimeout(() => (copied = false), 1500);
@@ -427,9 +448,14 @@
         >{names[names.length - 1]}</b
       ></span
     >
-    <span class="crumb-tag"
-      >{shown.commit ? `at ${shortHash(shown.commit)}` : 'uncommitted'}</span
+    <button
+      class="tb-btn copy-path"
+      data-tip={copied ? 'Copied' : 'Copy the path'}
+      aria-label="Copy the path"
+      onclick={() => copyShownPath(shown.file.path)}
+      ><Icon name={copied ? 'check' : 'copy'} size={14} /></button
     >
+    <span class="crumb-tag">{changeTag}</span>
     <span class="spacer"></span>
     <span class="tabs">
       <button
@@ -469,7 +495,7 @@
       class="tb-btn copy-path"
       data-tip={copied ? 'Copied' : 'Copy the path'}
       aria-label="Copy the path"
-      onclick={copyShownPath}
+      onclick={() => copyShownPath(app.selected)}
       ><Icon name={copied ? 'check' : 'copy'} size={14} /></button
     >
     {#if switchesTo}

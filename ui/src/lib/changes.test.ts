@@ -1,14 +1,26 @@
 import { describe, expect, it } from 'vitest';
 import {
+  branchesOfChangeKey,
+  branchName,
   changeKey,
   changeNote,
   changeRows,
+  comparedLabel,
+  compareKey,
+  compareTabOf,
+  matchingBranches,
   matchingCommits,
   matchingFiles,
   partsOfChangeKey,
+  shownChangeOfTab,
   type ChangeRow,
 } from './changes';
-import type { GitChangedFile, GitStatus } from './ipc';
+import type {
+  GitBranch,
+  GitChangedFile,
+  GitComparison,
+  GitStatus,
+} from './ipc';
 
 const file = (
   path: string,
@@ -176,5 +188,96 @@ describe('the words of a search box', () => {
     expect(paths('storage')).toEqual(['internal/orders/store.go']);
     expect(paths('app')).toEqual(['web/app.ts']);
     expect(paths('nothing')).toEqual([]);
+  });
+});
+
+describe('a comparison of two branches', () => {
+  const tip = (refname: string, commit: string) => ({
+    refname,
+    name: branchName(refname),
+    commit,
+  });
+  const compared: GitComparison = {
+    base: tip('refs/heads/main', 'a'.repeat(40)),
+    head: tip('refs/remotes/origin/fix/batch-limit', 'b'.repeat(40)),
+    files: [file('internal/orders/limiter.go')],
+  };
+
+  it('shows the name of a branch without the start of its full name', () => {
+    expect(branchName('refs/heads/main')).toBe('main');
+    expect(branchName('refs/heads/fix/batch-limit')).toBe('fix/batch-limit');
+    expect(branchName('refs/remotes/origin/main')).toBe('origin/main');
+  });
+
+  it('names the tab of a file after both branches and the path', () => {
+    const key = compareKey(
+      'refs/heads/main',
+      'refs/remotes/origin/fix/batch-limit',
+      'internal/orders/limiter.go',
+    );
+    expect(partsOfChangeKey(key).path).toBe('internal/orders/limiter.go');
+    expect(branchesOfChangeKey(key)).toEqual({
+      base: 'main',
+      head: 'origin/fix/batch-limit',
+    });
+    expect(comparedLabel('main', 'origin/fix/batch-limit')).toBe(
+      'main → origin/fix/batch-limit',
+    );
+  });
+
+  it('tells its tab from the tab of a commit and of what is not committed', () => {
+    const hash = 'c'.repeat(40);
+    expect(branchesOfChangeKey(changeKey(hash, 'a.go'))).toBeNull();
+    expect(branchesOfChangeKey(changeKey(null, 'a.go'))).toBeNull();
+  });
+
+  it('makes a change tab that belongs to no single commit', () => {
+    const tab = compareTabOf(compared, compared.files[0]);
+    expect(tab.key).toBe(
+      'change:refs/heads/main..refs/remotes/origin/fix/batch-limit:' +
+        'internal/orders/limiter.go',
+    );
+    expect(tab.commit).toBeNull();
+    expect(tab.compare?.base.name).toBe('main');
+    expect(tab.compare?.head.name).toBe('origin/fix/batch-limit');
+    const shown = shownChangeOfTab(tab);
+    expect(shown.whole).toBeNull();
+    expect(shown.file.path).toBe('internal/orders/limiter.go');
+    expect(shown.file.commit).toBeUndefined();
+  });
+
+  it('finds a branch by its name or by the author of its newest commit', () => {
+    const branch = (
+      name: string,
+      author: string,
+      remote = false,
+    ): GitBranch => ({
+      refname: (remote ? 'refs/remotes/' : 'refs/heads/') + name,
+      name,
+      remote,
+      current: name === 'main',
+      commit: 'a'.repeat(40),
+      time: 0,
+      author,
+      summary: 'Add the prices',
+    });
+    const all = [
+      branch('main', 'Ada Writer'),
+      branch('fix/batch-limit', 'Bo Reader'),
+      branch('origin/main', 'Ada Writer', true),
+    ];
+    const names = (query: string) =>
+      matchingBranches(all, query).map((one) => one.name);
+    expect(names('MAIN')).toEqual(['main', 'origin/main']);
+    expect(names('origin main')).toEqual(['origin/main']);
+    expect(names('batch fix')).toEqual(['fix/batch-limit']);
+    expect(names('ADA')).toEqual(['main', 'origin/main']);
+    expect(names('reader')).toEqual(['fix/batch-limit']);
+    // A word of the name and a word of the author can be combined.
+    expect(names('origin writer')).toEqual(['origin/main']);
+    expect(names('origin reader')).toEqual([]);
+    // The message of the newest commit is not looked at.
+    expect(names('prices')).toEqual([]);
+    expect(names('  ')).toHaveLength(3);
   });
 });

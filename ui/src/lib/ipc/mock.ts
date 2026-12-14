@@ -42,6 +42,7 @@ import type {
   FollowedLines,
   FileContent,
   GitChange,
+  GitBranch,
   GitChangedFile,
   GitEntry,
   GitHunk,
@@ -1130,13 +1131,82 @@ function mockChangedFile(
   };
 }
 
+// A branch of the mock workspace.
+//   - `name` is the name the interface shows, such as `main` or
+//     `origin/main`, and `remote` is true for a remote-tracking branch.
+//   - `commit`, `time`, `author` and `summary` describe its newest commit.
+//   - `files` holds the files the branch has otherwise than the mock
+//     workspace has them, by path: the text the file has on the branch, or
+//     null for a file the branch does not have. Every file that is not in
+//     `files` is on the branch as it is in the mock workspace.
+type MockBranch = {
+  name: string;
+  remote?: boolean;
+  commit: string;
+  time: number;
+  author: string;
+  summary: string;
+  files?: Record<string, string | null>;
+};
+
+// The branches of the mock workspace, in the order `gitBranches` lists
+// them. The end-to-end test gives the workspace other branches by putting
+// them in `window.__mockBranches`. Otherwise there are three.
+//   - `main` has the files of the mock workspace.
+//   - `batch-limit` changes one file, adds one and does not have one.
+//   - `origin/main` is at the commit of `main`.
+function mockBranches(): MockBranch[] {
+  const given: MockBranch[] | undefined = (window as any).__mockBranches;
+  if (given) return given;
+  const now = Math.floor(Date.now() / 1000);
+  const main = {
+    commit: 'ba5e' + '0'.repeat(35) + '1',
+    time: now - 2 * 86_400,
+    author: 'Ada Writer',
+    summary: 'Refuse an order when the batch is full',
+  };
+  return [
+    { name: 'main', ...main },
+    {
+      name: 'batch-limit',
+      commit: 'ba5e' + '0'.repeat(35) + '2',
+      time: now - 3600,
+      author: 'Ben Reader',
+      summary: 'Limit the orders of one customer',
+      files: {
+        'internal/orders/limiter.go': (
+          FILES['internal/orders/limiter.go'] ?? ''
+        ).replace('return true', 'return l.perCustomer > 0'),
+        'internal/orders/quota.go':
+          'package orders\n\nconst DefaultQuota = 20\n',
+        Makefile: null,
+      },
+    },
+    { name: 'origin/main', remote: true, ...main },
+  ];
+}
+
+// The full name git has for the mock branch `branch`.
+const mockRefname = (branch: MockBranch) =>
+  (branch.remote ? 'refs/remotes/' : 'refs/heads/') + branch.name;
+
+// The text the file at `path` has on the mock branch `branch`, or null
+// when the branch does not have the file.
+function mockBranchText(branch: MockBranch, path: string): string | null {
+  if (branch.files && path in branch.files) return branch.files[path];
+  return FILES[path] ?? null;
+}
+
 // The text of one version of a file of the mock workspace: the file
 // itself for the version on disk, and the text the history has for a
 // commit. `HEAD` is the newest commit, and a hash with `^` is the commit
 // before that one. A commit in `window.__mockGitCommits` has the two texts
-// of each of its files, so they are taken from there.
+// of each of its files, so they are taken from there. The newest commit of
+// a mock branch has the texts of that branch (see `mockBranchText`).
 function mockVersionText(side: GitSide): string {
   if (side.commit == null) return FILES[side.path] ?? '';
+  const branch = mockBranches().find((one) => one.commit === side.commit);
+  if (branch) return mockBranchText(branch, side.path) ?? '';
   const commits = mockHistoryOf(side.path).commits;
   if (side.commit === 'HEAD') return commits[0]?.text ?? '';
   const before = side.commit.endsWith('^');
@@ -2012,6 +2082,110 @@ export const mockApi: Api = {
   // stands for a commit that was made.
   async gitHead() {
     return (window as any).__mockGitLog?.[0]?.commit ?? 'a'.repeat(40);
+  },
+  // The branches of the mock workspace (see `mockBranches`). The branch
+  // that is checked out is the local branch with the name `gitBranch`
+  // gives, and it is listed first.
+  async gitBranches() {
+    const current = (window as any).__mockGitBranch ?? 'main';
+    const branches: GitBranch[] = mockBranches().map((branch) => ({
+      refname: mockRefname(branch),
+      name: branch.name,
+      remote: !!branch.remote,
+      current: !branch.remote && branch.name === current,
+      commit: branch.commit,
+      time: branch.time,
+      author: branch.author,
+      summary: branch.summary,
+    }));
+    const rank = (branch: GitBranch) => {
+      if (branch.current) return 0;
+      return branch.remote ? 2 : 1;
+    };
+    return branches.sort((a, b) => rank(a) - rank(b));
+  },
+  // The files whose text differs between two mock branches, or that only
+  // one of the two has.
+  async gitCompareBranches(base, head) {
+    const branches = mockBranches();
+    const old = branches.find((one) => mockRefname(one) === base);
+    const next = branches.find((one) => mockRefname(one) === head);
+    if (!old || !next)
+      throw fail(
+        'no_such_branch',
+        'Git has no branch with that name any more.',
+      );
+    const paths = new Set([
+      ...Object.keys(FILES),
+      ...Object.keys(old.files ?? {}),
+      ...Object.keys(next.files ?? {}),
+    ]);
+    const files: GitChangedFile[] = [];
+    for (const path of [...paths].sort()) {
+      const before = mockBranchText(old, path);
+      const after = mockBranchText(next, path);
+      if (before === after) continue;
+      let status: GitStatus = 'modified';
+      if (before == null) status = 'added';
+      if (after == null) status = 'deleted';
+      files.push(
+        mockChangedFile(
+          path,
+          status,
+          before == null ? null : { commit: old.commit, path },
+          after == null ? null : { commit: next.commit, path },
+        ),
+      );
+    }
+    const tip = (branch: MockBranch) => ({
+      refname: mockRefname(branch),
+      name: branch.name,
+      commit: branch.commit,
+    });
+    return { base: tip(old), head: tip(next), files };
+  },
+  // Makes the mock branch `refname` the one that is checked out. The files
+  // of the mock workspace stay as they are.
+  //   - A remote-tracking branch such as `origin/topic` checks out the
+  //     branch `topic`, as `git switch --track` makes one. The list of
+  //     branches shows it only when the end-to-end test also adds `topic`
+  //     to `window.__mockBranches`.
+  //   - When the mock workspace already has a local branch of that name,
+  //     the switch fails with the words git prints in that case.
+  //   - The end-to-end test makes the switch fail by putting the text git
+  //     would print in `window.__mockSwitchFails`.
+  //   - It makes the switch take time by putting milliseconds in
+  //     `window.__mockSwitchDelay`.
+  //   - It reads the branches that were switched to in
+  //     `window.__mockSwitches`.
+  async gitSwitchBranch(refname) {
+    const w = window as any;
+    const branch = mockBranches().find((one) => mockRefname(one) === refname);
+    if (!branch)
+      throw fail(
+        'no_such_branch',
+        'Git has no branch with that name any more.',
+      );
+    await sleep(w.__mockSwitchDelay ?? 0);
+    if (w.__mockSwitchFails)
+      throw {
+        ...fail('switch_failed', `Git did not switch to ${branch.name}.`),
+        detail: w.__mockSwitchFails,
+      };
+    let name = branch.name;
+    if (branch.remote) {
+      name = branch.name.split('/').slice(1).join('/');
+      const taken = mockBranches().some(
+        (one) => !one.remote && one.name === name,
+      );
+      if (taken)
+        throw {
+          ...fail('switch_failed', `Git did not switch to ${branch.name}.`),
+          detail: `fatal: a branch named '${name}' already exists`,
+        };
+    }
+    w.__mockSwitches = [...(w.__mockSwitches ?? []), refname];
+    w.__mockGitBranch = name;
   },
   async gitBlame(relPath, line) {
     if (!(relPath in FILES) || relPath.startsWith('nav/')) return null;

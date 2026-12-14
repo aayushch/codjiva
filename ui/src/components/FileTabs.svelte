@@ -191,12 +191,15 @@
     if (path.startsWith(PIPELINE_PREFIX)) return `Pipeline · ${name}`;
     const shown = changes.tabs[path];
     if (!shown) return path;
-    const words = [
-      shown.file.path,
-      shown.commit
-        ? `changed by the commit ${shortHash(shown.commit)}`
-        : 'changes that are not committed',
-    ];
+    // What the tab compares: the two branches of a comparison, the change
+    // of one commit, or the changes that are not committed.
+    let what = 'changes that are not committed';
+    if (shown.commit) what = `changed by the commit ${shortHash(shown.commit)}`;
+    if (shown.compare) {
+      const { base, head } = shown.compare;
+      what = `the branch ${head.name} compared with the branch ${base.name}`;
+    }
+    const words = [shown.file.path, what];
     if (shown.file.status === 'deleted') words.push('deleted');
     return words.join(' · ');
   }

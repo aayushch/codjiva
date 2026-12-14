@@ -220,6 +220,49 @@ export type GitLogEntry = {
 //     `commits`.
 export type GitLog = { branch: string; commits: GitLogEntry[]; more: boolean };
 
+// One branch of the repository, in the Branches tab of the sidebar.
+//   - `refname` is the full name git has for the branch, such as
+//     `refs/heads/main` or `refs/remotes/origin/main`. The commands that
+//     compare two branches and switch to a branch take this name.
+//   - `name` is the name the interface shows: `main` for a local branch,
+//     and `origin/main` for a remote-tracking branch.
+//   - `remote` is true for a remote-tracking branch, which is the copy this
+//     repository keeps of a branch of another repository.
+//   - `current` is true for the branch that is checked out.
+//   - `commit`, `time`, `author` and `summary` describe the newest commit
+//     of the branch: its full hash, when it was committed in seconds since
+//     the start of 1970 in UTC, its author and the first line of its
+//     message.
+export type GitBranch = {
+  refname: string;
+  name: string;
+  remote: boolean;
+  current: boolean;
+  commit: string;
+  time: number;
+  author: string;
+  summary: string;
+};
+
+// One of the two branches of a `GitComparison`: its full name, the name
+// the interface shows, and the full hash of the newest commit it had when
+// the two branches were compared.
+export type GitBranchTip = { refname: string; name: string; commit: string };
+
+// The files that differ between two branches.
+//   - `base` is the branch the files are compared from. Its version of a
+//     file is the old version.
+//   - `head` is the branch the files are compared to. Its version of a file
+//     is the new version.
+//   - `files` are the files that differ, ordered by `path`. A file that
+//     only `head` has counts as added, and a file that only `base` has
+//     counts as deleted.
+export type GitComparison = {
+  base: GitBranchTip;
+  head: GitBranchTip;
+  files: GitChangedFile[];
+};
+
 export type TreeEntry = {
   name: string;
   relPath: string;
@@ -2601,6 +2644,22 @@ export interface Api {
   // The full hash of the commit that is checked out. It is another one
   // after a commit or a checkout. Null when git cannot say.
   gitHead(): Promise<string | null>;
+  // The branches of the repository: the branch that is checked out, then
+  // the other local branches, then the remote-tracking branches. The local
+  // branches and the remote-tracking branches are each ordered by their
+  // newest commit, newest first. Null when git cannot say, for example for
+  // a folder that is not inside a repository.
+  gitBranches(): Promise<GitBranch[] | null>;
+  // The files that differ between the newest commit of the branch `base`
+  // and the newest commit of the branch `head`, as `git diff base head`
+  // lists them. Both are full names (`GitBranch.refname`).
+  gitCompareBranches(base: string, head: string): Promise<GitComparison>;
+  // Checks out the branch with the full name `refname`, which changes the
+  // files of the repository on disk. For a remote-tracking branch, git
+  // makes a local branch that follows it and checks that one out. The
+  // promise is rejected when git refuses, and the error then has what git
+  // printed as its `detail`.
+  gitSwitchBranch(refname: string): Promise<void>;
   // Says what the name at a place of a file is and where it is defined.
   // `declaration` asks for prototypes before bodies. Returns null when there
   // is no name at that place.

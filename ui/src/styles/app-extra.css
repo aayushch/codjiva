@@ -6504,7 +6504,8 @@ button.diff-hash:hover {
   border-left-color: var(--main);
   background: var(--shell-button);
 }
-.commit-log:focus-visible .log-row.cursor {
+.commit-log:focus-visible .log-row.cursor,
+.branch-log:focus-visible .log-row.cursor {
   box-shadow: inset 0 0 0 1px var(--shell-border);
 }
 /* The row of the change whose files the user has just come back from. It
@@ -6553,6 +6554,35 @@ button.diff-hash:hover {
   border-radius: 8px;
   font-size: calc(10px * var(--ui-scale));
   color: var(--shell-text-2);
+}
+
+/* ---------- the list of branches (BranchList.svelte) ----------
+   It uses the rows of the list of commits. The first line of a row is the
+   name of the branch, and the words after the name are drawn as the word
+   "merge" of a commit is. The word "compare", which the branch has that
+   the user selected to compare another branch with, is in the theme's main
+   colour, so that it can be found in a long list. */
+.log-merge.picked {
+  border-color: var(--main);
+  color: var(--main);
+}
+
+/* What a program printed, in a question (PromptDialog.svelte): for
+   example the reason git gives for refusing to switch to a branch. Its
+   line breaks are kept, and a long text scrolls inside the box. */
+.prompt-output {
+  max-height: 40vh;
+  margin: 0 0 14px;
+  padding: 8px 10px;
+  overflow: auto;
+  border: 1px solid var(--shell-border-soft);
+  border-radius: var(--radius-m);
+  background: var(--chip);
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: calc(12px * var(--ui-scale));
+  white-space: pre-wrap;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 /* ---------- finding text in the files (SearchPanel.svelte) ----------

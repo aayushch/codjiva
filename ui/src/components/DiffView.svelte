@@ -17,7 +17,12 @@
   import type { ChangeLines } from '$lib/ipc';
   import { discuss } from '$lib/state/discuss.svelte';
   import { agoOf } from '$lib/blame';
-  import { changeNote, shortHash, type ChangeTab } from '$lib/changes';
+  import {
+    changeNote,
+    comparedLabel,
+    shortHash,
+    type ChangeTab,
+  } from '$lib/changes';
   import { highlightLines, linesOf, plainLines } from '$lib/highlight';
   import { markColumns, partsOfLine, type Columns } from '$lib/mark-html';
   import { hasPrototypes, importAt, wordAt } from '$lib/nav';
@@ -49,8 +54,9 @@
   //     after the older change and the file after the change on screen.
   //
   // A change tab. `entry` is what the tab shows (see `ChangeTab` in
-  // $lib/changes): one file of a commit, or one file with changes that are
-  // not committed. The two versions are `entry.file.old` and
+  // $lib/changes): one file of a commit, one file with changes that are
+  // not committed, or one file that differs between two branches
+  // (`entry.compare`). The two versions are `entry.file.old` and
   // `entry.file.new`. One of them is null for a file the change created or
   // deleted. The file need not be in the workspace, so `diffs` and
   // `relPath` are not used.
@@ -65,6 +71,10 @@
   //     has no title and two links, one for each version. For changes that
   //     are not committed the link is "all files", which lists every file
   //     that has such changes. The link always has its full width.
+  //     For a file that differs between two branches, the title is the
+  //     names of the two branches with an arrow between them, and the link
+  //     is "all files", which lists every file that differs between them
+  //     in the Branches tab of the sidebar.
   //   - The rest: the author, the age and what else is known, such as an
   //     earlier name of the file. It is cut short after the title is.
   // While the pointer is over a title or a rest that is cut short, a box
@@ -1040,9 +1050,23 @@
   //     disk, which is shown as the word "Uncommitted" and is not a link.
   //   - `pending` is true for changes that are not committed. The bar then
   //     has the link "all files".
+  //   - `compared` is the two branches, for a file that differs between
+  //     two branches, and otherwise null. The bar then has the link "all
+  //     files" as well, which lists the files that differ between them.
   //   - `rest` is the text after the links.
   //   - `more` is the rest of the commit message, or an empty text.
   const what = $derived.by(() => {
+    if (entry?.compare) {
+      const { base, head } = entry.compare;
+      return {
+        title: comparedLabel(base.name, head.name),
+        commits: [],
+        pending: false,
+        compared: entry.compare,
+        rest: changeNote(entry.file),
+        more: '',
+      };
+    }
     if (entry) {
       const note = changeNote(entry.file);
       return {
@@ -1051,6 +1075,7 @@
           : 'Uncommitted changes',
         commits: entry.commit ? [entry.commit] : [],
         pending: !entry.commit,
+        compared: null,
         rest: [
           entry.commit ? `${entry.author} · ${agoOf(entry.time, now())}` : '',
           note,
@@ -1066,6 +1091,7 @@
         title: '',
         commits: [base.commit, change.commit],
         pending: false,
+        compared: null,
         rest:
           `${compareDetail(diffs.changes, diffs.index, diffs.baseIndex)} · ` +
           `from “${changeTitle(base)}” to “${changeTitle(change)}”` +
@@ -1082,6 +1108,7 @@
       title: changeTitle(change),
       commits: change.commit ? [change.commit] : [],
       pending: !change.commit,
+      compared: null,
       rest: change.commit
         ? `${change.author} · ${agoOf(change.time, now())}` +
           (change.old ? renamed : ' · created the file')
@@ -1149,6 +1176,15 @@
             class="diff-hash words tip-start"
             data-tip="List every file with uncommitted changes"
             onclick={() => app.showUncommitted()}>all files</button
+          >
+        {/if}
+        {#if what.compared}
+          {@const { base, head } = what.compared}
+          <button
+            class="diff-hash words tip-start"
+            data-tip="List every file that differs between these branches"
+            onclick={() => app.showComparison(base.refname, head.refname)}
+            >all files</button
           >
         {/if}
         {#if what.rest}

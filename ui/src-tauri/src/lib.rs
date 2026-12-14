@@ -13,6 +13,7 @@ mod artifacts;
 mod blame;
 mod capture;
 mod format;
+mod git_branches;
 mod git_diff;
 mod git_status;
 mod jobs;
@@ -1061,6 +1062,9 @@ pub fn run() {
             git_diff::git_log,
             git_diff::git_branch,
             git_diff::git_head,
+            git_branches::git_branches,
+            git_branches::git_compare_branches,
+            git_branches::git_switch_branch,
             nav::nav_lookup,
             nav::nav_references,
             nav::nav_lookup_version,

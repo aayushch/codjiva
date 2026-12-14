@@ -277,6 +277,14 @@ describe('a change tab', () => {
     ]);
   });
 
+  it('is named by the two branches when it compares two branches', () => {
+    expect(
+      labelsOf([
+        'change:refs/heads/main..refs/remotes/origin/topic:web/app.ts',
+      ]),
+    ).toEqual([{ name: 'app.ts', where: 'main → origin/topic' }]);
+  });
+
   it('does not make the tab of the file itself show its folder', () => {
     expect(
       labelsOf(['internal/orders/handler.go', `change:${hash}:handler.go`]),

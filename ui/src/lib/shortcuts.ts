@@ -108,6 +108,7 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
       command('Show the files in the sidebar', '⇧E'),
       command('Show the trail in the sidebar', '⇧T'),
       command('Show the commits in the sidebar', '⇧C'),
+      command('Show the branches in the sidebar', '⇧B'),
       command('Show or hide the inspector', '⌥0'),
       command('Show or hide the job panel', '⇧Y'),
       {

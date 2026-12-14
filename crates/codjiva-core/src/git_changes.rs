@@ -115,19 +115,22 @@ fn highlighter_of(path: &str) -> String {
         .unwrap_or_default()
 }
 
-/// Reads the output of `git diff --name-status -z` for the commit with the
-/// hash `commit`.
+/// Reads the output of `git diff --name-status -z` for two commits. `old`
+/// names the commit the files are compared from and `new` the commit they
+/// are compared to, each as `Side::commit` writes a commit. They become
+/// the `commit` of the old and of the new version of every file.
 ///
 /// The output is a list of fields that each end with a NUL byte. The first
 /// field of a file is its status: a letter, and for a renamed or copied
 /// file a number after it. The next field is the path of the file from the
 /// root of the repository. A renamed or copied file has two paths, the
 /// earlier one first.
-fn parse_names(
+pub(crate) fn parse_names(
     ws: &Workspace,
     output: &str,
     prefix: &str,
-    commit: &str,
+    old: &str,
+    new: &str,
 ) -> Vec<ChangedFile> {
     let mut files = Vec::new();
     let mut fields = output.split('\0');
@@ -159,11 +162,11 @@ fn parse_names(
             from: renamed.then(|| shown_path(prefix, before)),
             status,
             old: (status != FileStatus::Added).then(|| Side {
-                commit: Some(format!("{commit}^")),
+                commit: Some(old.to_string()),
                 path: before.to_string(),
             }),
             new: (status != FileStatus::Deleted).then(|| Side {
-                commit: Some(commit.to_string()),
+                commit: Some(new.to_string()),
                 path: path.to_string(),
             }),
             file: file_on_disk(ws, prefix, path),
@@ -175,7 +178,7 @@ fn parse_names(
 }
 
 /// True for the full hash of a commit: 40 digits of base 16.
-fn is_hash(text: &str) -> bool {
+pub(crate) fn is_hash(text: &str) -> bool {
     text.len() == 40 && text.chars().all(|c| c.is_ascii_hexdigit())
 }
 
@@ -243,7 +246,7 @@ pub fn of_commit(ws: &Workspace, commit: &str) -> Result<ChangeSet> {
         time,
         summary,
         body,
-        files: parse_names(ws, &names, prefix, commit),
+        files: parse_names(ws, &names, prefix, &before, commit),
     })
 }
 

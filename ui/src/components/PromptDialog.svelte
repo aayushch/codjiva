@@ -6,6 +6,11 @@
   // and `app.dialog`, and App.svelte renders this component while
   // `app.dialog` is "prompt".
   //
+  // A question can come with what a program printed (`prompt.output`),
+  // such as the reason git gives for refusing to switch to a branch. It is
+  // shown below the text of the question, in the font of code and with its
+  // line breaks kept.
+  //
   // A click on an answer gives `app.answerPrompt` the `id` of that answer.
   // Enter picks the answer with `primary`, which has the keyboard focus
   // when the dialog opens. Escape closes the dialog (App.svelte does that
@@ -32,6 +37,7 @@
     >
       <h2 id="prompt-title">{prompt.title}</h2>
       <p class="lead" id="prompt-text">{prompt.text}</p>
+      {#if prompt.output}<pre class="prompt-output">{prompt.output}</pre>{/if}
       <div class="foot">
         {#each prompt.answers as answer (answer.id)}
           <button

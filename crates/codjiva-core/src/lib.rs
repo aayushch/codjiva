@@ -14,6 +14,7 @@ pub mod entries;
 pub mod env;
 pub mod error;
 pub mod format;
+pub mod git_branches;
 pub mod git_changes;
 pub mod git_diff;
 pub mod git_status;
