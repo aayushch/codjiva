@@ -30,10 +30,10 @@
   } from '$lib/state/app.svelte';
   import AnimateDialog from './components/AnimateDialog.svelte';
   import ChangesPanel from './components/ChangesPanel.svelte';
-  import ChangeTalk from './components/ChangeTalk.svelte';
   import BranchChanges from './components/BranchChanges.svelte';
   import BranchList from './components/BranchList.svelte';
   import CommitList from './components/CommitList.svelte';
+  import DiscussionsDialog from './components/DiscussionsDialog.svelte';
   import SideSearch from './components/SideSearch.svelte';
   import ComposeDialog from './components/ComposeDialog.svelte';
   import LogCommandDialog from './components/LogCommandDialog.svelte';
@@ -534,6 +534,25 @@
       changes.tab = tab;
       return;
     }
+    // The key with D lists every discussion in a dialog
+    // (DiscussionsDialog.svelte), and closes that dialog when it is open.
+    // It also works while the dialog that goes to a file by name or the
+    // dialog of the trail is open, and takes its place.
+    //   - On macOS the key is Command with D.
+    //   - Elsewhere it is Control and Shift with D, because Control with D
+    //     is a key of the Vim keys there, which scrolls half a page down.
+    const onMac = app.info?.platform === 'macos';
+    const withCommand = event.metaKey && !event.shiftKey;
+    const withControlShift = event.ctrlKey && event.shiftKey;
+    const discussionsKey = onMac ? withCommand : withControlShift;
+    if (key === 'd' && app.workspace && !event.altKey && discussionsKey) {
+      const takesPlace = app.dialog === 'quickopen' || app.dialog === 'trail';
+      if (app.dialog === 'discussions') app.dialog = null;
+      else if (!app.dialog || takesPlace) app.dialog = 'discussions';
+      else return;
+      event.preventDefault();
+      return;
+    }
     // The key with E lists the code trail in a dialog (TrailDialog.svelte),
     // and closes that dialog when it is open. It also works while the
     // dialog that goes to a file by name is open, and takes its place. On
@@ -944,9 +963,7 @@
   </main>
 
   {#if showInspector}
-    {#if app.changeShown}
-      <ChangeTalk />
-    {:else if app.sourceShown}
+    {#if app.changeShown || app.sourceShown}
       <SourcePanel />
     {:else}
       <Inspector />
@@ -985,6 +1002,7 @@
 
 {#if app.dialog === 'quickopen'}<QuickOpen />{/if}
 {#if app.dialog === 'trail'}<TrailDialog />{/if}
+{#if app.dialog === 'discussions'}<DiscussionsDialog />{/if}
 {#if app.dialog === 'settings'}<Settings />{/if}
 {#if app.dialog === 'gitignore'}<GitignorePrompt />{/if}
 {#if app.dialog === 'instructions'}<InstructionsDialog />{/if}

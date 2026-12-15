@@ -1824,6 +1824,28 @@ button.log-command:hover {
   color: var(--ink);
   padding-right: 24px;
 }
+/* An empty box at the start of the code of each line, as tall as the row
+   and without width. It has nothing to show. It is there for the engine of
+   the app's window on macOS, the WebKit of the system.
+
+   The letters of a line are less tall than the row, so about one pixel of
+   the row above the letters and one below them is empty. When a selection
+   comes into a line from the line above it, that engine fills the empty
+   pixel at the top with the colour of the selection, over the whole width
+   of `.source-text`. In the last selected line this was seen as a thin
+   line that went on after the end of the selection, to the end of the
+   code. With a box that is as tall as the row, the line of text has no
+   empty pixel above or below it, and nothing is filled.
+
+   The box takes no width, so the code and its tab stops are where they
+   are without it. It is generated content, so it is no element of the
+   page and no part of what the user selects and copies. */
+.source-text::before {
+  content: '';
+  display: inline-block;
+  height: var(--source-line-height, 20px);
+  vertical-align: top;
+}
 /* The marks for spaces, tabs and line endings in the source view and the
    diff view (lib/whitespace.ts). Each mark is generated content of a span,
    so it is never part of the text the user selects and copies.
@@ -2474,6 +2496,12 @@ button.log-command:hover {
   font: inherit;
   color: var(--ink);
   text-align: left;
+}
+/* A row of the list of discussions (DiscussionsDialog.svelte) has a
+   fourth piece: the word at its right end that says what the discussion is
+   about. */
+.discussion-pick .quick-row {
+  grid-template-columns: 16px fit-content(60%) minmax(0, 1fr) auto;
 }
 .quick-row.on {
   background: var(--shell-button);
@@ -3532,6 +3560,19 @@ button.log-command:hover {
   height: 5px;
   margin: 0 1.5px;
   opacity: 0.6;
+}
+/* The speech bubble of a file that has a discussion, in the file tree
+   (FileTree.svelte). It is at the right end of the row, in front of the
+   dot of a visual. The bubble of a folder that only leads to such a file
+   is smaller and paler (`inside`), as the dot of such a folder is. */
+.row .talk-mark {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  color: var(--accent);
+}
+.row .talk-mark.inside {
+  opacity: 0.55;
 }
 
 /* What git says about a file, in the file tree. The row has the attribute
@@ -5049,6 +5090,15 @@ button.outline-fold:hover {
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+/* Beside a diff the pinned discussions are listed above the discussion
+   about the change (ScopePanel.svelte). The list is only as tall as its
+   rows, and a line separates it from what follows. */
+.scope-list.pinned-only {
+  flex: none;
+  margin-bottom: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--shell-border-soft);
+}
 .scope-list .scope-row.pinned + :not(.pinned) {
   margin-top: 6px;
   border-top: 1px solid var(--shell-border-soft);
@@ -5437,22 +5487,6 @@ button.outline-fold:hover {
   -webkit-user-select: none;
   cursor: default;
 }
-/* While a selection of several lines covers the line of the text, in an
-   engine that draws a selection up to the right edge of each line (see
-   `blameInSelection` in SourceView.svelte). The text and everything to its
-   right get the colour of the selection (`::selection` in app-shell.css).
-   The shadow gives the colour in every direction, and the clip keeps it to
-   the height of the line and to the right of the code. The code of a line
-   has 24 pixels of empty room after it (`.source-text`), which a selection
-   does not colour. The negative margin puts the start of this element over
-   that room, and the wider padding keeps the words where they are. */
-.source-blame.in-selection {
-  margin-left: -24px;
-  padding-left: calc(4ch + 24px);
-  background: color-mix(in srgb, var(--main) 35%, transparent);
-  box-shadow: 0 0 0 100vmax color-mix(in srgb, var(--main) 35%, transparent);
-  clip-path: inset(0 -100vmax 0 0);
-}
 /* The card with the whole commit, shown while the pointer is over that text
    or over the card. It is placed in the window, not in the code, so the
    edges of the source view do not cut it off. */
@@ -5594,22 +5628,45 @@ button.outline-fold:hover {
   background: color-mix(in srgb, var(--main) 14%, transparent);
   box-shadow: inset 3px 0 0 var(--main);
 }
-/* The bar that offers to discuss or visualise the selected lines. SourceView
-   sets `left` and `top` to a point near the end of the selection. Its
-   position is fixed to the window, so that it is not cut off by the edge of
-   the code. */
+/* The bar that offers to discuss or visualise the selected lines, in the
+   source view and in the diff view. The component sets `right` and `top`,
+   which put the bar at the right edge of the code and level with the first
+   selected line (see lib/select-bar.ts). Its position is fixed to the
+   window, so that it is not cut off by the edge of the code.
+
+   The bar is about as tall as one line of code, so that it hides little.
+   Its height is `BAR_HEIGHT` in lib/select-bar.ts: buttons of 22 pixels, 2
+   pixels of padding above and below, and the border. */
 .select-bar {
   position: fixed;
   z-index: 20;
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 5px 6px 5px 10px;
+  gap: 4px;
+  padding: 2px 3px 2px 8px;
   border: 1px solid var(--shell-border);
-  border-radius: 8px;
+  border-radius: 6px;
   background: var(--shell-bar);
-  box-shadow: 0 6px 18px var(--drop);
-  font-size: calc(12px * var(--ui-scale));
+  box-shadow: 0 4px 12px var(--drop);
+  font-size: calc(11px * var(--ui-scale));
+}
+/* The buttons of the bar are lower and narrower than the buttons of a
+   dialog (`.btn.small`). The "Discuss" button has an outline in the
+   theme's main colour and no fill, so that the bar does not draw the eye
+   away from the code. */
+.select-bar .btn.small {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 5px;
+  font-size: inherit;
+}
+.select-bar .btn.primary {
+  background: none;
+  color: var(--main);
+  border-color: color-mix(in srgb, var(--main) 55%, transparent);
+}
+.select-bar .btn.primary:hover {
+  background: color-mix(in srgb, var(--main) 14%, transparent);
 }
 .select-bar .what {
   max-width: 180px;
@@ -5623,12 +5680,12 @@ button.outline-fold:hover {
 .select-bar .seg {
   display: flex;
   border: 1px solid var(--shell-border);
-  border-radius: 6px;
+  border-radius: 5px;
   overflow: hidden;
 }
 .select-bar .seg button {
   max-width: 150px;
-  padding: 3px 8px;
+  padding: 2px 6px;
   border: 0;
   background: none;
   font: inherit;
@@ -6375,6 +6432,22 @@ button.diff-hash:hover {
 .changes-count {
   flex: none;
 }
+/* The two buttons in the foot of the list of the files that differ between
+   two branches (BranchChanges.svelte). They are lower than the foot, so
+   the foot keeps its height. */
+.changes-foot .tb-btn {
+  flex: none;
+  width: 20px;
+  height: 20px;
+}
+/* In that foot the names of the two branches are only as wide as their
+   text, so that the button that exchanges the two branches is directly
+   after them. The names are still cut short with dots where the sidebar is
+   too narrow. The empty room that is left is between that button and the
+   controls at the right end (the element with the class `grow`). */
+.changes-foot.compared .changes-what {
+  flex: 0 1 auto;
+}
 /* The box with everything about the commit, shown above the foot while the
    pointer is over the foot. ChangesPanel.svelte gives it its place in the
    window. It does not take the pointer. */
@@ -6563,8 +6636,31 @@ button.diff-hash:hover {
    the user selected to compare another branch with, is in the theme's main
    colour, so that it can be found in a long list. */
 .log-merge.picked {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding-right: 2px;
   border-color: var(--main);
   color: var(--main);
+}
+/* The button with a cross after the word "compare", which takes the choice
+   of that branch back. It is as tall as the word, so the row and the word
+   keep their height. */
+.log-merge.picked .unpick {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  font-size: calc(8px * var(--ui-scale));
+  line-height: 12px;
+  color: inherit;
+  cursor: pointer;
+}
+.log-merge.picked .unpick:hover {
+  background: color-mix(in srgb, var(--main) 25%, transparent);
 }
 
 /* What a program printed, in a question (PromptDialog.svelte): for

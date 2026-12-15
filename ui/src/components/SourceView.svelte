@@ -21,6 +21,7 @@
   import { columnsIn, hoverBlocks, prefixAt, type HoverBlock } from '$lib/lsp';
   import { inspect, inspectLabel } from '$lib/inspect';
   import { largeFiles } from '$lib/large-files.svelte';
+  import { selectBarPlace, type BarPlace } from '$lib/select-bar';
   import { sourceCache, type KeptSource } from '$lib/source-cache';
   import {
     endingsOf,
@@ -996,14 +997,16 @@
     return start != null && end != null ? [start, end] : null;
   }
 
-  // Called when the pointer is released after a press in the code. If text
-  // is selected now, the selected lines become `discuss.selection`, and the
-  // bar that offers to discuss or visualise them appears at the pointer.
+  // Called a moment after the pointer is released after a press in the
+  // code (see the `mouseup` handler of the window). If text is selected
+  // now, the selected lines become `discuss.selection`, and the bar that
+  // offers to discuss or visualise them appears at the right edge of the
+  // code (`barPlaceFor`). If no text is selected, the bar is removed.
   //
   // A selection inside one line counts only when it covers at least half of
   // the line's code, so that a word that was selected to copy it does not
   // bring the bar up.
-  function onSelected(event: MouseEvent) {
+  function onSelected() {
     const selection = window.getSelection();
     if (!selection || selection.isCollapsed || !selection.rangeCount)
       return discuss.clearSelection();
@@ -1016,27 +1019,32 @@
         (code()[start - 1] ?? '').trim().length / 2
     )
       return discuss.clearSelection();
-    // The bar is placed at the pointer, but inside the code, for a drag
-    // that ended outside it.
-    const box = viewport?.getBoundingClientRect();
-    const x = box
-      ? Math.min(Math.max(event.clientX, box.left), box.right - 40)
-      : event.clientX;
-    const y = box
-      ? Math.min(Math.max(event.clientY, box.top), box.bottom - 20)
-      : event.clientY;
     // The core finds the definition around the lines in the saved file.
     discuss.select(
       relPath,
       edits.savedLineNear(relPath, start),
       edits.savedLineNear(relPath, end),
-      x,
-      y,
+      barPlaceFor(start),
     );
   }
 
+  // Where the bar belongs for a selection whose first line is line `first`
+  // of the text on screen: at the right edge of the code and level with
+  // that line (see $lib/select-bar). The scroll bar of the view is at that
+  // edge, and the bar is put to the left of it.
+  function barPlaceFor(first: number): BarPlace {
+    const code = viewport?.getBoundingClientRect() ?? {
+      top: 0,
+      right: window.innerWidth,
+      bottom: window.innerHeight,
+    };
+    const row = rows?.querySelector(`.source-line[data-line="${first}"]`);
+    const lineTop = row?.getBoundingClientRect().top ?? null;
+    return selectBarPlace(code, lineTop, window.innerWidth, barWidth);
+  }
+
   // The selection as the bar shows it: the scope its buttons act on, and
-  // where the bar is. The bar is kept inside the window.
+  // where the bar is.
   const picked = $derived.by(() => {
     const now = discuss.selection;
     if (!now || now.path !== relPath) return null;
@@ -1047,8 +1055,7 @@
       // With `exact`, the lines are the definition, so there is no choice.
       choice: !!symbol && !exact,
       scope: now.useSymbol && symbol ? symbol : lines,
-      left: Math.max(8, Math.min(now.x, window.innerWidth - 380)),
-      top: Math.min(now.y + 14, window.innerHeight - 48),
+      place: now.place,
     };
   });
 
@@ -2514,37 +2521,56 @@
     followEditor(made);
   }
 
-  // WebKit, the engine of the app's window on macOS and Linux, draws a
-  // selection of several lines up to the right edge of each line. The text
-  // about the last change of a line (`.source-blame`) cannot be selected,
-  // so WebKit leaves it and everything to its right without the colour of
-  // the selection, in the middle of lines that have it. While
-  // `blameInSelection` is true, the stylesheet gives that text the colour
-  // of the selection up to the right edge. Other engines colour only the
-  // characters of a selection, so there the text is left as it is.
-  const fillsLineEnds = navigator.vendor.startsWith('Apple');
-  let blameInSelection = $state(false);
-  // Works out `blameInSelection`: true when the selection covers the end of
-  // the code of the line that has the text, and goes on below that line.
+  // Called when the selection of the page changes. When the user moved the
+  // caret inside the text field of the code, the column of the caret is
+  // taken from the field.
   function onSelectionChange() {
-    // The user moved the caret inside the text field of the code.
     if (field && document.activeElement === field) col = field.selectionStart;
-    const note = fillsLineEnds ? rows?.querySelector('.source-blame') : null;
-    const line = note?.parentElement;
-    const selection = window.getSelection();
-    if (!note || !line || !selection?.rangeCount || selection.isCollapsed)
-      return void (blameInSelection = false);
-    const range = selection.getRangeAt(0);
-    // The place in the line in front of the text, and the place after it.
-    const at = Array.prototype.indexOf.call(line.childNodes, note);
-    blameInSelection =
-      range.comparePoint(line, at) === 0 &&
-      range.comparePoint(line, at + 1) === 0;
   }
 
   // True when the last press of the pointer was inside the code. Command or
   // Control with A then selects the code.
   let codeActive = $state(false);
+
+  // The line a jump led to (`line`) while its highlight is drawn, and
+  // otherwise null. The highlight is removed when the user does something
+  // in the code: a press of the pointer in the code, or a key that goes to
+  // the code (`app.forgetJump`). A press or a key that itself makes a
+  // jump, such as F2 or a click that goes to a definition in this file,
+  // makes the line of that jump highlighted.
+  const shownLine = $derived(app.jumpShown ? line : null);
+
+  // True for a press on a scroll bar of the view. The browser reports such
+  // a press with the view itself as its target, at a point outside the
+  // area the code is drawn in. A scroll bar that the system draws over the
+  // code takes no room, so a press on it is not told from a press in the
+  // code.
+  function pressOnScrollBar(event: MouseEvent): boolean {
+    if (!viewport || event.target !== viewport) return false;
+    const pastRight = event.offsetX >= viewport.clientWidth;
+    const pastBottom = event.offsetY >= viewport.clientHeight;
+    return pastRight || pastBottom;
+  }
+
+  // Removes the highlight for a key that goes to the code. A key goes to
+  // the code in three cases.
+  //   - The keyboard is in the text field of the line the user types in.
+  //   - The last press of the pointer was in the code (`codeActive`), and
+  //     the keyboard is in no other text field.
+  //   - The Vim keys are on, and the keyboard is in no other text field.
+  // A key that is only held with another key, such as Shift or Command,
+  // does not count. Neither does a key while a dialog or a menu is open.
+  function forgetJumpOnKey(event: KeyboardEvent) {
+    if (shownLine == null || app.dialog || app.menu) return;
+    if (['Meta', 'Control', 'Shift', 'Alt'].includes(event.key)) return;
+    const target = event.target as HTMLElement;
+    const inField = target === field;
+    const inOtherField =
+      !inField &&
+      !!target.closest('input, textarea, select, [contenteditable]');
+    const goesToCode = inField || (!inOtherField && (codeActive || vim));
+    if (goesToCode) app.forgetJump();
+  }
   // True from the moment all the code was selected with that key until the
   // next press of the pointer. Copying then copies the whole file.
   let allSelected = $state(false);
@@ -3372,7 +3398,7 @@
     void [pageRows, first, last];
     mark('nav-use', uses);
     mark('nav-selected', selected ? [selected] : []);
-    mark('nav-target', span && span.line === line ? [span] : []);
+    mark('nav-target', span && span.line === shownLine ? [span] : []);
     mark('nav-link', hover ? [hover] : []);
     mark('find-match', matches);
     mark('find-current', matches[findIndex] ? [matches[findIndex]] : []);
@@ -3392,7 +3418,10 @@
 <svelte:document onselectionchange={onSelectionChange} />
 <svelte:window
   onkeydown={onKey}
-  onkeydowncapture={onCodeKey}
+  onkeydowncapture={(event) => {
+    forgetJumpOnKey(event);
+    onCodeKey(event);
+  }}
   onkeyup={underline}
   oncopy={onCopy}
   onmousedowncapture={(event) => {
@@ -3403,7 +3432,11 @@
   onmouseup={(event) => {
     if (!selecting) return;
     selecting = false;
-    if (event.button === 0) onSelected(event);
+    // `onSelected` reads the selection a moment after the release. A click
+    // on selected code removes that selection, but the browser does so
+    // only after this event, and the bar must not come back for a
+    // selection that is about to go.
+    if (event.button === 0) setTimeout(onSelected);
   }}
 />
 
@@ -3422,6 +3455,7 @@
       hideCard();
     }}
     onmousedown={(event) => {
+      if (!pressOnScrollBar(event)) app.forgetJump();
       pressedAt = { x: event.clientX, y: event.clientY };
       selecting = event.button === 0;
       hideCard();
@@ -3564,7 +3598,7 @@
             {@const found = marks.get(number)}
             <div
               class="source-line"
-              class:ref={number === line}
+              class:ref={number === shownLine}
               class:vim-cursor={vim && number === cursor}
               class:bookmarked={bookmarked.has(number)}
               class:pinned={pinned.has(number)}
@@ -3612,7 +3646,6 @@
                 <span
                   class="source-blame"
                   class:committed={found.committed}
-                  class:in-selection={blameInSelection}
                   onmousedown={(event) => event.stopPropagation()}
                   onclick={(event) => event.stopPropagation()}
                   onmousemove={(event) => {
@@ -3839,8 +3872,8 @@
     class="select-bar"
     role="toolbar"
     aria-label="Selected code"
-    style:left="{picked.left}px"
-    style:top="{picked.top}px"
+    style:right="{picked.place.right}px"
+    style:top="{picked.place.top}px"
   >
     {#if picked.choice && picked.symbol && discuss.selection}
       {@const selection = discuss.selection}

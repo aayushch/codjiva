@@ -77,6 +77,13 @@ const MAX_NOTE_CHARS: usize = 240;
 /// The longest title of a thread, in characters.
 const MAX_TITLE_CHARS: usize = 80;
 
+/// The most characters of code a thread keeps in `Thread::excerpt`. The
+/// list of all discussions searches this text of every thread each time
+/// the user types a key, so it has a fixed length. Searching text of 500
+/// characters for 10,000 threads took 0.5 ms, and text of 2,000 characters
+/// 1.3 ms.
+pub const EXCERPT_CHARS: usize = 1000;
+
 /// How long after the start of its chapter a note of a film is shown, when
 /// the agent named only the chapter.
 const NOTE_INTO_CHAPTER: f64 = 0.3;
@@ -268,6 +275,15 @@ pub struct Thread {
     /// The change the thread is about, for a thread about a change.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub change: Option<ChangeRef>,
+    /// The start of the code the thread was started about, at most
+    /// [`EXCERPT_CHARS`] characters, so that the user can find the thread
+    /// by its code. For a thread about a part of a file it is the start of
+    /// that part, and for a thread about a whole file the start of the
+    /// file, each as it was when the first question was asked. `None` for
+    /// a thread about a visual or a change, and for a thread that was
+    /// saved before this field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub excerpt: Option<String>,
     pub created_at: String,
     pub updated_at: String,
     /// The conversation the next question continues, when the agent of that
@@ -377,12 +393,56 @@ pub fn delete(ws: &Workspace, id: &str) -> Result<()> {
     }
 }
 
-fn view(ws: &Workspace, thread: Thread) -> ThreadView {
-    let scope_now = thread
-        .scope
-        .as_ref()
-        .map(|scope| scope::locate_in(ws, scope));
-    ThreadView { thread, scope_now }
+/// The first [`EXCERPT_CHARS`] characters of `code`.
+fn excerpt_of(code: &str) -> String {
+    code.chars().take(EXCERPT_CHARS).collect()
+}
+
+/// The first [`EXCERPT_CHARS`] characters of the file at `path`, or `None`
+/// when the file cannot be read or is not text. Only the start of the file
+/// is read: no character takes more than four bytes.
+fn excerpt_of_file(ws: &Workspace, path: &str) -> Option<String> {
+    use std::io::Read;
+    let file = std::fs::File::open(ws.resolve(path).ok()?).ok()?;
+    let mut bytes = Vec::new();
+    file.take(EXCERPT_CHARS as u64 * 4)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.contains(&0) {
+        return None;
+    }
+    Some(excerpt_of(&String::from_utf8_lossy(&bytes)))
+}
+
+/// The thread as the interface gets it: with where its scope is in the
+/// file now.
+///
+/// A thread about a part of a file that was saved without an `excerpt`
+/// gets one here, which is not saved: the start of that part as the file
+/// has it now. The file is read anyway to find where the part is. A part
+/// that is no longer in the file gets none.
+fn view(ws: &Workspace, mut thread: Thread) -> ThreadView {
+    let Some(scope) = thread.scope.clone() else {
+        return ThreadView {
+            thread,
+            scope_now: None,
+        };
+    };
+    let Ok(content) = ws.read_text(&scope.path) else {
+        // `locate_in` gives the place of a scope whose file is gone.
+        let scope_now = Some(scope::locate_in(ws, &scope));
+        return ThreadView { thread, scope_now };
+    };
+    let now = scope::locate(&scope, &content.text);
+    let found = now.state != scope::ScopeState::Lost;
+    if thread.excerpt.is_none() && found {
+        let code = scope::lines_of(&content.text, now.start_line, now.end_line);
+        thread.excerpt = Some(excerpt_of(&code));
+    }
+    ThreadView {
+        thread,
+        scope_now: Some(now),
+    }
 }
 
 /// Every thread of the workspace as it is kept on disk, the one that was
@@ -1033,16 +1093,20 @@ fn thread_for(ws: &Workspace, request: &AskRequest) -> Result<Thread> {
         return read(ws, id);
     }
     let now = util::now_rfc3339();
+    let mut excerpt = None;
     let scope = match &request.scope {
         Some(scope) => {
             let text = ws.read_text(&scope.path)?.text;
-            Some(scope::refreshed(scope, &text).ok_or_else(|| {
+            let now = scope::refreshed(scope, &text).ok_or_else(|| {
                 AppError::new(
                     "scope_lost",
                     "The selected code is no longer in the file. Select it \
                      again.",
                 )
-            })?)
+            })?;
+            let code = scope::lines_of(&text, now.start_line, now.end_line);
+            excerpt = Some(excerpt_of(&code));
+            Some(now)
         }
         None => None,
     };
@@ -1053,6 +1117,9 @@ fn thread_for(ws: &Workspace, request: &AskRequest) -> Result<Thread> {
     let whole_file = scope.is_none() && change.is_none() && request.file;
     if whole_file && !ws.resolve(&request.path)?.is_file() {
         return Err(AppError::new("not_found", "That file is not there."));
+    }
+    if whole_file {
+        excerpt = excerpt_of_file(ws, &request.path);
     }
     if scope.is_none()
         && change.is_none()
@@ -1079,6 +1146,7 @@ fn thread_for(ws: &Workspace, request: &AskRequest) -> Result<Thread> {
         },
         scope,
         change,
+        excerpt,
         created_at: now.clone(),
         updated_at: now,
         session: None,
@@ -1579,6 +1647,8 @@ mod tests {
         .unwrap();
         assert_eq!(made.thread.path, "queue.go");
         assert_eq!(made.thread.scope, None);
+        // A thread about a whole file keeps the start of the file.
+        assert_eq!(made.thread.excerpt.as_deref(), Some(QUEUE));
         assert_eq!(made.thread.artifact_id, None);
         assert_eq!(made.thread.change, None);
         let prompt = prompt_of(&agent, 0);
@@ -2226,6 +2296,19 @@ mod tests {
         .unwrap();
         assert_eq!(first.thread.scope.as_ref().unwrap().id, "queue_push");
         assert_eq!(first.thread.artifact_id, None);
+        // The thread keeps the start of the selected code, so that it can
+        // be found by that code.
+        assert_eq!(
+            first.thread.excerpt.as_deref(),
+            Some(
+                "func (q *Queue) Push(item string) {\n\tq.items = \
+                 append(q.items, item)\n}"
+            )
+        );
+        assert_eq!(
+            read(&ws, &first.thread.id).unwrap().excerpt,
+            first.thread.excerpt
+        );
         assert_eq!(first.scope_now.unwrap().state, scope::ScopeState::Same);
         // An agent that cannot continue a conversation leaves no session.
         assert_eq!(first.thread.session, None);
@@ -2294,6 +2377,82 @@ mod tests {
         let prompt = &turns[0].user_prompt;
         assert!(prompt.contains("- `push`: 2 · Push (20 s)"), "{prompt}");
         assert!(prompt.contains("at 12.3 seconds of real time, in chapter"));
+    }
+
+    #[tokio::test]
+    async fn a_thread_keeps_a_bounded_start_of_its_code() {
+        let (dir, ws) = workspace();
+        // A file that is much longer than the text a thread keeps, with
+        // characters of more than one byte.
+        let long = "// ünïcödé\n".repeat(400);
+        fs::write(dir.path().join("long.go"), &long).unwrap();
+        let agent = Scripted::saying(&["A long file."]);
+        let made = asked(
+            &ws,
+            &agent,
+            &AskRequest {
+                path: "long.go".into(),
+                file: true,
+                text: "What is this?".into(),
+                ..AskRequest::default()
+            },
+        )
+        .await
+        .unwrap();
+        let kept = made.thread.excerpt.unwrap();
+        assert_eq!(kept.chars().count(), EXCERPT_CHARS);
+        assert!(long.starts_with(&kept));
+
+        // A thread about a part of a file that was saved without that text
+        // gets it from the file as it is now when the threads are listed.
+        // It is not written into the file of the thread.
+        let scope = scope::for_selection(&ws, "queue.go", 7, 9, &[])
+            .unwrap()
+            .symbol
+            .unwrap();
+        let agent = Scripted::saying(&["It appends."]);
+        let part = asked(
+            &ws,
+            &agent,
+            &AskRequest {
+                path: "queue.go".into(),
+                scope: Some(scope),
+                text: "And this?".into(),
+                ..AskRequest::default()
+            },
+        )
+        .await
+        .unwrap();
+        let mut saved = read(&ws, &part.thread.id).unwrap();
+        saved.excerpt = None;
+        save(&ws, &saved).unwrap();
+        let listed = list(&ws)
+            .into_iter()
+            .find(|one| one.thread.id == saved.id)
+            .unwrap();
+        assert!(listed
+            .thread
+            .excerpt
+            .unwrap()
+            .starts_with("func (q *Queue)"));
+        assert_eq!(read(&ws, &saved.id).unwrap().excerpt, None);
+
+        // A thread about a visual keeps no code.
+        let id = artifact(&ws, false);
+        let agent = Scripted::saying(&["A queue."]);
+        let visual = asked(
+            &ws,
+            &agent,
+            &AskRequest {
+                path: "queue.go".into(),
+                text: "What is drawn?".into(),
+                about: about(&id),
+                ..AskRequest::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(visual.thread.excerpt, None);
     }
 
     #[tokio::test]

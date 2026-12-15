@@ -98,6 +98,13 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
         other: ['Alt+Shift+↑', 'Alt+Shift+↓'],
       },
       command('List the trail and search it', 'E'),
+      // Control with D is a key of the Vim keys, which scrolls half a page
+      // down, so outside macOS the key has Shift as well.
+      {
+        does: 'List every discussion and search them',
+        mac: ['⌘D'],
+        other: ['Ctrl+Shift+D'],
+      },
     ],
   },
   {

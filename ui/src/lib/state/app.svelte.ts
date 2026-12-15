@@ -121,6 +121,7 @@ export type Dialog =
   | null
   | 'quickopen'
   | 'trail'
+  | 'discussions'
   | 'settings'
   | 'gitignore'
   | 'instructions'
@@ -402,7 +403,10 @@ class AppState {
   selectedIsFolder = $derived(!!this.selected?.endsWith('/'));
   tab = $state<ViewTab>('visual');
   // The line the source viewer scrolls to and highlights, when a code reference
-  // was followed.
+  // was followed. The highlight is drawn only while `jumpShown` is true. The
+  // line itself is kept after the highlight is gone, because a file tab,
+  // Back and Forward, and the key that goes to the next bookmark use it as
+  // the place the user is at in the file.
   sourceLine = $state<number | null>(null);
   // The characters of `sourceLine` that the source viewer marks, when what was
   // followed leads to a name and not only to a line.
@@ -411,6 +415,16 @@ class AppState {
   // viewer scrolls to the line whenever this number changes, so that going to
   // the same line twice scrolls there twice.
   sourceReveal = $state(0);
+  // The number `sourceReveal` had when the user last clicked in the code or
+  // pressed a key there (`forgetJump`). It is -1 before the first time.
+  private sourceSeen = $state(-1);
+  // True while the source viewer draws the highlight of `sourceLine` and
+  // the mark on `sourceSpan`: from a jump to a line until the user clicks
+  // in the code or presses a key there. The highlight shows where the jump
+  // arrived, and the user has seen that by then.
+  jumpShown = $derived(
+    this.sourceLine != null && this.sourceReveal !== this.sourceSeen,
+  );
   // The first line in view in the source viewer, which the viewer keeps up to
   // date. It is not shown anywhere, so it is a plain number.
   sourceTop = 1;
@@ -621,7 +635,7 @@ class AppState {
     return shownChangeOfFile(path, change, sides, !!diffs.baseChange);
   });
   // True while the diff view is on screen. The panel on the right then
-  // holds the discussions about the change (ChangeTalk.svelte).
+  // holds the discussions about the change (see SourcePanel.svelte).
   changeShown = $derived.by(() => this.diffing || !!this.selectedChange);
   // Which discussions that panel shows. With false they are about the one
   // file on screen, and with true about the whole change the file belongs
@@ -639,6 +653,11 @@ class AppState {
   // discussions about the whole change. `lines` are the lines the user
   // selected to ask about.
   discussChange(whole = false, lines: ChangeLines | null = null) {
+    // A pinned discussion about code that is open in the panel is shown
+    // beside a diff too, in the place of the discussion about the change.
+    // It is closed, so that the discussion about the change is on show. It
+    // stays pinned, and the panel still lists it.
+    if (this.openTalkPinned()) this.closeScope();
     this.changeTalkWhole = whole && !!this.shownChange?.whole;
     this.changeLines = lines;
     this.inspectorOpen = true;
@@ -891,12 +910,13 @@ class AppState {
       this.detail.manifest.artifactId === this.currentArtifact.id,
   );
   // The source view of a file, or the diff view, is on screen. The panel
-  // on the right is then not the inspector.
-  //   - Beside the text of a file it is SourcePanel.svelte, which lists
-  //     where the selected name (`symbol`) is defined and used, and holds
-  //     the discussions about the file and its parts.
-  //   - Beside the diff view (`changeShown`) it is ChangeTalk.svelte, which
-  //     holds the discussions about the change.
+  // on the right is then not the inspector. It is SourcePanel.svelte, which
+  // lists where the selected name (`symbol`) is defined and used, and holds
+  // the discussions.
+  //   - Beside the text of a file the discussions are about the file and
+  //     its parts.
+  //   - Beside the diff view (`changeShown`) they are about the change.
+  //   - A pinned discussion about code is shown beside both.
   sourceShown = $derived(
     !this.spotlight &&
       this.tab === 'source' &&
@@ -1506,11 +1526,11 @@ class AppState {
 
   // Lists the files that differ between the branches with the full names
   // `base` and `head` in the Branches tab of the sidebar, and opens the
-  // sidebar.
-  showComparison(base: string, head: string) {
+  // sidebar. `sinceSplit` is as in `GitComparison`.
+  showComparison(base: string, head: string, sinceSplit: boolean) {
     this.sidebarOpen = true;
     changes.tab = 'branches';
-    void branches.compare(base, head);
+    void branches.compare(base, head, sinceSplit);
   }
 
   // Checks out `branch` with `git switch`, which changes the files of the
@@ -1819,6 +1839,15 @@ class AppState {
     const lines = this.bookmarksOf(path).map((mark) => mark.line);
     this.setBookmarks(path, []);
     this.unmarkLine(path, lines);
+  }
+
+  // Removes the highlight of the line the last jump led to, and the mark
+  // on the name in that line (see `jumpShown`). The source view calls this
+  // when the user clicks in the code or presses a key there. `sourceLine`
+  // and `sourceSpan` stay as they are, and the next jump is highlighted
+  // again, because it raises `sourceReveal`.
+  forgetJump() {
+    this.sourceSeen = this.sourceReveal;
   }
 
   // Going to a bookmark or to a pinned line highlights its line in the source

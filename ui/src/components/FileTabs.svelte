@@ -196,8 +196,10 @@
     let what = 'changes that are not committed';
     if (shown.commit) what = `changed by the commit ${shortHash(shown.commit)}`;
     if (shown.compare) {
-      const { base, head } = shown.compare;
+      const { base, head, sinceSplit } = shown.compare;
       what = `the branch ${head.name} compared with the branch ${base.name}`;
+      if (sinceSplit)
+        what = `what the branch ${head.name} changed since it left ${base.name}`;
     }
     const words = [shown.file.path, what];
     if (shown.file.status === 'deleted') words.push('deleted');

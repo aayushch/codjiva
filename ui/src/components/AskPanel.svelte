@@ -42,7 +42,7 @@
   // chooses another. The row above the messages names the discussion on
   // show and has the button that deletes it. The button that starts another
   // discussion is not in this component. It is in the heading of the panel
-  // that renders this component (SourcePanel.svelte, ChangeTalk.svelte and
+  // that renders this component (SourcePanel.svelte and
   // Inspector.svelte), and it calls `discuss.startNew`. A question continues
   // the conversation the agent already has about the target, so it is
   // answered by an agent that has read the code.

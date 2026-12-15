@@ -278,11 +278,18 @@ describe('a change tab', () => {
   });
 
   it('is named by the two branches when it compares two branches', () => {
+    // The name of the tab has the branch that is compared with first. The
+    // label has the branch whose changes are shown first, as a pull
+    // request is written.
     expect(
       labelsOf([
         'change:refs/heads/main..refs/remotes/origin/topic:web/app.ts',
+        'change:refs/heads/main...refs/heads/topic:web/app.ts',
       ]),
-    ).toEqual([{ name: 'app.ts', where: 'main → origin/topic' }]);
+    ).toEqual([
+      { name: 'app.ts', where: 'origin/topic → main' },
+      { name: 'app.ts', where: 'topic → main' },
+    ]);
   });
 
   it('does not make the tab of the file itself show its folder', () => {

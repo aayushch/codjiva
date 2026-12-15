@@ -5,8 +5,9 @@
 //! branches and switches to a branch.
 //!
 //! Reading asks git only: `git for-each-ref` for the list, `git rev-parse`
-//! for the commit a branch points to, and `git diff` for the files that
-//! differ. `switch` is the one function of this module that changes the
+//! for the commit a branch points to, `git merge-base` for the commit at
+//! which two branches parted, and `git diff` for the files that differ.
+//! `switch` is the one function of this module that changes the
 //! repository: it runs `git switch`, which checks out another branch.
 
 use crate::blame::git;
@@ -171,34 +172,65 @@ pub struct Tip {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Comparison {
-    /// The branch the files are compared from. Its version of a file is
-    /// the old version.
+    /// The branch the files are compared from. In a pull request it is the
+    /// branch that is merged into.
     pub base: Tip,
     /// The branch the files are compared to. Its version of a file is the
-    /// new version.
+    /// new version. In a pull request it is the branch that is merged.
     pub head: Tip,
-    /// The files that differ, ordered by `path`. A file that only `head`
-    /// has counts as added, and a file that only `base` has counts as
-    /// deleted.
+    /// False when the newest commits of the two branches are compared as
+    /// they are. True when only what `head` changed since the two branches
+    /// parted is listed, as a pull request of `head` into `base` shows it.
+    pub since_split: bool,
+    /// The full hash of the commit the old version of every file is read
+    /// from. It is the newest commit of `base`, or with `since_split` the
+    /// commit at which the two branches parted.
+    pub from: String,
+    /// The files that differ, ordered by `path`. A file that only the new
+    /// version has counts as added, and a file that only the old version
+    /// has counts as deleted.
     pub files: Vec<ChangedFile>,
 }
 
-/// The files that differ between the newest commit of the branch `base`
-/// and the newest commit of the branch `head`, as `git diff base head`
-/// lists them. `base` and `head` are full names (see `Branch::refname`).
-///
-/// The two commits are compared as they are. The commit at which the two
-/// branches parted is not looked for. So when both branches have commits
-/// the other one lacks, the files of both sets of commits are listed.
+/// The files that differ between the branches `base` and `head`, which are
+/// full names (see `Branch::refname`).
+///   - Without `since_split`, the newest commit of `base` is compared with
+///     the newest commit of `head`, as `git diff base head` does. The two
+///     commits are compared as they are. So when both branches have
+///     commits the other one lacks, the files of both sets of commits are
+///     listed.
+///   - With `since_split`, the commit at which the two branches parted is
+///     compared with the newest commit of `head`, as `git diff base...head`
+///     does. Only what `head` changed since then is listed, which is what
+///     a pull request of `head` into `base` shows. Two branches that have
+///     no commit in common cannot be compared this way.
 ///
 /// Every file of the repository that differs is listed, also when the
 /// workspace is a folder inside the repository.
-pub fn compare(ws: &Workspace, base: &str, head: &str) -> Result<Comparison> {
+pub fn compare(
+    ws: &Workspace,
+    base: &str,
+    head: &str,
+    since_split: bool,
+) -> Result<Comparison> {
     let unreadable = || {
         AppError::new("compare_failed", "Git could not compare the branches.")
     };
-    let old = tip(ws, base)?;
+    let base_tip = tip(ws, base)?;
     let new = tip(ws, head)?;
+    let mut old = base_tip.clone();
+    if since_split {
+        old = git(ws, &["merge-base", &base_tip, &new])
+            .map(|hash| hash.trim().to_string())
+            .filter(|hash| is_hash(hash))
+            .ok_or_else(|| {
+                AppError::new(
+                    "no_common_commit",
+                    "The two branches have no commit in common, so there \
+                     is nothing one of them changed since they parted.",
+                )
+            })?;
+    }
     let prefix =
         git(ws, &["rev-parse", "--show-prefix"]).ok_or_else(unreadable)?;
     let prefix = prefix.trim_end_matches(['\n', '\r']);
@@ -213,9 +245,11 @@ pub fn compare(ws: &Workspace, base: &str, head: &str) -> Result<Comparison> {
         commit: commit.to_string(),
     };
     Ok(Comparison {
-        base: side(base, &old),
+        base: side(base, &base_tip),
         head: side(head, &new),
+        since_split,
         files: parse_names(ws, &names, prefix, &old, &new),
+        from: old,
     })
 }
 
@@ -400,9 +434,13 @@ mod tests {
         let dir = repository();
         // The workspace is a subfolder of the repository.
         let ws = Workspace::open(&dir.path().join("app")).unwrap();
-        let found =
-            compare(&ws, "refs/heads/main", "refs/remotes/origin/review")
-                .unwrap();
+        let found = compare(
+            &ws,
+            "refs/heads/main",
+            "refs/remotes/origin/review",
+            false,
+        )
+        .unwrap();
         assert_eq!(found.base.name, "main");
         assert_eq!(found.head.name, "origin/review");
         let brief: Vec<(&str, FileStatus)> = found
@@ -436,15 +474,83 @@ mod tests {
         assert_eq!(found.files[0].file, None);
 
         // The other way round, the added file is the deleted one.
-        let back = compare(&ws, "refs/heads/topic", "refs/heads/main").unwrap();
+        let back =
+            compare(&ws, "refs/heads/topic", "refs/heads/main", false).unwrap();
         assert_eq!(back.files[0].status, FileStatus::Deleted);
         assert_eq!(back.files[1].status, FileStatus::Added);
 
         // A branch compared with a branch at the same commit has no file.
-        let same =
-            compare(&ws, "refs/heads/topic", "refs/remotes/origin/review")
-                .unwrap();
+        let same = compare(
+            &ws,
+            "refs/heads/topic",
+            "refs/remotes/origin/review",
+            false,
+        )
+        .unwrap();
         assert!(same.files.is_empty());
+    }
+
+    #[test]
+    fn a_branch_is_compared_as_a_pull_request_would_show_it() {
+        let dir = repository();
+        let root = dir.path();
+        // `main` gets a commit of its own after `topic` left it.
+        fs::write(root.join("notes.md"), "one\ntwo\n").unwrap();
+        run(root, &["commit", "-q", "-am", "Add a note"]);
+        let parted = run(root, &["merge-base", "main", "topic"]);
+        let ws = Workspace::open(root).unwrap();
+        let paths = |found: &Comparison| -> Vec<String> {
+            found.files.iter().map(|file| file.path.clone()).collect()
+        };
+
+        // The two branches as they are: the note of `main` is listed too,
+        // because `topic` does not have it.
+        let tips =
+            compare(&ws, "refs/heads/main", "refs/heads/topic", false).unwrap();
+        assert!(!tips.since_split);
+        assert_eq!(tips.from, tips.base.commit);
+        assert_eq!(
+            paths(&tips),
+            vec!["app/fresh.go", "app/gone.go", "app/keep.go", "notes.md"]
+        );
+
+        // Only what `topic` changed since it left `main`.
+        let request =
+            compare(&ws, "refs/heads/main", "refs/heads/topic", true).unwrap();
+        assert!(request.since_split);
+        assert_eq!(request.from, parted);
+        assert_ne!(request.from, request.base.commit);
+        assert_eq!(
+            paths(&request),
+            vec!["app/fresh.go", "app/gone.go", "app/keep.go"]
+        );
+        // The old version of a file is read from the commit at which the
+        // branches parted.
+        let kept = &request.files[2];
+        assert_eq!(
+            kept.old.as_ref().unwrap().commit.as_deref(),
+            Some(parted.as_str())
+        );
+
+        // The other way round, `main` changed only its note since then.
+        let back =
+            compare(&ws, "refs/heads/topic", "refs/heads/main", true).unwrap();
+        assert_eq!(paths(&back), vec!["notes.md"]);
+
+        // Two branches without a commit in common have no such comparison.
+        run(root, &["switch", "-q", "--orphan", "apart"]);
+        fs::write(root.join("alone.md"), "alone\n").unwrap();
+        run(root, &["add", "alone.md"]);
+        run(root, &["commit", "-q", "-m", "Start apart"]);
+        assert_eq!(
+            compare(&ws, "refs/heads/main", "refs/heads/apart", true)
+                .unwrap_err()
+                .code,
+            "no_common_commit"
+        );
+        assert!(
+            compare(&ws, "refs/heads/main", "refs/heads/apart", false).is_ok()
+        );
     }
 
     #[test]
@@ -461,14 +567,16 @@ mod tests {
         ];
         for name in bad {
             assert_eq!(
-                compare(&ws, name, "refs/heads/topic").unwrap_err().code,
+                compare(&ws, name, "refs/heads/topic", false)
+                    .unwrap_err()
+                    .code,
                 "bad_revision",
                 "{name}"
             );
             assert_eq!(switch(&ws, name).unwrap_err().code, "bad_revision");
         }
         assert_eq!(
-            compare(&ws, "refs/heads/absent", "refs/heads/topic")
+            compare(&ws, "refs/heads/absent", "refs/heads/topic", false)
                 .unwrap_err()
                 .code,
             "no_such_branch"

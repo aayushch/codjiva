@@ -204,14 +204,14 @@
   // What the bar says after the path of a change tab: which change the tab
   // shows.
   //   - For a file of a comparison of two branches, it is the names of the
-  //     two branches with an arrow between them.
+  //     two branches in the order of a pull request (`comparedLabel`).
   //   - For a file of a commit, it is "at" and the start of the hash.
   //   - For a file with changes that are not committed, it is "uncommitted".
   const changeTag = $derived.by(() => {
     const shown = app.selectedChange;
     if (!shown) return '';
     if (shown.compare)
-      return comparedLabel(shown.compare.base.name, shown.compare.head.name);
+      return comparedLabel(shown.compare.head.name, shown.compare.base.name);
     if (shown.commit) return `at ${shortHash(shown.commit)}`;
     return 'uncommitted';
   });

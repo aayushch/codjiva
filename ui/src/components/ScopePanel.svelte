@@ -1,6 +1,7 @@
 <script lang="ts">
   import { FILE_KINDS, isStepped, kindWord, showsFilm } from '$lib/artifacts';
   import {
+    changeLinesLabel,
     fileNameOf,
     scopeLines,
     scopeTitle,
@@ -21,10 +22,29 @@
   import Icon from './Icon.svelte';
   import VisualFrame from './VisualFrame.svelte';
 
-  // The section of the panel beside the source view that is about selected
-  // code. SourcePanel.svelte holds it.
+  // The discussion section of the panel beside the code. SourcePanel.svelte
+  // holds it, beside the text of a file and beside a diff.
   //
-  // While nothing is open (`app.scope` and `app.talkFile` are null), it
+  // Beside a diff (`besideDiff`), while no pinned discussion is open, it
+  // shows the discussion about the change on screen. From top to bottom:
+  //   - the pinned discussions, each with a pin in front of it, as beside a
+  //     file. A click on one opens it in the place of the discussion about
+  //     the change;
+  //   - two buttons that choose what the discussion is about. "This file"
+  //     is what the change did to the one file on screen. "Whole commit",
+  //     or "All uncommitted changes", is everything the change did, in
+  //     every file. A comparison of two versions the user chose belongs to
+  //     no single change, so it has only the first and the buttons are
+  //     left out;
+  //   - a line that says so when the agent cannot read git, because the
+  //     agent reads a change with git;
+  //   - the discussion (AskPanel.svelte). Lines the user selected in the
+  //     diff view (`app.changeLines`) are sent with the next question about
+  //     the file, and are named beside the Ask button until the question
+  //     is sent or the user removes them.
+  //
+  // Beside the text of a file, while nothing is open (`app.scope` and
+  // `app.talkFile` are null), it
   // shows two lists, one above the other. A click on a row opens it.
   //   - The pinned discussions, each with a pin in front of it. They are the
   //     same beside every file (see `pinnedThreads` in state/app.svelte.ts).
@@ -66,10 +86,18 @@
   // shape of the stage (`frameMax`), and the discussion gets what is left.
   // In a low section both shrink to a least height, and below that the
   // section scrolls.
-  // The file on screen.
-  const path = $derived(app.selected ?? '');
+  // True while the diff view is on screen, and false while the text of a
+  // file is.
+  const besideDiff = $derived(app.changeShown);
+  // The file whose text is on screen. Beside a diff it is empty: no file's
+  // text is on screen then, so an open part or whole file counts as one of
+  // another file, and a link above its discussion names that file.
+  const path = $derived(besideDiff ? '' : (app.selected ?? ''));
   const scopes = $derived(discuss.scopesIn(path));
-  const scope = $derived(app.scope);
+  // The part of a file that is open, as the section shows it now
+  // (`discuss.codeTarget`). Beside a diff a part is shown only while its
+  // discussion is pinned.
+  const scope = $derived(discuss.codeTarget ? app.scope : null);
   const now = $derived(scope ? discuss.nowOf(scope) : null);
   // The name of the file that the open part belongs to, when that file is
   // not the file on screen. Empty otherwise.
@@ -78,10 +106,31 @@
   );
   // The discussions about the whole file on screen, for the list.
   const fileThreads = $derived(discuss.threadsFor({ path, file: true }));
-  // The whole file that is open, as a target, or null.
-  const fileTarget = $derived<Target | null>(
-    app.talkFile ? { path: app.talkFile, file: true } : null,
-  );
+  // The whole file that is open, as a target, or null. Beside a diff a
+  // whole file is shown only while its discussion is pinned.
+  const fileTarget = $derived.by<Target | null>(() => {
+    if (!discuss.codeTarget || !app.talkFile) return null;
+    return { path: app.talkFile, file: true };
+  });
+
+  // The discussion about the change on screen (see the top of this file).
+  // `changeTarget` is what it is about, or null while the diff view has no
+  // two versions to compare yet.
+  const changeTarget = $derived(discuss.changeTarget);
+  // True while the discussion is about the whole change and not about the
+  // one file on screen.
+  const wholeChange = $derived(app.changeTalkWhole && !!app.shownChange?.whole);
+  // The lines the user selected in the diff view. They are lines of the
+  // file on screen, so they are sent only with a question about that file.
+  const changeLines = $derived(wholeChange ? null : app.changeLines);
+  // The words of the second of the two buttons that choose what the
+  // discussion is about.
+  const wholeLabel = $derived.by(() => {
+    if (app.shownChange?.whole?.commit) return 'Whole commit';
+    return 'All uncommitted changes';
+  });
+  // True when the agent that would be asked cannot read git.
+  const noGit = $derived(app.activeAgent?.readsGit === false);
 
   // What a pinned discussion is about, for its row in the list: the name
   // of its file, and for a discussion about a part of the file the name or
@@ -210,6 +259,24 @@
     FILE_KINDS.find((one) => one.kind === kind)?.label ?? kind;
 </script>
 
+<!-- The rows of the pinned discussions. A click on one opens it. -->
+{#snippet pinnedRows()}
+  {#each discuss.pinned as thread (thread.id)}
+    <button
+      class="nav-row scope-row pinned"
+      title="Open this pinned discussion"
+      onclick={() => discuss.open(thread)}
+    >
+      <span class="nav-where"
+        ><Icon name="pin" size={12} /><span class="pinned-title"
+          >{thread.title}</span
+        ></span
+      >
+      <span class="muted">{pinnedWhere(thread)}</span>
+    </button>
+  {/each}
+{/snippet}
+
 {#if scope && now && target}
   <div class="scope-open" bind:clientWidth={width}>
     <p class="scope-where">
@@ -315,22 +382,47 @@
     {/if}
     <AskPanel target={fileTarget} focus={app.scopeFocus} />
   </div>
+{:else if besideDiff}
+  {#if discuss.pinned.length}
+    <div class="scope-list pinned-only">{@render pinnedRows()}</div>
+  {/if}
+  {#if app.shownChange?.whole}
+    <div class="scope-kinds" role="group" aria-label="What to discuss">
+      <button
+        class="chip"
+        class:on={!wholeChange}
+        aria-pressed={!wholeChange}
+        onclick={() => (app.changeTalkWhole = false)}>This file</button
+      >
+      <button
+        class="chip"
+        class:on={wholeChange}
+        aria-pressed={wholeChange}
+        onclick={() => (app.changeTalkWhole = true)}>{wholeLabel}</button
+      >
+    </div>
+  {/if}
+  {#if noGit}
+    <p class="muted">
+      {app.activeAgent?.name} cannot read git history yet, so it cannot answer a question
+      about a change. Choose another agent in Settings.
+    </p>
+  {/if}
+  {#if changeTarget}
+    <AskPanel
+      target={changeTarget}
+      about={changeLines ? { lines: changeLines } : {}}
+      aboutLabel={changeLines ? changeLinesLabel(changeLines) : null}
+      onclearabout={() => (app.changeLines = null)}
+      onasked={() => (app.changeLines = null)}
+      focus={app.changeFocus}
+    />
+  {:else}
+    <p class="muted">Nothing is compared yet.</p>
+  {/if}
 {:else}
   <div class="scope-list">
-    {#each discuss.pinned as thread (thread.id)}
-      <button
-        class="nav-row scope-row pinned"
-        title="Open this pinned discussion"
-        onclick={() => discuss.open(thread)}
-      >
-        <span class="nav-where"
-          ><Icon name="pin" size={12} /><span class="pinned-title"
-            >{thread.title}</span
-          ></span
-        >
-        <span class="muted">{pinnedWhere(thread)}</span>
-      </button>
-    {/each}
+    {@render pinnedRows()}
     {#if fileThreads.length}
       <button class="nav-row scope-row" onclick={() => app.openFileTalk()}>
         <span class="nav-where">Whole file</span>

@@ -56,7 +56,8 @@
   // closed.
   //
   // A name that was selected in the diff view (`symbol.version` is set) is
-  // described in the same way. ChangeTalk.svelte holds this panel then.
+  // described in the same way. SourcePanel.svelte holds this panel then
+  // too, beside the diff.
   // When the name was selected in a version of the file that is in a
   // commit, one more sentence says where its places are (`versionText`),
   // because that version can differ from the file on disk.

@@ -15,6 +15,7 @@
   } from '$lib/diff';
   import { changeLinesLabel } from '$lib/discuss';
   import type { ChangeLines } from '$lib/ipc';
+  import { selectBarPlace, type BarPlace } from '$lib/select-bar';
   import { discuss } from '$lib/state/discuss.svelte';
   import { agoOf } from '$lib/blame';
   import {
@@ -72,9 +73,11 @@
   //     are not committed the link is "all files", which lists every file
   //     that has such changes. The link always has its full width.
   //     For a file that differs between two branches, the title is the
-  //     names of the two branches with an arrow between them, and the link
-  //     is "all files", which lists every file that differs between them
-  //     in the Branches tab of the sidebar.
+  //     names of the two branches in the order of a pull request (see
+  //     `comparedLabel` in $lib/changes), and the link is "all files",
+  //     which lists every file that differs between them in the Branches
+  //     tab of the sidebar. When only the changes since the two branches
+  //     parted are shown, the rest says so.
   //   - The rest: the author, the age and what else is known, such as an
   //     earlier name of the file. It is cut short after the title is.
   // While the pointer is over a title or a rest that is cut short, a box
@@ -84,7 +87,7 @@
   // On the right the bar has:
   //   - a button that asks the agent to explain the whole change: the
   //     commit, or everything that is not committed. The answer is shown in
-  //     the panel on the right (ChangeTalk.svelte). A comparison of two
+  //     the panel on the right (SourcePanel.svelte). A comparison of two
   //     versions the user chose has no such button;
   //   - how many lines the change added and removed;
   //   - two buttons that scroll to the previous and to the next place where
@@ -120,7 +123,7 @@
   // Names. A click on a name in the code selects it, as in the text of a
   // file: its uses in the same version are marked, and the panel on the
   // right lists where it is defined and where it is used
-  // (ChangeTalk.svelte). A click with Command held on macOS, or Control
+  // (SourcePanel.svelte). A click with Command held on macOS, or Control
   // elsewhere, goes to its definition. A right click offers both, and
   // "Go to file" on the path of an import. F12 goes to the definition of
   // the selected name and Shift with F12 lists its references.
@@ -424,6 +427,11 @@
   let panes = $state<(HTMLDivElement | undefined)[]>([]);
   // The element around the columns (`.diff-scroll`).
   let holder = $state<HTMLDivElement>();
+  // The element that holds the code of both versions and the ticks
+  // (`.diff-panes`). It is as large as the part of the window the code is
+  // drawn in. `holder` cannot be asked for that size: without `asOne` it
+  // has no box of its own.
+  let codeArea = $state<HTMLDivElement>();
   // How the view scrolls up and down.
   //   - With one column, the column itself scrolls. `asOne` is false.
   //   - With two columns and the setting `diffScrollAsOne` on, `asOne` is
@@ -967,11 +975,8 @@
   const now = () => Math.floor(Date.now() / 1000);
 
   // The lines the user selected in the code, and where the bar that offers
-  // to discuss them is on screen, in pixels of the window. Null while no
-  // line is selected.
-  let picked = $state<{ lines: ChangeLines; left: number; top: number } | null>(
-    null,
-  );
+  // to discuss them is in the window. Null while no line is selected.
+  let picked = $state<{ lines: ChangeLines; place: BarPlace } | null>(null);
   // True from a press of the main button in the code until its release.
   let selecting = false;
 
@@ -983,10 +988,12 @@
     return line?.dataset.row != null ? Number(line.dataset.row) : null;
   }
 
-  // Called when the pointer is released after a press in the code. If text
-  // is selected now, the bar that offers to discuss its lines appears at
-  // the pointer. A selection that ends in front of the first character of a
-  // row covers nothing of that row, so the row is not counted.
+  // Called a moment after the pointer is released after a press in the
+  // code (see the `mouseup` handler of the window). If text is selected
+  // now, the bar that offers to discuss its lines appears at the right
+  // edge of the code, level with the first selected row (see
+  // $lib/select-bar). A selection that ends in front of the first character
+  // of a row covers nothing of that row, so the row is not counted.
   //
   // If no text is selected, the press and the release were a click, which
   // `onCodeClick` handles.
@@ -1012,10 +1019,16 @@
       linesOf(diff.newText),
     );
     if (!lines) return void (picked = null);
+    const code = codeArea?.getBoundingClientRect() ?? {
+      top: 0,
+      right: window.innerWidth,
+      bottom: window.innerHeight,
+    };
+    const row = codeArea?.querySelector(`.diff-line[data-row="${start}"]`);
+    const rowTop = row?.getBoundingClientRect().top ?? null;
     picked = {
       lines,
-      left: Math.max(8, Math.min(event.clientX, window.innerWidth - 260)),
-      top: Math.min(event.clientY + 14, window.innerHeight - 48),
+      place: selectBarPlace(code, rowTop, window.innerWidth),
     };
   }
 
@@ -1057,13 +1070,15 @@
   //   - `more` is the rest of the commit message, or an empty text.
   const what = $derived.by(() => {
     if (entry?.compare) {
-      const { base, head } = entry.compare;
+      const { base, head, sinceSplit } = entry.compare;
+      const notes = [changeNote(entry.file)];
+      if (sinceSplit) notes.unshift('changes since the branches parted');
       return {
-        title: comparedLabel(base.name, head.name),
+        title: comparedLabel(head.name, base.name),
         commits: [],
         pending: false,
         compared: entry.compare,
-        rest: changeNote(entry.file),
+        rest: notes.filter(Boolean).join(' · '),
         more: '',
       };
     }
@@ -1133,7 +1148,11 @@
   onmouseup={(event) => {
     if (!selecting) return;
     selecting = false;
-    if (event.button === 0) onSelected(event);
+    // `onSelected` reads the selection a moment after the release. A click
+    // on selected code removes that selection, but the browser does so
+    // only after this event, and the bar must not come back for a
+    // selection that is about to go.
+    if (event.button === 0) setTimeout(() => onSelected(event));
   }}
 />
 
@@ -1179,11 +1198,12 @@
           >
         {/if}
         {#if what.compared}
-          {@const { base, head } = what.compared}
+          {@const { base, head, sinceSplit } = what.compared}
           <button
             class="diff-hash words tip-start"
             data-tip="List every file that differs between these branches"
-            onclick={() => app.showComparison(base.refname, head.refname)}
+            onclick={() =>
+              app.showComparison(base.refname, head.refname, sinceSplit)}
             >all files</button
           >
         {/if}
@@ -1319,6 +1339,7 @@
         class="diff-panes"
         class:split={app.diffSplit}
         class:reading
+        bind:this={codeArea}
         onmousedown={(event) => {
           selecting = event.button === 0;
           if (event.button !== 0) return;
@@ -1427,8 +1448,8 @@
     class="select-bar"
     role="toolbar"
     aria-label="Selected lines"
-    style:left="{picked.left}px"
-    style:top="{picked.top}px"
+    style:right="{picked.place.right}px"
+    style:top="{picked.place.top}px"
   >
     <span class="what">{changeLinesLabel(picked.lines)}</span>
     <button class="btn small primary" onclick={discussPicked}>Discuss</button>

@@ -19,55 +19,56 @@ import { terminalMock } from './mock-terminal';
 import type {
   AgentInfo,
   Api,
-  AskEvent,
-  SyntaxDraft,
-  CommandEnded,
-  CommandStatus,
-  ChunkMatches,
-  FileChunk,
-  FindSummary,
-  LinesInfo,
-  NavSpan,
   ApiProvider,
   AppError,
   ArtifactDetail,
-  Chapter,
-  Join,
-  Outline,
-  Part,
-  Port,
   ArtifactSummary,
+  AskEvent,
+  AskRequest,
   Changes,
+  Chapter,
+  ChunkMatches,
+  CommandEnded,
+  CommandStatus,
   FileChanged,
-  FollowedLines,
+  FileChunk,
   FileContent,
-  GitChange,
+  FileInfo,
+  FileKind,
+  FindSummary,
+  FollowedLines,
   GitBranch,
+  GitChange,
   GitChangedFile,
   GitEntry,
   GitHunk,
   GitLogEntry,
   GitSide,
-  GitWords,
   GitStatus,
-  TextHit,
-  FileInfo,
-  FileKind,
+  GitWords,
   JobEvent,
+  Join,
+  LinesInfo,
   NavKind,
   NavLookup,
   NavReference,
+  NavSpan,
   NavTarget,
+  Outline,
+  Part,
+  Port,
   Relocated,
   Scope,
   ScopeCandidates,
   Settings,
   StoreStatus,
+  SyntaxDraft,
+  TextHit,
   Thread,
   TreeEntry,
-  ViewSuggestion,
   ValidateRequest,
   ValidationReport,
+  ViewSuggestion,
   WorkspaceSession,
 } from './types';
 
@@ -1090,6 +1091,21 @@ function mockHistoryOf(path: string): MockHistory {
   };
 }
 
+// The start of the code a new discussion is about, as the desktop app
+// keeps it with the discussion: at most 1,000 characters of the selected
+// lines, or of the file for a discussion about a whole file. A discussion
+// about a visual or about a change has none.
+function mockExcerpt(request: AskRequest): string | undefined {
+  const scope = request.scope;
+  if (scope) {
+    const lines = (FILES[scope.path] ?? '').split('\n');
+    const code = lines.slice(scope.startLine - 1, scope.endLine).join('\n');
+    return code.slice(0, 1000);
+  }
+  if (request.file) return (FILES[request.path] ?? '').slice(0, 1000);
+  return undefined;
+}
+
 // A commit of the mock workspace that the end-to-end test describes file by
 // file, by putting it in `window.__mockGitCommits` under its full hash.
 // Each file has the text it had before the commit, `oldText`, and the text
@@ -1139,6 +1155,10 @@ function mockChangedFile(
 //     workspace has them, by path: the text the file has on the branch, or
 //     null for a file the branch does not have. Every file that is not in
 //     `files` is on the branch as it is in the mock workspace.
+//   - `split` describes the commit at which the branch parted from every
+//     other branch: its hash, and its files in the form of `files`. A
+//     branch without `split` parted at the newest commit of the branch it
+//     is compared with.
 type MockBranch = {
   name: string;
   remote?: boolean;
@@ -1147,6 +1167,7 @@ type MockBranch = {
   author: string;
   summary: string;
   files?: Record<string, string | null>;
+  split?: { commit: string; files: Record<string, string | null> };
 };
 
 // The branches of the mock workspace, in the order `gitBranches` lists
@@ -1197,6 +1218,15 @@ function mockBranchText(branch: MockBranch, path: string): string | null {
   return FILES[path] ?? null;
 }
 
+// The text the file at `path` had at the commit at which the mock branch
+// `branch` parted from the others (`MockBranch.split`), or null when that
+// commit did not have the file. The branch must have a `split`.
+function mockSplitText(branch: MockBranch, path: string): string | null {
+  const files = branch.split?.files ?? {};
+  if (path in files) return files[path];
+  return FILES[path] ?? null;
+}
+
 // The text of one version of a file of the mock workspace: the file
 // itself for the version on disk, and the text the history has for a
 // commit. `HEAD` is the newest commit, and a hash with `^` is the commit
@@ -1207,6 +1237,10 @@ function mockVersionText(side: GitSide): string {
   if (side.commit == null) return FILES[side.path] ?? '';
   const branch = mockBranches().find((one) => one.commit === side.commit);
   if (branch) return mockBranchText(branch, side.path) ?? '';
+  const parted = mockBranches().find(
+    (one) => one.split?.commit === side.commit,
+  );
+  if (parted) return mockSplitText(parted, side.path) ?? '';
   const commits = mockHistoryOf(side.path).commits;
   if (side.commit === 'HEAD') return commits[0]?.text ?? '';
   const before = side.commit.endsWith('^');
@@ -2105,8 +2139,12 @@ export const mockApi: Api = {
     return branches.sort((a, b) => rank(a) - rank(b));
   },
   // The files whose text differs between two mock branches, or that only
-  // one of the two has.
-  async gitCompareBranches(base, head) {
+  // one of the two has. With `sinceSplit`, the old version of every file
+  // is the one of the commit at which the branch `head` parted
+  // (`MockBranch.split`). A branch without `split` parted at the newest
+  // commit of `base`, so the answer is then the same as without
+  // `sinceSplit`.
+  async gitCompareBranches(base, head, sinceSplit) {
     const branches = mockBranches();
     const old = branches.find((one) => mockRefname(one) === base);
     const next = branches.find((one) => mockRefname(one) === head);
@@ -2115,14 +2153,21 @@ export const mockApi: Api = {
         'no_such_branch',
         'Git has no branch with that name any more.',
       );
+    const parted = sinceSplit ? next.split : undefined;
+    const from = parted?.commit ?? old.commit;
+    const textBefore = (path: string) => {
+      if (parted) return mockSplitText(next, path);
+      return mockBranchText(old, path);
+    };
     const paths = new Set([
       ...Object.keys(FILES),
       ...Object.keys(old.files ?? {}),
       ...Object.keys(next.files ?? {}),
+      ...Object.keys(parted?.files ?? {}),
     ]);
     const files: GitChangedFile[] = [];
     for (const path of [...paths].sort()) {
-      const before = mockBranchText(old, path);
+      const before = textBefore(path);
       const after = mockBranchText(next, path);
       if (before === after) continue;
       let status: GitStatus = 'modified';
@@ -2132,7 +2177,7 @@ export const mockApi: Api = {
         mockChangedFile(
           path,
           status,
-          before == null ? null : { commit: old.commit, path },
+          before == null ? null : { commit: from, path },
           after == null ? null : { commit: next.commit, path },
         ),
       );
@@ -2142,7 +2187,13 @@ export const mockApi: Api = {
       name: branch.name,
       commit: branch.commit,
     });
-    return { base: tip(old), head: tip(next), files };
+    return {
+      base: tip(old),
+      head: tip(next),
+      sinceSplit: !!sinceSplit,
+      from,
+      files,
+    };
   },
   // Makes the mock branch `refname` the one that is checked out. The files
   // of the mock workspace stay as they are.
@@ -3311,6 +3362,7 @@ export const mockApi: Api = {
           ? undefined
           : request.about.artifactId,
       change: request.scope ? undefined : change,
+      excerpt: mockExcerpt(request),
       createdAt: new Date().toISOString(),
       updatedAt: '',
       messages: [],

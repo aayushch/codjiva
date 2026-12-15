@@ -200,6 +200,8 @@ describe('a comparison of two branches', () => {
   const compared: GitComparison = {
     base: tip('refs/heads/main', 'a'.repeat(40)),
     head: tip('refs/remotes/origin/fix/batch-limit', 'b'.repeat(40)),
+    sinceSplit: false,
+    from: 'a'.repeat(40),
     files: [file('internal/orders/limiter.go')],
   };
 
@@ -219,10 +221,40 @@ describe('a comparison of two branches', () => {
     expect(branchesOfChangeKey(key)).toEqual({
       base: 'main',
       head: 'origin/fix/batch-limit',
+      sinceSplit: false,
     });
-    expect(comparedLabel('main', 'origin/fix/batch-limit')).toBe(
-      'main → origin/fix/batch-limit',
+  });
+
+  it('writes the two branches in the order of a pull request', () => {
+    // The branch whose changes are shown comes first, and the branch it
+    // would be merged into second.
+    expect(comparedLabel('fix/batch-limit', 'main')).toBe(
+      'fix/batch-limit → main',
     );
+  });
+
+  it('gives a comparison since the branches parted a tab of its own', () => {
+    const tips = compareKey('refs/heads/main', 'refs/heads/topic', 'a.go');
+    const request = compareKey(
+      'refs/heads/main',
+      'refs/heads/topic',
+      'a.go',
+      true,
+    );
+    expect(tips).toBe('change:refs/heads/main..refs/heads/topic:a.go');
+    expect(request).toBe('change:refs/heads/main...refs/heads/topic:a.go');
+    expect(branchesOfChangeKey(request)).toEqual({
+      base: 'main',
+      head: 'topic',
+      sinceSplit: true,
+    });
+    expect(partsOfChangeKey(request).path).toBe('a.go');
+    const tab = compareTabOf(
+      { ...compared, sinceSplit: true },
+      compared.files[0],
+    );
+    expect(tab.compare?.sinceSplit).toBe(true);
+    expect(tab.key).toContain('refs/heads/main...refs/remotes/');
   });
 
   it('tells its tab from the tab of a commit and of what is not committed', () => {

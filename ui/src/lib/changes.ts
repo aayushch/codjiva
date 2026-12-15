@@ -34,11 +34,16 @@ import type {
 //
 // A change tab can also show one file of a comparison of two branches
 // (`GitComparison`). In place of the hash, its name then has the full
-// names of the two branches with `BETWEEN` between them, the branch the
-// files are compared from first. Git allows neither a colon nor two dots
-// in the name of a branch, so the parts can be told apart.
+// names of the two branches, the branch the files are compared from
+// first. Between the two names are two dots (`BETWEEN`) when the newest
+// commits of the branches are compared, and three dots (`SINCE_SPLIT`)
+// when only what the second branch changed since the two parted is shown.
+// That is how git writes the two kinds of comparison. Git allows neither
+// a colon nor two dots in the name of a branch, so the parts can be told
+// apart.
 export const CHANGE_PREFIX = 'change:';
 const BETWEEN = '..';
+const SINCE_SPLIT = '...';
 
 export const isChangeTab = (path: string) => path.startsWith(CHANGE_PREFIX);
 
@@ -49,10 +54,11 @@ export const isChangeTab = (path: string) => path.startsWith(CHANGE_PREFIX);
 //     committed.
 //   - `file` is the file, with the two versions that are compared.
 //   - `compare` is set for a tab that shows a file of a comparison of two
-//     branches: the branch the file is compared from, `base`, and the
-//     branch it is compared to, `head`. `commit` is then null and `author`,
-//     `summary` and `body` are empty, because the difference between two
-//     branches is not the change of one commit.
+//     branches: the branch the file is compared from, `base`, the branch
+//     it is compared to, `head`, and `sinceSplit` as in `GitComparison`.
+//     `commit` is then null and `author`, `summary` and `body` are empty,
+//     because the difference between two branches is not the change of
+//     one commit.
 export type ChangeTab = {
   key: string;
   commit: string | null;
@@ -61,7 +67,7 @@ export type ChangeTab = {
   summary: string;
   body: string;
   file: GitChangedFile;
-  compare?: { base: GitBranchTip; head: GitBranchTip };
+  compare?: { base: GitBranchTip; head: GitBranchTip; sinceSplit: boolean };
 };
 
 export const changeKey = (commit: string | null, path: string) =>
@@ -69,22 +75,39 @@ export const changeKey = (commit: string | null, path: string) =>
 
 // The `path` of the change tab that shows the file at `path` of a
 // comparison of the branches with the full names `base` and `head`.
-export const compareKey = (base: string, head: string, path: string) =>
-  `${CHANGE_PREFIX}${base}${BETWEEN}${head}:${path}`;
+// `sinceSplit` is as in `GitComparison`.
+export function compareKey(
+  base: string,
+  head: string,
+  path: string,
+  sinceSplit = false,
+): string {
+  const between = sinceSplit ? SINCE_SPLIT : BETWEEN;
+  return `${CHANGE_PREFIX}${base}${between}${head}:${path}`;
+}
 
 // The change tab for the file `file` of the comparison `compared`.
 export const compareTabOf = (
   compared: GitComparison,
   file: GitChangedFile,
 ): ChangeTab => ({
-  key: compareKey(compared.base.refname, compared.head.refname, file.path),
+  key: compareKey(
+    compared.base.refname,
+    compared.head.refname,
+    file.path,
+    compared.sinceSplit,
+  ),
   commit: null,
   author: '',
   time: 0,
   summary: '',
   body: '',
   file,
-  compare: { base: compared.base, head: compared.head },
+  compare: {
+    base: compared.base,
+    head: compared.head,
+    sinceSplit: compared.sinceSplit,
+  },
 });
 
 // The name the interface shows for the branch with the full name
@@ -93,25 +116,31 @@ export const branchName = (refname: string) =>
   refname.replace(/^refs\/(heads|remotes)\//, '');
 
 // The two branches a change tab compares, as the names the interface
-// shows, when `key` is the `path` of a tab that shows a file of a
+// shows, and whether it shows only what `head` changed since the two
+// parted, when `key` is the `path` of a tab that shows a file of a
 // comparison of two branches. Null for any other change tab.
 export function branchesOfChangeKey(
   key: string,
-): { base: string; head: string } | null {
+): { base: string; head: string; sinceSplit: boolean } | null {
   const named = partsOfChangeKey(key).commit ?? '';
   const at = named.indexOf(BETWEEN);
   if (at < 0) return null;
+  const sinceSplit = named.startsWith(SINCE_SPLIT, at);
+  const dots = sinceSplit ? SINCE_SPLIT : BETWEEN;
   return {
     base: branchName(named.slice(0, at)),
-    head: branchName(named.slice(at + BETWEEN.length)),
+    head: branchName(named.slice(at + dots.length)),
+    sinceSplit,
   };
 }
 
 // How the interface writes the two branches of a comparison where there is
-// one line for them: the branch the files are compared from, an arrow, and
-// the branch they are compared to.
-export const comparedLabel = (base: string, head: string) =>
-  `${base} → ${head}`;
+// one line for them, in the order a pull request is written: the branch
+// whose changes are shown (`head`), an arrow, and the branch it is compared
+// with (`base`), which a pull request would merge it into. For a pull
+// request of `feature` into `main` that is "feature → main".
+export const comparedLabel = (head: string, base: string) =>
+  `${head} → ${base}`;
 
 // The change tab for the file `file` of the change set `set`.
 export const changeTabOf = (

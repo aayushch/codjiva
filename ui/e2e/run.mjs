@@ -7397,6 +7397,31 @@ check(
     (await marked()).join(),
   );
 
+  // The highlight of the line a jump led to goes away when the user clicks
+  // in the code, and when they press a key there that makes no jump. A key
+  // that is only held with another key leaves it, and so does F2, which
+  // goes on to the bookmark after the highlighted line.
+  const highlighted = () => page.locator('.source-line.ref').count();
+  await page.locator('.source-tick').first().click();
+  await page.locator('.source-line.ref[data-line="9"]').waitFor();
+  await page.locator('.source-line[data-line="12"] .source-text').click();
+  await page.locator('.source-line.ref').waitFor({ state: 'detached' });
+  const afterPress = await highlighted();
+  await page.keyboard.press('F2');
+  await page.locator('.source-line.ref[data-line="27"]').waitFor();
+  await page.keyboard.press('F2');
+  await page.locator('.source-line.ref[data-line="34"]').waitFor();
+  await page.keyboard.press('Shift');
+  await page.waitForTimeout(150);
+  const afterShift = await highlighted();
+  await page.keyboard.press('ArrowDown');
+  await page.locator('.source-line.ref').waitFor({ state: 'detached' });
+  check(
+    afterPress === 0 && afterShift === 1 && (await highlighted()) === 0,
+    'the highlight of the line a jump led to goes away with the next click or key in the code, and a key that jumps keeps the line it went to',
+    `${afterPress} after the click, ${afterShift} after Shift, ${await highlighted()} after the arrow key`,
+  );
+
   // A second double click removes one, and the list removes the rest. The
   // line a jump went to is highlighted, and removing its bookmark removes
   // that highlight too.
@@ -11705,10 +11730,13 @@ check(
   await logRows.filter({ hasText: 'Add two prices' }).waitFor();
 
   // ---- the Branches tab of the sidebar
-  // The stand-in backend is given five branches. `fix/batch-limit` has
-  // another number in `diffs/price.go` than `main`, has a file
-  // `diffs/quota.go` that `main` lacks, and lacks `go.mod`. `origin/topic`
-  // is a remote-tracking branch without a local branch of its name.
+  // The stand-in backend is given five branches. `main` has another number
+  // in `diffs/price.go` than `fix/batch-limit`, has a file `diffs/quota.go`
+  // that `fix/batch-limit` lacks, and lacks `go.mod`. At the commit where
+  // `main` parted from the other branches (`split`), it already had its
+  // number and lacked `go.mod`, and did not have `diffs/quota.go` yet. So
+  // since then `main` has only added that file. `origin/topic` is a
+  // remote-tracking branch without a local branch of its name.
   await page.evaluate(() => {
     const at = Math.floor(Date.now() / 1000);
     const hash = (start) => start.padEnd(40, '0');
@@ -11717,7 +11745,19 @@ check(
       time: at - 2 * 86_400,
       author: 'Bo Reader',
       summary: 'Add two prices',
-      files: { 'diffs/price.go': 'package diffs\n\nconst Quota = 10\n' },
+      files: {
+        'diffs/price.go': 'package diffs\n\nconst Quota = 20\n',
+        'diffs/quota.go': 'package diffs\n\nconst Limit = 5\n',
+        'go.mod': null,
+      },
+      split: {
+        commit: hash('b9'),
+        files: {
+          'diffs/price.go': 'package diffs\n\nconst Quota = 20\n',
+          'diffs/quota.go': null,
+          'go.mod': null,
+        },
+      },
     };
     window.__mockBranches = [
       { name: 'main', ...main },
@@ -11727,11 +11767,7 @@ check(
         time: at - 3 * 3600,
         author: 'Ada Writer',
         summary: 'Limit the batch',
-        files: {
-          'diffs/price.go': 'package diffs\n\nconst Quota = 20\n',
-          'diffs/quota.go': 'package diffs\n\nconst Limit = 5\n',
-          'go.mod': null,
-        },
+        files: { 'diffs/price.go': 'package diffs\n\nconst Quota = 10\n' },
       },
       {
         name: 'release',
@@ -11763,8 +11799,10 @@ check(
     (
       await branchRows.evaluateAll((rows) =>
         rows.map((row) => {
+          // The word of a mark is its first piece of text. The mark of the
+          // branch that is selected for compare has a button after it.
           const marks = [...row.querySelectorAll('.log-merge')]
-            .map((mark) => mark.textContent.trim())
+            .map((mark) => mark.firstChild.textContent.trim())
             .join(',');
           const name = row.querySelector('.log-summary').textContent;
           return marks ? `${name} [${marks}]` : name;
@@ -11870,6 +11908,32 @@ check(
   const currentCannot = await menuItem('Switch to the branch').isDisabled();
   await menuItem('Select for compare').click();
   await branchRow('main').locator('.log-merge.picked').waitFor();
+  // The cross after the word "compare" takes the choice back: the word is
+  // gone, and no other branch offers to compare with `main`. The row keeps
+  // its height while it has the word with the cross.
+  const rowWithWord = await branchRow('main').evaluate(
+    (row) => row.getBoundingClientRect().height,
+  );
+  await branchRow('main')
+    .getByRole('button', { name: 'Do not compare with this branch' })
+    .click();
+  await branchRow('main')
+    .locator('.log-merge.picked')
+    .waitFor({ state: 'detached' });
+  await branchRow('fix/batch-limit').click({ button: 'right' });
+  await page.locator('.menu').waitFor();
+  const menuAfterUnpick = await menuLabels();
+  await page.keyboard.press('Escape');
+  check(
+    rowWithWord === 50 &&
+      menuAfterUnpick === 'Switch to the branch|Select for compare' &&
+      (await branchNames()).startsWith('main [current]|'),
+    'the cross after the word "compare" takes the choice of a branch for compare back',
+    `${rowWithWord} / ${menuAfterUnpick} / ${await branchNames()}`,
+  );
+  await branchRow('main').click({ button: 'right' });
+  await menuItem('Select for compare').click();
+  await branchRow('main').locator('.log-merge.picked').waitFor();
   const ownMenu = async () => {
     await branchRow('main').click({ button: 'right' });
     await page.locator('.menu').waitFor();
@@ -11893,6 +11957,10 @@ check(
   );
 
   // The comparison lists the files that differ, in place of the branches.
+  // The branch that was selected for compare, `main`, is the one whose
+  // changes are shown, and the foot names the two branches as a pull
+  // request does: the branch with the changes, then the branch it is
+  // compared with.
   await menuItem('Compare with main').click();
   await changeRow('quota.go').waitFor();
   const backToBranches = page.getByRole('button', {
@@ -11909,6 +11977,141 @@ check(
       (await sidebarTop('.changes-tree')) === topOfTree,
     'comparing two branches lists the files that differ, with a button that goes back to the branches',
     `${await changeNames()} / ${await page.locator('.changes-what').innerText()}`,
+  );
+
+  // The foot has a button that exchanges the two branches. What `main`
+  // added is then what `fix/batch-limit` lacks, and the other way round.
+  const footNames = async () =>
+    (await page.locator('.changes-what').innerText())
+      .replace(/\s+/g, ' ')
+      .trim();
+  const swapBranches = page.getByRole('button', {
+    name: 'Swap the two branches',
+  });
+  // The button is directly after the names, and the button for the view of
+  // a pull request is further right, in front of the count of files.
+  const footOrder = await page.evaluate(() => {
+    const box = (selector) =>
+      document.querySelector(selector).getBoundingClientRect();
+    const names = box('.changes-foot .changes-what');
+    const swap = box('.changes-foot [aria-label="Swap the two branches"]');
+    const request = box(
+      '.changes-foot [aria-label="Compare as a pull request"]',
+    );
+    const count = box('.changes-foot .changes-count');
+    return {
+      afterNames: Math.round(swap.left - names.right),
+      swapFirst: swap.right <= request.left,
+      requestBeforeCount: request.right <= count.left,
+    };
+  });
+  check(
+    footOrder.afterNames >= 0 &&
+      footOrder.afterNames <= 10 &&
+      footOrder.swapFirst &&
+      footOrder.requestBeforeCount,
+    'the swap button is directly after the names of the two branches',
+    JSON.stringify(footOrder),
+  );
+  // The two buttons have the app's own label, which is drawn above the
+  // button and inside the window, and not the tooltip of the system.
+  await swapBranches.hover();
+  const footTips = await page.evaluate(() => {
+    const buttons = [...document.querySelectorAll('.changes-foot .tb-btn')];
+    const swap = buttons[0];
+    const label = getComputedStyle(swap, '::after');
+    const at = swap.getBoundingClientRect();
+    return {
+      tips: buttons.map((button) => button.dataset.tip),
+      titles: buttons.filter((button) => button.hasAttribute('title')).length,
+      shown: label.display,
+      above: parseFloat(label.bottom) > at.height,
+    };
+  });
+  await page.mouse.move(700, 400);
+  check(
+    footTips.tips.join('|') ===
+      'Swap the two branches|Pull request view: only what the first branch changed' &&
+      footTips.titles === 0 &&
+      footTips.shown === 'block' &&
+      footTips.above,
+    "the buttons of the foot show the app's own label above them",
+    JSON.stringify(footTips),
+  );
+  await swapBranches.click();
+  await page.locator('.changes-what', { hasText: /^fix/ }).waitFor();
+  await page
+    .locator('.changes-tree .row[data-git="deleted"]')
+    .first()
+    .waitFor();
+  const swapped = { names: await footNames(), files: await changeNames() };
+  await swapBranches.click();
+  await page.locator('.changes-what', { hasText: /^main/ }).waitFor();
+  await changeRow('quota.go').locator('..').waitFor();
+  await page.waitForFunction(
+    () =>
+      document.querySelector('.changes-tree .row[data-git="added"] .name')
+        ?.textContent === 'quota.go',
+  );
+  check(
+    swapped.names === 'fix/batch-limit → main' &&
+      swapped.files === 'diffs/|  price.go M|  quota.go D|go.mod A' &&
+      (await footNames()) === 'main → fix/batch-limit' &&
+      (await changeNames()) === 'diffs/|  price.go M|  quota.go A|go.mod D',
+    'the swap button exchanges the two branches of a comparison',
+    `${JSON.stringify(swapped)} / ${await footNames()} / ${await changeNames()}`,
+  );
+
+  // The other button of the foot shows only what `main` changed since it
+  // parted from the other branches, as a pull request does. A file of that
+  // list has a tab of its own, and its bar says what is shown.
+  const asRequest = page.getByRole('button', {
+    name: 'Compare as a pull request',
+  });
+  const pressedBefore = await asRequest.getAttribute('aria-pressed');
+  await asRequest.click();
+  await page.locator('.changes-count', { hasText: '1 file' }).waitFor();
+  const request = {
+    pressed: await asRequest.getAttribute('aria-pressed'),
+    names: await footNames(),
+    files: await changeNames(),
+  };
+  await changeRow('quota.go').click();
+  await page.locator('.diff-line.added').first().waitFor();
+  request.bar = await barText();
+  request.where = await tabOn.locator('.where').textContent();
+  request.tabs = await page
+    .locator('.file-tab')
+    .filter({ hasText: 'quota.go' })
+    .count();
+  // That tab is closed again with its menu, so that the row of file tabs
+  // is as the next steps expect it.
+  await tabOn.click({ button: 'right' });
+  await page
+    .locator('.menu .menu-label')
+    .getByText('Close', { exact: true })
+    .click();
+  await page.waitForFunction(
+    () =>
+      ![...document.querySelectorAll('.file-tab .name')].some(
+        (name) => name.textContent === 'quota.go',
+      ),
+  );
+  await asRequest.click();
+  await page.locator('.changes-count', { hasText: '3 files' }).waitFor();
+  check(
+    pressedBefore === 'false' &&
+      request.pressed === 'true' &&
+      request.names === 'main → fix/batch-limit' &&
+      request.files === 'diffs/|  quota.go A' &&
+      request.bar ===
+        'main → fix/batch-limit all files · changes since the branches parted · created the file' &&
+      request.where === 'main → fix/batch-limit' &&
+      request.tabs === 1 &&
+      (await asRequest.getAttribute('aria-pressed')) === 'false' &&
+      (await changeNames()) === 'diffs/|  price.go M|  quota.go A|go.mod D',
+    'the pull request button lists only what the branch changed since the two parted, and a second click shows every difference again',
+    `${pressedBefore} / ${JSON.stringify(request)} / ${await changeNames()}`,
   );
 
   // A file of the comparison opens a change tab with the version of each
@@ -12280,14 +12483,23 @@ check(
     .filter({ hasNot: page.locator('.where') })
     .click();
   await barHas('Add two prices');
+  // The panel beside the diff view is the panel of the source view. Its
+  // first section is "References", which is closed to its heading while no
+  // name is selected, and its second section holds the discussion about
+  // the change.
+  const talkHeads = talk.locator('.sp-toggle');
   check(
     (await talk.count()) === 1 &&
-      /discussion/i.test(await talk.locator('.sp-head').innerText()) &&
-      !/references/i.test(await talk.innerText()) &&
+      (await talkHeads.count()) === 2 &&
+      /references/i.test(await talkHeads.first().innerText()) &&
+      (await talkHeads.first().getAttribute('aria-expanded')) === 'false' &&
+      /discussion/i.test(await talkHeads.last().innerText()) &&
+      (await talkHeads.last().getAttribute('aria-expanded')) === 'true' &&
+      (await talk.locator('.symbol-panel').count()) === 0 &&
       (await talk.locator('.chip').allTextContents())
         .map((text) => text.trim())
         .join('|') === 'This file|Whole commit',
-    'the panel beside the diff view holds the discussions about the change and no references',
+    'the panel beside the diff view has the two sections of the source view, with the references closed and the discussion about the change open',
     await talk.innerText(),
   );
   await page
@@ -12351,6 +12563,24 @@ check(
   await page.mouse.up();
   const selectBar = page.locator('.select-bar');
   await selectBar.waitFor();
+  // The bar of the diff view is at the right edge of the code as well,
+  // level with the first selected row.
+  const diffBarAt = await page.evaluate(() => {
+    const code = document.querySelector('.diff-panes').getBoundingClientRect();
+    const box = document.querySelector('.select-bar').getBoundingClientRect();
+    const first = document
+      .querySelector('.diff-line.added')
+      .getBoundingClientRect();
+    return {
+      fromRight: Math.round(code.right - box.right),
+      level: Math.round(box.top - first.top),
+    };
+  });
+  check(
+    diffBarAt.fromRight === 60 && Math.abs(diffBarAt.level) <= 1,
+    'the bar for selected lines of a diff is at the right edge of the code, level with the first selected row',
+    JSON.stringify(diffBarAt),
+  );
   const barLabel = (await selectBar.locator('.what').innerText()).trim();
   await selectBar.getByRole('button', { name: 'Discuss' }).click();
   await talk.locator('.ask-box .pill').waitFor();
@@ -12401,6 +12631,42 @@ check(
     JSON.stringify(aboutDeleted),
   );
   await talkBox.fill('');
+
+  // The dialog that lists every discussion goes to a discussion about a
+  // change as well: from the tab of a file, it opens the change tab of the
+  // file the discussion is about, with the discussion beside the diff.
+  {
+    const pick = page.locator('.dialog.quick[aria-label="Go to a discussion"]');
+    await page
+      .locator('.file-tab')
+      .filter({ hasText: 'guide.md' })
+      .filter({ hasNot: page.locator('.where') })
+      .click();
+    await page.locator('.file-tab.on', { hasText: 'guide.md' }).waitFor();
+    await page.keyboard.press('Control+Shift+D');
+    await pick.locator('.input').fill('file deleted');
+    await pick.locator('.quick-row').first().waitFor();
+    const found = {
+      title: await pick.locator('.quick-row .name').first().textContent(),
+      where: await pick.locator('.quick-row .where').first().textContent(),
+      kind: await pick.locator('.quick-row .nav-tag').first().textContent(),
+    };
+    await page.keyboard.press('Enter');
+    await pick.waitFor({ state: 'detached' });
+    await page.locator('.file-tab.on .name.gone').waitFor();
+    await talk.locator('.ask-q').first().waitFor();
+    check(
+      found.title === 'Why was this file deleted?' &&
+        found.where === 'diffs/legacy.go · commit c300000' &&
+        found.kind === 'change' &&
+        (await tabOn.locator('.name').textContent()) === 'legacy.go' &&
+        (await talk.locator('.ask-q').first().innerText()).includes(
+          'Why was this file deleted?',
+        ),
+      'choosing a discussion about a change opens the change tab of its file, with the discussion beside the diff',
+      JSON.stringify(found),
+    );
+  }
 
   // The change tabs are closed, and the workspace is as it was before.
   for (;;) {
@@ -13118,6 +13384,32 @@ const words = async (locator) =>
   // A whole function is named by its name.
   await selectLines(20, 32);
   await bar.waitFor();
+  // The bar is at the right edge of the code, level with the first selected
+  // line and about as tall as one line of code, so the selected code stays
+  // readable under it.
+  const barAt = await page.evaluate(() => {
+    const view = document.querySelector('.source');
+    const code = view.getBoundingClientRect();
+    const box = document.querySelector('.select-bar').getBoundingClientRect();
+    const first = document
+      .querySelector('.source-line[data-line="20"] .source-text')
+      .getBoundingClientRect();
+    const scrollBar = view.offsetWidth - view.clientWidth;
+    return {
+      fromRight: Math.round(code.right - scrollBar - box.right),
+      level: Math.round(box.top - first.top),
+      height: Math.round(box.height),
+      clearOfCode: box.left > first.right,
+    };
+  });
+  check(
+    barAt.fromRight === 60 &&
+      Math.abs(barAt.level) <= 1 &&
+      barAt.height === 28 &&
+      barAt.clearOfCode,
+    'the bar for selected lines is at the right edge of the code, level with the first selected line and one line tall',
+    JSON.stringify(barAt),
+  );
   check(
     (await bar.locator('.what').textContent()) === 'Handler.Submit' &&
       (await bar.locator('.seg').count()) === 0,
@@ -13135,6 +13427,77 @@ const words = async (locator) =>
     await bar.textContent(),
   );
   await shot('17-select-bar');
+  // The code of a line starts with an empty box that is as tall as the row
+  // and takes no width (`.source-text::before` in app-extra.css). The
+  // engine of the desktop app on macOS draws a thin line of the colour of
+  // the selection in the last selected line without it. That engine is not
+  // the one of this test, so the test looks at the box and not at the
+  // line.
+  const strut = await page.evaluate(() => {
+    const text = document.querySelector('.source-line .source-text');
+    const look = getComputedStyle(text, '::before');
+    return {
+      display: look.display,
+      height: look.height,
+      width: look.width,
+      row: getComputedStyle(text.closest('.source-line')).height,
+    };
+  });
+  check(
+    strut.display === 'inline-block' &&
+      strut.height === strut.row &&
+      strut.width === '0px',
+    'the code of a line starts with an empty box as tall as the row, which takes no width',
+    JSON.stringify(strut),
+  );
+  // A click on selected code removes the selection, and the bar with it.
+  // The bar is looked for after a moment, because it is removed when the
+  // pointer goes down and must not come back when the pointer is released.
+  await page
+    .locator('.source-line[data-line="22"] .source-text')
+    .click({ position: { x: 60, y: 10 } });
+  await page.waitForTimeout(500);
+  check(
+    (await page.evaluate(() => getSelection().isCollapsed)) &&
+      (await bar.count()) === 0,
+    'a click on selected code removes the selection and the bar for it',
+    `${await bar.count()} bar`,
+  );
+  // A second click, with nothing selected, puts the text about the last
+  // change of a line on line 22. The lines 21 to 23 are then selected
+  // around it. The text is no part of the selection: it does not get the
+  // colour of the selection, and it is not in the text that a copy takes.
+  await page
+    .locator('.source-line[data-line="22"] .source-text')
+    .click({ position: { x: 60, y: 10 } });
+  await page.locator('.source-line[data-line="22"] .source-blame').waitFor();
+  const noteInSelection = await page.evaluate(() => {
+    const holder = (line) =>
+      document.querySelector(`.source-line[data-line="${line}"] .source-text`);
+    const range = new Range();
+    range.setStart(holder(21), 0);
+    range.setEnd(holder(23), holder(23).childNodes.length);
+    getSelection().removeAllRanges();
+    getSelection().addRange(range);
+    const note = document.querySelector('.source-blame');
+    const look = getComputedStyle(note);
+    const selected = getSelection().toString();
+    return {
+      background: look.backgroundColor,
+      shadow: look.boxShadow,
+      copied: selected.includes(note.textContent.trim()),
+      selected: selected.length,
+    };
+  });
+  check(
+    noteInSelection.background === 'rgba(0, 0, 0, 0)' &&
+      noteInSelection.shadow === 'none' &&
+      !noteInSelection.copied &&
+      noteInSelection.selected > 0,
+    'the text about the last change of a line is not coloured as selected and is not copied with the code',
+    JSON.stringify(noteInSelection),
+  );
+  await page.evaluate(() => getSelection().removeAllRanges());
   // A word that is selected, to copy it, brings no bar up.
   await page
     .locator('.source-line[data-line="27"] .source-text')
@@ -13175,6 +13538,120 @@ const words = async (locator) =>
       (await mark.getAttribute('data-tip')) === 'lines 21–23 · discussion',
     'a question about selected code is about those lines, and the lines get a mark',
     JSON.stringify(asked),
+  );
+
+  // ---- finding a discussion
+  // The file of that discussion has a speech bubble in the file tree, and
+  // the folders above it have a smaller one.
+  const talkMark = (path) =>
+    page.locator(`.row[data-path="${path}"] .talk-mark`);
+  await talkMark('internal/orders/handler.go').waitFor();
+  const talkMarks = {
+    file: await talkMark('internal/orders/handler.go').getAttribute('class'),
+    fileSays: await talkMark('internal/orders/handler.go').getAttribute(
+      'title',
+    ),
+    folder: await talkMark('internal/orders').getAttribute('class'),
+    folderSays: await talkMark('internal/orders').getAttribute('title'),
+  };
+  check(
+    !talkMarks.file.includes('inside') &&
+      /^Has (a discussion|\d+ discussions)$/.test(talkMarks.fileSays) &&
+      talkMarks.folder.includes('inside') &&
+      /inside ha(s|ve) a discussion$/.test(talkMarks.folderSays),
+    'a file that has a discussion has a speech bubble in the file tree, and so have the folders above it',
+    JSON.stringify(talkMarks),
+  );
+
+  // The key lists every discussion in a dialog, the one that was added to
+  // last first. The stand-in backend is not macOS, so the key is Control
+  // and Shift with D.
+  const discussionsKey = 'Control+Shift+D';
+  const pick = page.locator('.dialog.quick[aria-label="Go to a discussion"]');
+  const pickBox = pick.locator('.input');
+  const pickRows = pick.locator('.quick-row');
+  const pickTitles = async () =>
+    (await pickRows.locator('.name').allTextContents()).join('|');
+  await page.keyboard.press(discussionsKey);
+  await pickRows.first().waitFor();
+  const newest = {
+    title: await pickRows.first().locator('.name').textContent(),
+    where: await pickRows.first().locator('.where').textContent(),
+    kind: await pickRows.first().locator('.nav-tag').textContent(),
+    focused: await pickBox.evaluate((box) => box === document.activeElement),
+    all: await pickRows.count(),
+  };
+  // Words of the title, of the file and the part, and of the selected
+  // code each find the discussion. Line 21 of the file holds
+  // `o.Validate()`.
+  await pickBox.fill('CHECKED first');
+  const byTitle = await pickTitles();
+  await pickBox.fill('handler.go lines 21');
+  const byPlace = await pickTitles();
+  await pickBox.fill('o.validate()');
+  const byCode = await pickTitles();
+  await pickBox.fill('no such words anywhere');
+  const noneFound = (await pick.locator('.quick-none').innerText()).trim();
+  await page.keyboard.press(discussionsKey);
+  await pick.waitFor({ state: 'detached' });
+  check(
+    newest.title === 'Why is the order checked first?' &&
+      newest.where === 'internal/orders/handler.go · lines 21–23' &&
+      newest.kind === 'code' &&
+      newest.focused &&
+      newest.all > 1 &&
+      byTitle === 'Why is the order checked first?' &&
+      byPlace.split('|').includes('Why is the order checked first?') &&
+      byCode.split('|').includes('Why is the order checked first?') &&
+      noneFound === 'No discussion has these words.',
+    'the dialog of discussions lists them newest first and finds one by its title, its file and part, and its code',
+    `${JSON.stringify(newest)} / ${byTitle} / ${byPlace} / ${byCode} / ${noneFound}`,
+  );
+
+  // A discussion about a visual is in the list too. Choosing it shows the
+  // visual, with the discussion in the Ask tab of the panel beside it.
+  await page.keyboard.press(discussionsKey);
+  await pickBox.fill('what does submit do');
+  await pickRows.first().waitFor();
+  const aboutVisual = {
+    title: await pickRows.first().locator('.name').textContent(),
+    kind: await pickRows.first().locator('.nav-tag').textContent(),
+  };
+  await page.keyboard.press('Enter');
+  await pick.waitFor({ state: 'detached' });
+  const visualAsk = page.locator('.inspector .ask');
+  await visualAsk.locator('.ask-q').first().waitFor();
+  check(
+    aboutVisual.title === 'What does Submit do?' &&
+      aboutVisual.kind === 'visual' &&
+      // The tab also has the number of discussions after its name.
+      (await page.locator('.insp-tabs .itab.on').innerText())
+        .trim()
+        .startsWith('Ask') &&
+      (await visualAsk.locator('.ask-q').first().innerText()).includes(
+        'What does Submit do?',
+      ),
+    'choosing a discussion about a visual shows the visual with the discussion in the Ask tab',
+    JSON.stringify(aboutVisual),
+  );
+
+  // Enter goes to the discussion: from another file, the file is shown at
+  // the lines of the discussion, and the panel has the discussion open.
+  await row('store.go').click();
+  await page.locator('.file-tab.on', { hasText: 'store.go' }).waitFor();
+  await page.keyboard.press(discussionsKey);
+  await pickBox.fill('checked first');
+  await pickRows.first().waitFor();
+  await page.keyboard.press('Enter');
+  await pick.waitFor({ state: 'detached' });
+  await page.locator('.file-tab.on', { hasText: 'handler.go' }).waitFor();
+  await page.locator('.source-line.in-scope').first().waitFor();
+  check(
+    (await scopeSection.locator('.sp-what').textContent()) === 'lines 21–23' &&
+      (await page.locator('.source-line.in-scope').count()) === 3 &&
+      /Lines 21 to 23 queues/.test(await ask.locator('.ask-a').textContent()),
+    'choosing a discussion in the dialog shows its file at its lines, with the discussion open beside it',
+    await scopeSection.locator('.sp-what').textContent(),
   );
 
   // The file of that discussion is reported as changed. The discussions
@@ -13759,6 +14236,31 @@ const words = async (locator) =>
     (await pin.getAttribute('aria-pressed')) === 'false',
     'the pin button takes the pin away',
   );
+  // The discussion is open and not pinned. Beside the changes of the same
+  // file the panel shows the discussion about the change in its place,
+  // and the open discussion is on show again when the text is.
+  const changesOfFile = page.getByRole('button', {
+    name: 'Changes',
+    exact: true,
+  });
+  await changesOfFile.click();
+  await page.locator('.diff').waitFor();
+  await panel.locator('.ask').waitFor();
+  const besideChanges = {
+    heading: await heading.textContent(),
+    pins: await pin.count(),
+    closes: await close.count(),
+  };
+  await changesOfFile.click();
+  await page.locator('.source-line.in-scope').first().waitFor();
+  check(
+    besideChanges.heading === 'handler.go' &&
+      besideChanges.pins === 0 &&
+      besideChanges.closes === 0 &&
+      (await heading.textContent()) === 'lines 21–23',
+    'an open discussion that is not pinned gives way to the discussion about the change beside a diff, and is back with the text',
+    `${JSON.stringify(besideChanges)} / ${await heading.textContent()}`,
+  );
   await row('store.go').click();
   await page.locator('.source-line[data-line="6"]').waitFor();
   check(
@@ -13783,6 +14285,62 @@ const words = async (locator) =>
     'a pinned discussion about a whole file stays open beside another file and names its file',
     await heading.textContent(),
   );
+
+  // The same panel is beside a diff, so the pinned discussion stays open
+  // beside the changes of the file on screen.
+  await changesOfFile.click();
+  await page.locator('.diff').waitFor();
+  const pinnedBesideDiff = {
+    panels: await panel.count(),
+    heading: await heading.textContent(),
+    questions: await ask.locator('.ask-q').count(),
+    pinned: await pin.getAttribute('aria-pressed'),
+  };
+  // "Discuss the changes of this file" shows the discussion about the
+  // change. The pinned discussion is listed above it.
+  await page
+    .getByRole('button', { name: 'Discuss the changes of this file' })
+    .first()
+    .click();
+  await panel.locator('.chip', { hasText: 'This file' }).waitFor();
+  const changeOnShow = {
+    heading: await heading.textContent(),
+    listed: await pinnedRows.count(),
+    pins: await pin.count(),
+  };
+  // A click on the pinned discussion opens it beside the diff, and closing
+  // it shows the discussion about the change again.
+  await pinnedRows.first().click();
+  await ask.locator('.ask-q').first().waitFor();
+  const reopened = {
+    heading: await heading.textContent(),
+    diff: await page.locator('.diff').count(),
+    closeSays: await close.getAttribute('data-tip'),
+  };
+  await close.click();
+  await panel.locator('.chip', { hasText: 'This file' }).waitFor();
+  check(
+    pinnedBesideDiff.panels === 1 &&
+      pinnedBesideDiff.heading === 'handler.go' &&
+      pinnedBesideDiff.questions > 0 &&
+      pinnedBesideDiff.pinned === 'true' &&
+      changeOnShow.heading === 'store.go' &&
+      changeOnShow.listed === 1 &&
+      changeOnShow.pins === 0 &&
+      reopened.heading === 'handler.go' &&
+      reopened.diff === 1 &&
+      reopened.closeSays ===
+        'Close this and show the discussion of the change' &&
+      (await pinnedRows.count()) === 1,
+    'a pinned discussion is shown beside a diff as it is beside a file: it stays open, it is listed above the discussion about the change, and it opens and closes there',
+    `${JSON.stringify(pinnedBesideDiff)} / ${JSON.stringify(changeOnShow)} / ${JSON.stringify(reopened)}`,
+  );
+  // The text of the file is shown again, with the pinned discussion open,
+  // as the next steps expect it.
+  await changesOfFile.click();
+  await page.locator('.source-line[data-line="6"]').waitFor();
+  await pinnedRows.first().click();
+  await ask.locator('.ask-q').first().waitFor();
   // Deleting a pinned discussion takes its pin with it.
   await ask.locator('.ask-head .tb-btn').click();
   await ask.locator('.ask-head .tb-btn').click();
@@ -15148,23 +15706,25 @@ const words = async (locator) =>
   await page.waitForFunction(
     () => document.querySelectorAll('.diff-use').length === 0,
   );
+  const refsHeading = panel.locator('.sp-toggle', { hasText: 'References' });
   check(
     (await panel.locator('.symbol-panel').count()) === 0 &&
-      (await panel.locator('.sp-toggle').first().textContent()).includes(
-        'Discussion',
-      ),
-    'Escape leaves no name selected, and the panel has only the discussion again',
+      (await refsHeading.getAttribute('aria-expanded')) === 'false' &&
+      (await talkHeading.getAttribute('aria-expanded')) === 'true',
+    'Escape leaves no name selected, and the references are closed to their heading again',
     String(await panel.locator('.symbol-panel').count()),
   );
 
-  // The discussion can be closed while it is the only section, and the
-  // button that discusses the changes of the file opens it again.
+  // The discussion can be closed while the references have nothing to
+  // show, and the button that discusses the changes of the file opens it
+  // again.
   await talkHeading.click();
   await page.waitForFunction(
     () => !document.querySelector('.source-panel .sp-body'),
   );
   const closedAlone =
-    (await panel.locator('.sp-section').count()) === 1 &&
+    (await panel.locator('.sp-section').count()) === 2 &&
+    (await refsHeading.getAttribute('aria-expanded')) === 'false' &&
     (await talkHeading.getAttribute('aria-expanded')) === 'false';
   await page
     .getByRole('button', { name: 'Discuss the changes of this file' })
@@ -15173,7 +15733,7 @@ const words = async (locator) =>
   await panel.locator('.sp-body.scope .ask').waitFor();
   check(
     closedAlone && (await talkHeading.getAttribute('aria-expanded')) === 'true',
-    'the discussion beside the diff view closes to its heading alone, and "Discuss the changes of this file" opens it again',
+    'the discussion beside the diff view closes to its heading, and "Discuss the changes of this file" opens it again',
     `closed alone: ${closedAlone}`,
   );
 

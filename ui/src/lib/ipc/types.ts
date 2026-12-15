@@ -250,16 +250,26 @@ export type GitBranch = {
 export type GitBranchTip = { refname: string; name: string; commit: string };
 
 // The files that differ between two branches.
-//   - `base` is the branch the files are compared from. Its version of a
-//     file is the old version.
+//   - `base` is the branch the files are compared from. In a pull request
+//     it is the branch that is merged into.
 //   - `head` is the branch the files are compared to. Its version of a file
-//     is the new version.
+//     is the new version. In a pull request it is the branch that is
+//     merged.
+//   - `sinceSplit` is false when the newest commits of the two branches
+//     are compared as they are. It is true when only what `head` changed
+//     since the two branches parted is listed, as a pull request of `head`
+//     into `base` shows it.
+//   - `from` is the full hash of the commit the old version of every file
+//     is read from: the newest commit of `base`, or with `sinceSplit` the
+//     commit at which the two branches parted.
 //   - `files` are the files that differ, ordered by `path`. A file that
-//     only `head` has counts as added, and a file that only `base` has
-//     counts as deleted.
+//     only the new version has counts as added, and a file that only the
+//     old version has counts as deleted.
 export type GitComparison = {
   base: GitBranchTip;
   head: GitBranchTip;
+  sinceSplit: boolean;
+  from: string;
   files: GitChangedFile[];
 };
 
@@ -1271,6 +1281,10 @@ export type Thread = {
   scope?: Scope;
   artifactId?: string;
   change?: ChangeRef;
+  // The start of the code the discussion was started about, at most 1,000
+  // characters, so that the user can find the discussion by its code. A
+  // discussion about a visual or about a change has none.
+  excerpt?: string;
   createdAt: string;
   updatedAt: string;
   messages: ThreadMessage[];
@@ -2650,10 +2664,18 @@ export interface Api {
   // newest commit, newest first. Null when git cannot say, for example for
   // a folder that is not inside a repository.
   gitBranches(): Promise<GitBranch[] | null>;
-  // The files that differ between the newest commit of the branch `base`
-  // and the newest commit of the branch `head`, as `git diff base head`
-  // lists them. Both are full names (`GitBranch.refname`).
-  gitCompareBranches(base: string, head: string): Promise<GitComparison>;
+  // The files that differ between the branches `base` and `head`, which
+  // are full names (`GitBranch.refname`). Without `sinceSplit`, the newest
+  // commits of the two are compared, as `git diff base head` does. With
+  // `sinceSplit`, the commit at which the two parted is compared with the
+  // newest commit of `head`, as `git diff base...head` does. The promise is
+  // rejected with the code `no_common_commit` when `sinceSplit` is asked
+  // for two branches that have no commit in common.
+  gitCompareBranches(
+    base: string,
+    head: string,
+    sinceSplit?: boolean,
+  ): Promise<GitComparison>;
   // Checks out the branch with the full name `refname`, which changes the
   // files of the repository on disk. For a remote-tracking branch, git
   // makes a local branch that follows it and checks that one out. The

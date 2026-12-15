@@ -27,8 +27,8 @@
   } from '$lib/state/app.svelte';
   import Splitter from './Splitter.svelte';
 
-  // The frame of the panel on the right of the source view
-  // (SourcePanel.svelte) and of the diff view (ChangeTalk.svelte). It draws
+  // The frame of the panel on the right of the source view and of the
+  // diff view (SourcePanel.svelte). It draws
   // one or two sections, one above the other. Each section is a heading
   // and a body. The component that renders this one says which sections
   // there are (`sections`), and gives what is in them with two snippets.

@@ -3065,6 +3065,7 @@ mod tests {
         };
         let thread = threads::Thread {
             change: None,
+            excerpt: None,
             schema_version: threads::SCHEMA_VERSION,
             id: "t1-0".into(),
             title: "Why is the order queued?".into(),

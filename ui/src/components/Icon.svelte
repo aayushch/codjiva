@@ -31,6 +31,7 @@
     | 'check'
     | 'code'
     | 'swap'
+    | 'pull-request'
     | 'pair'
     | 'chat'
     | 'chat-new'
@@ -114,6 +115,11 @@
     check: 'M3 8.5l3.5 3.5 6.5-7.5',
     // Two angle brackets with a slash between them: source code.
     code: 'M5 4.5 1.5 8 5 11.5 M11 4.5 14.5 8 11 11.5 M9.3 3 6.7 13',
+    // Two dots joined by a line, and a third dot whose line goes up and
+    // turns to the first one with an arrow: a branch that is offered to be
+    // merged into another, which is a pull request.
+    'pull-request':
+      'M5.5 4a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0z M5.5 12a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0z M13.5 12a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0z M4 5.5v5 M12 10.5V6a2 2 0 0 0-2-2H8 M9.5 2.5 8 4l1.5 1.5',
     // One arrow up and one arrow down: swap the upper and the lower one.
     swap: 'M5 13V3 M2.5 5.5 5 3l2.5 2.5 M11 3v10 M8.5 10.5 11 13l2.5-2.5',
     // One arrow to the right above one arrow to the left: go to the other

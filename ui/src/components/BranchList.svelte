@@ -21,7 +21,9 @@
   //   - "current" for the branch that is checked out;
   //   - "remote" for a remote-tracking branch;
   //   - "compare" for the branch the user selected to compare another
-  //     branch with (`branches.picked`);
+  //     branch with (`branches.picked`). The word is followed by a small
+  //     button with a cross, which takes that choice back
+  //     (`branches.unpick`);
   //   - "switching…" while git is checking the branch out.
   //
   // The menu of a row. A right click on a row opens it, and so do Enter and
@@ -29,13 +31,15 @@
   //   - "Switch to the branch" checks the branch out (`app.switchBranch`).
   //     It is disabled for the branch that is checked out, and while a
   //     switch is running.
-  //   - "Select for compare" makes the branch the one another branch is
-  //     compared with.
+  //   - "Select for compare" makes the branch the one whose changes a
+  //     comparison shows, as the branch of a pull request is.
   //   - "Compare with …" names the branch that was selected for compare. It
   //     is in the menu of every other branch. It lists the files that
   //     differ between the two branches in this tab
-  //     (BranchChanges.svelte). The selected branch is the old version of
-  //     each file and the branch of the menu is the new version.
+  //     (BranchChanges.svelte). The branch of the menu is the one the
+  //     selected branch is compared with, as the branch a pull request is
+  //     merged into. So the selected branch has the new version of each
+  //     file and the branch of the menu the old version.
   //
   // A click on a row moves the cursor to it and does nothing else.
   //
@@ -119,7 +123,7 @@
     if (picked && picked.refname !== branch.refname)
       items.push({
         label: `Compare with ${picked.name}`,
-        action: () => void branches.compare(picked.refname, branch.refname),
+        action: () => void branches.compare(branch.refname, picked.refname),
       });
     return items;
   }
@@ -216,7 +220,16 @@
               >{:else if branch.current}<span class="log-merge">current</span
               >{/if}{#if branch.remote}<span class="log-merge">remote</span
               >{/if}{#if branches.picked === branch.refname}<span
-                class="log-merge picked">compare</span
+                class="log-merge picked"
+                >compare<button
+                  class="unpick"
+                  aria-label="Do not compare with this branch"
+                  title="Do not compare with this branch"
+                  onclick={(event) => {
+                    event.stopPropagation();
+                    branches.unpick();
+                  }}>✕</button
+                ></span
               >{/if}</span
           >
           <span class="log-detail"

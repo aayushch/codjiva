@@ -194,7 +194,7 @@ export type TabLabel = { name: string; where: string };
 // hash of its commit, or "uncommitted" for a change that is not committed.
 // So it can be told from the tab of the file itself. A change tab that
 // shows a file of a comparison of two branches has the names of the two
-// branches as `where`, with an arrow between them.
+// branches as `where`, in the order of a pull request (`comparedLabel`).
 export function labelsOf(
   paths: string[],
   pipelineTitles: Record<string, string> = {},
@@ -217,7 +217,7 @@ export function labelsOf(
     if (isChangeTab(path)) {
       const compared = branchesOfChangeKey(path);
       if (compared)
-        return { name, where: comparedLabel(compared.base, compared.head) };
+        return { name, where: comparedLabel(compared.head, compared.base) };
       const commit = partsOfChangeKey(path).commit;
       return { name, where: commit ? shortHash(commit) : 'uncommitted' };
     }

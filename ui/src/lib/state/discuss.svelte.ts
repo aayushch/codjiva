@@ -13,6 +13,10 @@
 // what pinning does. This module has the functions that pin, open and list
 // them: `togglePin`, `followRef`, `open` and `pinned`.
 //
+// Finding a discussion. The dialog that lists every discussion
+// (DiscussionsDialog.svelte) reads `entries` and calls `goTo` for the one
+// the user chooses.
+//
 // Notes. An answer can put notes on the visual that was on screen. The
 // frame that shows a visual asks `notesFor` for the notes of its artifact and
 // sends them to the visual, which draws them (see VisualFrame.svelte and
@@ -26,12 +30,16 @@ import {
   type AskAbout,
   type AskRequest,
   type ChangeRef,
+  type GitChangeSet,
   type Scope,
   type ScopeCandidates,
   type ScopeNow,
   type Thread,
 } from '$lib/ipc';
 import { kindWord, PIPELINE_PREFIX } from '$lib/artifacts';
+import { changeTabOf } from '$lib/changes';
+import { discussionEntries, discussionKind } from '$lib/discussions';
+import type { BarPlace } from '$lib/select-bar';
 import {
   asMade,
   isCodeThread,
@@ -72,14 +80,13 @@ export type PendingAsk = {
 //     around them when there is one.
 //   - `useSymbol` is true while the bar acts on that definition and not on
 //     the lines.
-//   - `x` and `y` are a point of the window, in pixels, near the end of the
-//     selection.
+//   - `place` is where the bar is in the window (see `BarPlace` in
+//     $lib/select-bar).
 export type SourceSelection = {
   path: string;
   candidates: ScopeCandidates;
   useSymbol: boolean;
-  x: number;
-  y: number;
+  place: BarPlace;
 };
 
 // Stands for "a discussion that has not been started yet" where the id of a
@@ -224,6 +231,32 @@ class DiscussState {
         : null,
   );
 
+  // What is open in the panel beside the code, as the panel shows it now:
+  // a part of a file or a whole file, as a target, or null.
+  //   - Beside the text of a file it is `openTarget`.
+  //   - Beside a diff it is `openTarget` only while the discussion on show
+  //     is pinned, because a pinned discussion is shown everywhere. Any
+  //     other open discussion belongs to the text of its file. The panel
+  //     shows the discussion about the change instead, and the open
+  //     discussion is on show again when the text is.
+  codeTarget = $derived.by<Target | null>(() => {
+    if (app.changeShown && !this.openIsPinned()) return null;
+    return this.openTarget;
+  });
+
+  // What the discussion about the change on screen is about, as a target,
+  // or null while no diff with two versions is on screen
+  // (`app.shownChange`). It is the change of the one file on screen. While
+  // `app.changeTalkWhole` is true it is the whole change that file belongs
+  // to: the commit, or everything that is not committed.
+  changeTarget = $derived.by<Target | null>(() => {
+    const shown = app.shownChange;
+    if (!shown) return null;
+    if (app.changeTalkWhole && shown.whole)
+      return { path: '', change: shown.whole };
+    return { path: '', change: shown.file };
+  });
+
   // The pinned discussions that exist, in the order of `threads`.
   pinned = $derived(
     this.threads.filter((one) => app.pinnedThreads.includes(one.id)),
@@ -248,17 +281,108 @@ class DiscussState {
     return !!thread && this.isPinned(thread.id);
   }
 
-  // Shows the discussion `thread` in the panel beside the source view,
-  // whatever file is on screen: the panel opens the part of the file, or
+  // Shows the discussion `thread` in the panel beside the code, whatever
+  // file or diff is on screen: the panel opens the part of the file, or
   // the whole file, that the discussion is about, with this discussion on
-  // show. The file on screen stays the same. Nothing happens for a
-  // discussion about a visual or about a change, which that panel does not
-  // show.
+  // show. What is on screen stays the same. Nothing happens for a
+  // discussion about a visual or about a change: the first belongs to the
+  // panel beside its visual, and the second is shown only beside its own
+  // diff.
   open(thread: Thread) {
     if (!isCodeThread(thread)) return;
     if (thread.scope) app.openScope(thread.scope);
     else app.openFileTalk(thread.path, false);
     this.choose(targetOfThread(thread), thread.id);
+  }
+
+  // The rows of the list of every discussion, the one that was added to
+  // last first (see $lib/discussions). They are worked out when the
+  // discussions or the visuals change, and only while something reads
+  // them, which is while the dialog that lists them is open.
+  entries = $derived.by(() => {
+    const titles = new Map(app.artifacts.map((one) => [one.id, one.title]));
+    return discussionEntries(this.threads, (id) => titles.get(id) ?? null);
+  });
+
+  // Shows the discussion `thread` where the app shows discussions of its
+  // kind, with this discussion on show.
+  //   - A discussion about a file or a part of a file: the file is
+  //     selected and its text is shown, at the first line of the part, and
+  //     the panel beside it opens the discussion.
+  //   - A discussion about a visual or a film: the visual is shown, and the
+  //     panel beside it opens its "Ask" tab.
+  //   - A discussion about a commit, or about the changes that are not
+  //     committed: a change tab is opened for the file the discussion is
+  //     about, or for the first file of the change when it is about the
+  //     whole change, and the panel beside the diff opens the discussion.
+  //   - A discussion about two versions the user chose to compare is not
+  //     opened. It does not record how the user got to those two versions,
+  //     so the diff cannot be shown again. A message says so.
+  async goTo(thread: Thread): Promise<void> {
+    const kind = discussionKind(thread);
+    if (kind === 'visual') return this.goToVisual(thread);
+    if (kind === 'change') return this.goToChange(thread);
+    const path = thread.scope?.path ?? thread.path;
+    let line: number | undefined;
+    if (thread.scope) line = this.nowOf(thread.scope).startLine;
+    await app.selectFile(path, line);
+    if (app.selected !== path) return;
+    if (app.tab !== 'source') await app.setTab('source');
+    // The lines of the discussion are lines of the text of the file, so
+    // the text is shown, and not the changes of the file.
+    if (app.diffing) app.toggleDiff();
+    this.open(thread);
+  }
+
+  // `goTo` for a discussion about a visual or a film.
+  private async goToVisual(thread: Thread) {
+    const artifact = app.artifacts.find((one) => one.id === thread.artifactId);
+    if (!artifact) {
+      app.notify('The visual of that discussion is no longer there.', 'error');
+      return;
+    }
+    await app.openArtifact(artifact);
+    app.inspectorOpen = true;
+    app.inspectorTab = 'ask';
+    this.choose({ path: thread.path, artifact }, thread.id);
+  }
+
+  // `goTo` for a discussion about a change.
+  private async goToChange(thread: Thread) {
+    const change = thread.change;
+    if (!change) return;
+    const onDisk = change.new != null && change.new.commit == null;
+    const uncommitted = !change.commit && (onDisk || !change.path);
+    if (!change.commit && !uncommitted) {
+      app.notify(
+        'That discussion is about two versions that were compared. The ' +
+          'comparison cannot be opened again from this list.',
+        'error',
+      );
+      return;
+    }
+    let set: GitChangeSet | null;
+    try {
+      if (change.commit) set = await api.gitCommitChanges(change.commit);
+      else set = await api.gitUncommittedChanges();
+    } catch (error) {
+      app.fail(error);
+      return;
+    }
+    let file = set?.files[0];
+    if (change.path) file = set?.files.find((one) => one.path === change.path);
+    if (!set || !file) {
+      app.notify('The change of that discussion is no longer there.', 'error');
+      return;
+    }
+    await app.openChange(changeTabOf(set, file));
+    // A pinned discussion that is open is shown beside a diff too, in the
+    // place of the discussion about the change. It is closed, and stays
+    // pinned.
+    if (this.openIsPinned()) app.closeScope();
+    app.changeTalkWhole = !change.path;
+    app.inspectorOpen = true;
+    this.choose({ path: '', change }, thread.id);
   }
 
   // Goes to the place `ref` that an answer of the discussion `thread`
@@ -458,14 +582,13 @@ class DiscussState {
 
   // Works out what lines `startLine` to `endLine` of the file at `path` can
   // stand for, and makes them the selection, so that the source view shows
-  // the bar that offers to discuss or visualise them. `x` and `y` are where
-  // that bar belongs. A selection of blank lines is no selection.
+  // the bar that offers to discuss or visualise them. `place` is where that
+  // bar belongs. A selection of blank lines is no selection.
   async select(
     path: string,
     startLine: number,
     endLine: number,
-    x: number,
-    y: number,
+    place: BarPlace,
   ) {
     const mine = ++this.selections;
     try {
@@ -475,8 +598,7 @@ class DiscussState {
         path,
         candidates,
         useSymbol: candidates.exact,
-        x,
-        y,
+        place,
       };
     } catch {
       if (mine === this.selections) this.selection = null;

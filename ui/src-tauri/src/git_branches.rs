@@ -31,16 +31,21 @@ pub async fn git_branches(
 }
 
 /// The files that differ between the branches `base` and `head`, which are
-/// full names as `git_branches` gives them in `refname`.
+/// full names as `git_branches` gives them in `refname`. With
+/// `since_split`, only what `head` changed since the two branches parted is
+/// listed, as a pull request of `head` into `base` shows it (see
+/// `git_branches::compare`).
 #[tauri::command]
 pub async fn git_compare_branches(
     base: String,
     head: String,
+    since_split: Option<bool>,
     window: WebviewWindow,
 ) -> Result<Comparison> {
     tauri::async_runtime::spawn_blocking(move || {
         let workspace = windows::of(&window)?.workspace()?;
-        git_branches::compare(&workspace, &base, &head)
+        let since_split = since_split.unwrap_or(false);
+        git_branches::compare(&workspace, &base, &head, since_split)
     })
     .await
     .map_err(stopped)?

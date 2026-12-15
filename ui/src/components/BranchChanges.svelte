@@ -1,6 +1,7 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import {
+    branchName,
     comparedLabel,
     compareKey,
     compareTabOf,
@@ -11,6 +12,7 @@
   import { app } from '$lib/state/app.svelte';
   import { branches } from '$lib/state/branches.svelte';
   import ChangedFileTree from './ChangedFileTree.svelte';
+  import Icon from './Icon.svelte';
 
   // What the Branches tab of the sidebar shows while `branches.compared` is
   // set: the files that differ between two branches (see
@@ -18,10 +20,19 @@
   // the sidebar, which then has a button that goes back to the list of
   // branches.
   //
-  // The two branches are `set.base` and `set.head`. A file is listed with
-  // what `set.head` did to it compared with `set.base`: a file that only
-  // `set.head` has counts as added, and a file that only `set.base` has
-  // counts as deleted.
+  // The two branches are named as in a pull request. `head` is the branch
+  // whose changes are shown, and `base` the branch it is compared with,
+  // which a pull request would merge it into. A file is listed with what
+  // `head` did to it: a file that only `head` has counts as added, and a
+  // file that `head` does not have counts as deleted.
+  //
+  // The comparison shows one of two things, and a button in the foot
+  // changes between them (`branches.setSinceSplit`).
+  //   - Every difference between the two branches as they are now. A
+  //     comparison starts with this.
+  //   - Only what `head` changed since the two branches parted, which is
+  //     what a pull request of `head` into `base` shows. The button is
+  //     drawn as pressed meanwhile.
   //
   // The list itself is drawn by ChangedFileTree.svelte: one row for every
   // file that differs, inside rows for the folders above it, with the keys
@@ -35,11 +46,23 @@
   // One row is drawn as selected: the row of the file whose change tab is
   // on screen.
   //
-  // The foot is one line below the list. It has the names of the two
-  // branches with an arrow between them, cut short with dots where the
-  // sidebar is too narrow, and then the count of files, which is never cut.
-  // While the pointer is over the foot, its tooltip has both names in full
-  // with the start of the hash of the commit each branch was compared at.
+  // The foot is one line below the list. From left to right it has:
+  //   - the names of the two branches in the order of a pull request,
+  //     "head → base", cut short with dots where the sidebar is too narrow.
+  //     While the pointer is over them, a tooltip has both names in full
+  //     and says which commits are compared;
+  //   - directly after the names, a button that exchanges the two branches
+  //     (`branches.swap`);
+  //   - at the right end, the button that changes between the two things a
+  //     comparison shows, and the count of files, which is never cut.
+  // The foot is there for as long as two branches are compared, also while
+  // the list is being read and when it could not be read, so that the two
+  // buttons can always be reached.
+  //
+  // The label of each button (`data-tip`) is drawn above the button, because
+  // the foot is near the bottom of the window, and starts at the left edge
+  // of the button, so that it runs to the right over the editor area and
+  // is not cut off at the left edge of the window.
   //
   // While the list is being read, when it could not be read and when it is
   // empty, a line in the place of the list says so.
@@ -76,7 +99,12 @@
   // True for the file of the list whose change tab is on screen.
   function isShown(file: GitChangedFile): boolean {
     if (!set) return false;
-    const tabKey = compareKey(set.base.refname, set.head.refname, file.path);
+    const tabKey = compareKey(
+      set.base.refname,
+      set.head.refname,
+      file.path,
+      set.sinceSplit,
+    );
     return app.selected === tabKey;
   }
 
@@ -92,18 +120,45 @@
   const note = $derived.by(() => {
     if (branches.problem) return branches.problem;
     if (!branches.setLoaded) return 'Reading…';
+    if (count === 0 && set?.sinceSplit)
+      return `${set.head.name} changed no file since it left ${set.base.name}.`;
     if (count === 0) return 'The two branches have the same files.';
     if (files.length === 0) return 'No file has these words.';
     return '';
   });
 
-  // The tooltip of the foot: each branch with the start of the hash of the
-  // commit it was compared at.
+  // The two branches that are compared, as `branches.compared` has them,
+  // with the names the interface shows. Null while no two are compared.
+  const compared = $derived.by(() => {
+    const now = branches.compared;
+    if (!now) return null;
+    return {
+      head: branchName(now.head),
+      base: branchName(now.base),
+      sinceSplit: now.sinceSplit,
+    };
+  });
+
+  // The tooltip of the names in the foot: both names in full, and the
+  // commits that are compared, once git has answered.
   const footTitle = $derived.by(() => {
-    if (!set) return '';
-    const base = `${set.base.name} at ${shortHash(set.base.commit)}`;
+    if (!compared) return '';
+    const names = comparedLabel(compared.head, compared.base);
+    if (!set) return names;
     const head = `${set.head.name} at ${shortHash(set.head.commit)}`;
-    return comparedLabel(base, head);
+    if (set.sinceSplit)
+      return `${names} · what ${head} changed since the two parted at ${shortHash(set.from)}`;
+    return `${names} · ${head} compared with ${set.base.name} at ${shortHash(set.from)}`;
+  });
+
+  // What the label of the button that changes between the two things a
+  // comparison shows says. The label is one line that is drawn over the
+  // editor area, so it is short and does not repeat the names of the
+  // branches. "The first branch" is the one in front of the arrow.
+  const splitTip = $derived.by(() => {
+    if (compared?.sinceSplit)
+      return 'Pull request view is on · click to show every difference';
+    return 'Pull request view: only what the first branch changed';
   });
 </script>
 
@@ -119,11 +174,30 @@
   onopen={open}
   onleave={() => branches.back()}
 />
-{#if set && branches.setLoaded && !branches.problem}
-  <div class="changes-foot" title={footTitle}>
-    <span class="changes-what"
-      ><code>{set.base.name}</code> → <code>{set.head.name}</code></span
+{#if compared}
+  <div class="changes-foot compared">
+    <span class="changes-what" title={footTitle}
+      ><code>{compared.head}</code> → <code>{compared.base}</code></span
     >
-    <span class="changes-count">{count} {count === 1 ? 'file' : 'files'}</span>
+    <button
+      class="tb-btn tip-up tip-start"
+      aria-label="Swap the two branches"
+      data-tip="Swap the two branches"
+      onclick={() => branches.swap()}><Icon name="pair" size={14} /></button
+    >
+    <span class="grow"></span>
+    <button
+      class="tb-btn tip-up tip-start"
+      class:on={compared.sinceSplit}
+      aria-pressed={compared.sinceSplit}
+      aria-label="Compare as a pull request"
+      data-tip={splitTip}
+      onclick={() => branches.setSinceSplit(!compared.sinceSplit)}
+      ><Icon name="pull-request" size={14} /></button
+    >
+    {#if set && branches.setLoaded && !branches.problem}
+      <span class="changes-count">{count} {count === 1 ? 'file' : 'files'}</span
+      >
+    {/if}
   </div>
 {/if}

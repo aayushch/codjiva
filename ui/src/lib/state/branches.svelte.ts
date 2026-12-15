@@ -10,8 +10,22 @@
 //
 // Comparing takes two steps. The user first chooses "Select for compare"
 // in the menu of one branch, which is then `picked`. The menu of every
-// other branch then has a command that compares that branch with the
-// picked one (`compare`).
+// other branch then has a command that compares the picked branch with
+// that branch (`compare`). The picked branch stays picked until the user
+// picks another one or takes the choice back (`unpick`).
+//
+// The two branches of a comparison are named as in a pull request. `head`
+// is the branch whose changes are shown, which is the picked branch.
+// `base` is the branch it is compared with, which a pull request would
+// merge it into. The interface writes them as "head → base".
+//
+// A comparison shows one of two things (`sinceSplit`).
+//   - Without it, every difference between the two branches as they are
+//     now. This is what a comparison starts with.
+//   - With it, only what `head` changed since the two branches parted,
+//     which is what a pull request of `head` into `base` shows.
+// `setSinceSplit` changes between the two, and `swap` exchanges the two
+// branches.
 //
 // `app.switchBranch` (app.svelte.ts) checks out a branch. It is there and
 // not here because it first asks about the changes that are not saved.
@@ -56,10 +70,15 @@ class BranchesState {
   picked = $state<string | null>(null);
 
   // The tab shows the files that differ between these two branches in
-  // place of the list of branches, or with null the list of branches. Both
-  // are full names. `base` is the branch the files are compared from and
-  // `head` the branch they are compared to.
-  compared = $state<{ base: string; head: string } | null>(null);
+  // place of the list of branches, or with null the list of branches.
+  // `base` and `head` are full names. `head` is the branch whose changes
+  // are shown and `base` the branch it is compared with. `sinceSplit` is
+  // true when only what `head` changed since the two parted is shown.
+  compared = $state<{
+    base: string;
+    head: string;
+    sinceSplit: boolean;
+  } | null>(null);
   // The comparison that `compared` names, once git has answered.
   set = $state.raw<GitComparison | null>(null);
   // False from the moment a comparison is asked for until git has
@@ -131,18 +150,49 @@ class BranchesState {
     this.picked = refname;
   }
 
+  // Takes back `pick`: no branch is selected for compare afterwards. A
+  // comparison that is on screen stays as it is.
+  unpick() {
+    this.picked = null;
+  }
+
   // Shows the files that differ between the branches with the full names
-  // `base` and `head` in place of the list of branches.
-  compare(base: string, head: string) {
+  // `base` and `head` in place of the list of branches (see `compared`).
+  //
+  // When the two branches are the ones on screen, in either order, the
+  // list on screen stays until the new one arrives, and the closed folders
+  // and the words of the search box are kept. For two other branches the
+  // list starts empty.
+  compare(base: string, head: string, sinceSplit = false) {
     const now = this.compared;
-    const same = now != null && now.base === base && now.head === head;
-    this.compared = { base, head };
-    if (!same) {
+    const sameOrder = now?.base === base && now?.head === head;
+    const swapped = now?.base === head && now?.head === base;
+    this.compared = { base, head, sinceSplit };
+    if (!sameOrder && !swapped) {
       this.set = null;
       this.closed = {};
       this.fileQuery = '';
     }
     return this.loadCompared();
+  }
+
+  // Exchanges the two branches of the comparison on screen: the branch
+  // whose changes were shown becomes the branch the other one is compared
+  // with.
+  swap() {
+    const now = this.compared;
+    if (!now) return;
+    return this.compare(now.head, now.base, now.sinceSplit);
+  }
+
+  // Changes what the comparison on screen shows. With `on` true it shows
+  // only what `head` changed since the two branches parted, as a pull
+  // request would. With false it shows every difference between the two
+  // branches as they are now.
+  setSinceSplit(on: boolean) {
+    const now = this.compared;
+    if (!now) return;
+    return this.compare(now.base, now.head, on);
   }
 
   // Reads the comparison that `compared` names from git. The list that is
@@ -154,7 +204,11 @@ class BranchesState {
     if (!this.set) this.setLoaded = false;
     this.problem = null;
     try {
-      const set = await api.gitCompareBranches(compared.base, compared.head);
+      const set = await api.gitCompareBranches(
+        compared.base,
+        compared.head,
+        compared.sinceSplit,
+      );
       if (ticket !== this.asked) return;
       this.set = set;
     } catch (error: any) {

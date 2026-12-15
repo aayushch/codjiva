@@ -2,9 +2,11 @@
   import { VIEWS } from '$lib/artifacts';
   import { targetOfArtifact } from '$lib/jobs';
   import type { ArtifactKind } from '$lib/ipc';
+  import { filesWithDiscussions } from '$lib/discussions';
   import { GIT_LETTER, gitTitle, statusOf } from '$lib/gitStatus';
   import { isPicture, previewKindOf } from '$lib/preview';
   import { app, rowHeight, type MenuItem } from '$lib/state/app.svelte';
+  import { discuss } from '$lib/state/discuss.svelte';
   import { ancestorsOf, isAt, parentOf, type TreeRow } from '$lib/tree';
   import FileIcon from './FileIcon.svelte';
   import { watches } from '$lib/state/watches.svelte';
@@ -63,6 +65,32 @@
   // followed through closed folders.
   const gitOf = (row: TreeRow) =>
     statusOf(app.gitMarks, row.entry.relPath, row.entry.kind === 'dir');
+  // For each file that has a discussion about it or about a part of it:
+  // how many such discussions it has (see `filesWithDiscussions` in
+  // $lib/discussions). The row of such a file has a small speech bubble at
+  // its right end, in front of the dot of a visual.
+  const talked = $derived(filesWithDiscussions(discuss.threads));
+  // For each folder, how many files somewhere inside it have a discussion.
+  // The row of such a folder has a smaller and paler speech bubble, so that
+  // a closed folder shows that it leads to a discussion.
+  const talkedInside = $derived.by(() => {
+    const counts = new Map<string, number>();
+    for (const path of talked.keys()) {
+      for (const dir of ancestorsOf(path))
+        counts.set(dir, (counts.get(dir) ?? 0) + 1);
+    }
+    return counts;
+  });
+  // What the speech bubble of a row says while the pointer is over it.
+  // `own` is the number of discussions the file of the row has, and
+  // `under` the number of files inside the folder of the row that have one.
+  function talkTitle(own: number, under: number): string {
+    if (own === 1) return 'Has a discussion';
+    if (own > 1) return `Has ${own} discussions`;
+    if (under === 1) return '1 file inside has a discussion';
+    return `${under} files inside have a discussion`;
+  }
+
   // The tooltip of a row: its path, then that an ignore file leaves it out
   // when one does, then what git says about it, then how many files and
   // folders inside it have a visual or a film. `inside` is that number.
@@ -541,6 +569,8 @@
       {#each visible as row, i (row.entry.relPath)}
         {@const index = first + i}
         {@const inside = holds.get(row.entry.relPath) ?? 0}
+        {@const ownTalks = talked.get(row.entry.relPath) ?? 0}
+        {@const talksUnder = talkedInside.get(row.entry.relPath) ?? 0}
         {@const git = gitOf(row)}
         <div
           class="row"
@@ -597,6 +627,14 @@
           {#if watches.fresh(row.entry.relPath) > 0}
             <span class="watch-dot" title="A watch of this file found new lines"
             ></span>
+          {/if}
+          {#if ownTalks > 0 || talksUnder > 0}
+            <span
+              class="talk-mark"
+              class:inside={ownTalks === 0}
+              title={talkTitle(ownTalks, talksUnder)}
+              ><Icon name="chat" size={ownTalks > 0 ? 12 : 10} /></span
+            >
           {/if}
           {#if badges.has(row.entry.relPath)}
             <span
