@@ -353,6 +353,7 @@ mod tests {
     ///     The remote `origin` is set up with an address that is never
     ///     read, because git makes a branch follow `origin/review` only
     ///     when the repository has a remote of that name.
+    ///
     /// `main` is checked out.
     fn repository() -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
