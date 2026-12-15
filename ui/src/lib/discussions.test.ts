@@ -111,6 +111,33 @@ describe('the list of all discussions', () => {
     ]);
   });
 
+  it('gives the file, the part and the folder of a row in three pieces', () => {
+    const pieces = discussionEntries(all, titles).map((entry) => [
+      entry.file,
+      entry.part,
+      entry.folder,
+    ]);
+    expect(pieces).toEqual([
+      ['handler.go', 'Handler.Submit', 'internal/orders'],
+      ['cart.ts', 'lines 6–11', 'web/src'],
+      ['store.go', 'whole file', 'internal/orders'],
+      ['handler.go', 'Order intake', 'internal/orders'],
+      // A discussion about a whole commit names no file.
+      ['', 'commit c300000', ''],
+      ['price.go', 'commit c300000', 'diffs'],
+      ['price.go', 'uncommitted changes', 'diffs'],
+      ['price.go', 'two versions', 'diffs'],
+    ]);
+    // A file at the top of the workspace has no folder.
+    const top = thread('top', { path: 'Makefile' });
+    const [entry] = discussionEntries([top], titles);
+    expect([entry.file, entry.part, entry.folder]).toEqual([
+      'Makefile',
+      'whole file',
+      '',
+    ]);
+  });
+
   it('names a visual that is gone without its title', () => {
     const [entry] = discussionEntries([visual], () => null);
     expect(entry.where).toBe('internal/orders/handler.go · a visual');

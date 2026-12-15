@@ -14,10 +14,18 @@
   // discussion, the one that was added to last first. App.svelte shows the
   // dialog while `app.dialog` is 'discussions'.
   //
-  // A row has the title of the discussion, which is the start of its first
-  // question, and what it is about: the file, and the part of the file, the
-  // visual or the change. A word at the right end says which of the four
-  // kinds it is (`KIND_WORD`).
+  // A row has two lines, and every row is as tall as every other.
+  //   - The first line is the title of the discussion, which is the start
+  //     of its first question. A title that is too long for the line is
+  //     cut short with dots.
+  //   - The second line says what the discussion is about. It starts with
+  //     the name of the file, which is never cut short. After it come the
+  //     part of the file, the visual or the change, and then the path of
+  //     the folder the file is in, in fainter text. The folder is cut
+  //     short first when the line is too long, and then the part.
+  // A word at the right end of the row says which of the four kinds the
+  // discussion is (`KIND_WORD`). The tooltip of a row has the whole title
+  // and the whole path.
   //
   // Searching. Text in the box leaves only the discussions that hold every
   // word of it (see `matchingDiscussions` in $lib/discussions): in the
@@ -183,9 +191,16 @@
           onclick={() => choose(entry)}
           onmousemove={(e) => onMove(e, index)}
         >
-          <Icon name="chat" /><span class="name">{entry.title}</span><span
-            class="where">{entry.where}</span
-          ><span class="nav-tag">{KIND_WORD[entry.kind]}</span>
+          <Icon name="chat" />
+          <span class="lines">
+            <span class="name">{entry.title}</span>
+            <span class="where">
+              {#if entry.file}<span class="file">{entry.file}</span>{/if}
+              {#if entry.part}<span class="part">{entry.part}</span>{/if}
+              {#if entry.folder}<span class="folder">{entry.folder}</span>{/if}
+            </span>
+          </span>
+          <span class="nav-tag">{KIND_WORD[entry.kind]}</span>
         </button>
       {:else}
         <div class="quick-none">{none}</div>

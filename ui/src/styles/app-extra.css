@@ -2497,11 +2497,55 @@ button.log-command:hover {
   color: var(--ink);
   text-align: left;
 }
-/* A row of the list of discussions (DiscussionsDialog.svelte) has a
-   fourth piece: the word at its right end that says what the discussion is
-   about. */
+/* A row of the list of discussions (DiscussionsDialog.svelte): an icon,
+   two lines of text, and the word at its right end that says what the
+   discussion is about. No line wraps, so every row has the same height.
+     - The first line is the title, cut short with dots.
+     - The second line is the name of the file, what of the file the
+       discussion is about, and the folder of the file. The name of the
+       file keeps its full width. The folder is cut short first, and then
+       the part, because the folder shrinks much more readily than the
+       part. The pieces after the first have a dot in front of them. */
 .discussion-pick .quick-row {
-  grid-template-columns: 16px fit-content(60%) minmax(0, 1fr) auto;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+}
+.discussion-pick .lines {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.discussion-pick .name {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow-wrap: normal;
+}
+.discussion-pick .where {
+  display: flex;
+  gap: 6px;
+  min-width: 0;
+}
+.discussion-pick .where > * {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.discussion-pick .where > * + *::before {
+  content: '· ';
+}
+.discussion-pick .file {
+  flex: none;
+  color: var(--shell-text-2);
+}
+.discussion-pick .part {
+  flex: 0 1 auto;
+  min-width: 3ch;
+}
+.discussion-pick .folder {
+  flex: 0 100 auto;
+  min-width: 0;
+  opacity: 0.7;
 }
 .quick-row.on {
   background: var(--shell-button);
@@ -3564,12 +3608,30 @@ button.log-command:hover {
 /* The speech bubble of a file that has a discussion, in the file tree
    (FileTree.svelte). It is at the right end of the row, in front of the
    dot of a visual. The bubble of a folder that only leads to such a file
-   is smaller and paler (`inside`), as the dot of such a folder is. */
+   is smaller and paler (`inside`), as the dot of such a folder is.
+
+   The bubbles of all rows are in one column. Each is in the middle of a
+   box of 12 pixels, which is the width of the larger of the two bubbles.
+   A row without the dot of a visual keeps the room of that dot free after
+   its bubble: the 8 pixels a dot takes, and the 6 pixels between two
+   pieces of a row.
+
+   The bubble is level with the dot of a visual. The picture of the icon
+   is a bubble with a tail below it, so the middle of the bubble itself is
+   about one pixel above the middle of the picture. The 2 pixels of
+   padding above the picture move it down by one pixel, because the row
+   puts the middle of the whole box at its own middle. */
 .row .talk-mark {
   flex: none;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
+  width: 12px;
+  padding-top: 2px;
   color: var(--accent);
+}
+.row .talk-mark:last-child {
+  margin-right: 14px;
 }
 .row .talk-mark.inside {
   opacity: 0.55;

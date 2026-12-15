@@ -20,7 +20,15 @@ export type DiscussionKind = 'part' | 'file' | 'visual' | 'change';
 //   - `kind` says what it is about.
 //   - `title` is its title, which is the start of its first question.
 //   - `where` says what it is about in a few words, such as the path of
-//     the file and the name of the part.
+//     the file and the name of the part. It is the whole of it on one
+//     line, for a tooltip and for searching.
+//   - `file`, `part` and `folder` are the same in three pieces, as the row
+//     shows them under the title. `file` is the name of the file without
+//     its folders. `part` is what of the file it is about: the name of a
+//     function, some lines, "whole file", the title of a visual, or the
+//     change. `folder` is the path of the folder the file is in. Each is
+//     empty when there is none: a discussion about a whole commit has no
+//     file, and a file at the top of the workspace has no folder.
 //   - `text` is everything the row can be found by, in small letters: the
 //     title, `where`, and the start of the code the discussion was started
 //     about (`Thread.excerpt`). The core keeps at most 1,000 characters of
@@ -31,27 +39,35 @@ export type DiscussionEntry = {
   kind: DiscussionKind;
   title: string;
   where: string;
+  file: string;
+  part: string;
+  folder: string;
   text: string;
 };
 
-// What a discussion about a change is about, in a few words.
+// Which change a discussion about a change is about, in a few words.
 //   - A commit: "commit" and the start of its hash.
 //   - The changes that are not committed: "uncommitted changes". These are
 //     the changes without a commit whose new version is the file on disk,
 //     and the changes without a commit that name no file.
 //   - Anything else is the difference between two versions the user chose:
 //     "two versions".
-// The path of the file follows when the discussion is about one file.
-function changeWhere(thread: Thread): string {
+function changeWords(thread: Thread): string {
   const change = thread.change;
   if (!change) return '';
   const onDisk = change.new != null && change.new.commit == null;
   const uncommitted = !change.commit && (onDisk || !change.path);
-  let what = 'two versions';
-  if (change.commit) what = `commit ${shortHash(change.commit)}`;
-  if (uncommitted) what = 'uncommitted changes';
-  if (!change.path) return what;
-  return `${change.path} · ${what}`;
+  if (uncommitted) return 'uncommitted changes';
+  if (change.commit) return `commit ${shortHash(change.commit)}`;
+  return 'two versions';
+}
+
+// The path `path` in two pieces: the path of its folder, and the name of
+// the file. A file at the top of the workspace has an empty folder.
+function splitPath(path: string): { folder: string; file: string } {
+  const at = path.lastIndexOf('/');
+  if (at < 0) return { folder: '', file: path };
+  return { folder: path.slice(0, at), file: path.slice(at + 1) };
 }
 
 // The kind of the discussion `thread` (see `DiscussionKind`). A discussion
@@ -73,17 +89,26 @@ export function discussionEntries(
 ): DiscussionEntry[] {
   return threads.map((thread) => {
     const kind = discussionKind(thread);
-    let where = thread.path;
+    // The path of the file the discussion is about, and what of that file.
+    let path = thread.path;
+    let part = '';
     if (kind === 'part' && thread.scope)
-      where = `${thread.path} · ${scopeTitle(thread.scope, thread.scopeNow)}`;
-    if (kind === 'change') where = changeWhere(thread);
-    if (kind === 'visual') {
-      const title = visualTitle(thread.artifactId ?? '') ?? 'a visual';
-      where = thread.path ? `${thread.path} · ${title}` : title;
+      part = scopeTitle(thread.scope, thread.scopeNow);
+    if (kind === 'file') part = 'whole file';
+    if (kind === 'visual')
+      part = visualTitle(thread.artifactId ?? '') ?? 'a visual';
+    if (kind === 'change') {
+      path = thread.change?.path ?? '';
+      part = changeWords(thread);
     }
+    const { folder, file } = splitPath(path);
+    // A discussion about a whole file is found by its path alone, so the
+    // words "whole file" are left out of the line that is searched.
+    let where = [path, part].filter(Boolean).join(' · ');
+    if (kind === 'file') where = path;
     const title = thread.title || 'Untitled discussion';
     const text = [title, where, thread.excerpt ?? ''].join('\n').toLowerCase();
-    return { thread, kind, title, where, text };
+    return { thread, kind, title, where, file, part, folder, text };
   });
 }
 

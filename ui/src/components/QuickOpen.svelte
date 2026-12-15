@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import { api, type FileHit, type SymbolHit } from '$lib/ipc';
   import { exCommand } from '$lib/edit-keys';
   import { kindWord, lineAsked, splitPath } from '$lib/nav';
@@ -26,6 +27,11 @@
   // The dialog starts with the text `app.quickOpenStart`. That is "#" when
   // the dialog was opened to find a definition, and ":" when it was opened
   // to go to a line.
+  //
+  // The chosen row (`cursor`) has a tinted background, and Enter goes to
+  // it. The up and down arrows choose the row above and the row below, and
+  // the list is scrolled so that the chosen row is in view. Moving the
+  // pointer over a row makes it the chosen row.
   type Hit =
     { kind: 'file'; file: FileHit } | { kind: 'symbol'; symbol: SymbolHit };
 
@@ -136,13 +142,42 @@
     if (event.key === 'ArrowDown') {
       event.preventDefault();
       cursor = Math.min(hits.length - 1, cursor + 1);
+      void reveal();
     } else if (event.key === 'ArrowUp') {
       event.preventDefault();
       cursor = Math.max(0, cursor - 1);
+      void reveal();
     } else if (event.key === 'Enter') {
       event.preventDefault();
       choose(hits[cursor]);
     }
+  }
+
+  // The element that holds the rows.
+  let list = $state<HTMLElement>();
+  // Scrolls the list so that the chosen row is in view. It waits for the
+  // page to be drawn with the chosen row first.
+  async function reveal() {
+    await tick();
+    list?.querySelector('.quick-row.on')?.scrollIntoView({ block: 'nearest' });
+  }
+
+  // Where the pointer was at the last `mousemove` event the list got, in
+  // pixels of the screen, or null before the first one.
+  let pointer: { x: number; y: number } | null = null;
+  // Makes the row at `index` the chosen row when the user moves the pointer
+  // over it. A browser also sends `mousemove` when the list scrolls under a
+  // pointer that is still, and when the dialog appears under the pointer.
+  // Those events must not move the chosen row away from the row the
+  // keyboard chose, so two cases are ignored.
+  //   - The event has the same position as the event before it.
+  //   - The event is the first one, which has no event before it to
+  //     compare with.
+  function onMove(event: MouseEvent, index: number) {
+    const before = pointer;
+    if (before?.x === event.screenX && before.y === event.screenY) return;
+    pointer = { x: event.screenX, y: event.screenY };
+    if (before) cursor = index;
   }
 
   // Puts the caret at the end of the text the dialog starts with.
@@ -173,7 +208,7 @@
       spellcheck="false"
       autocomplete="off"
     />
-    <div class="quick-list" role="listbox">
+    <div class="quick-list" role="listbox" bind:this={list}>
       {#if forLine}
         {#if !app.lineFile}
           <div class="quick-none">
@@ -215,7 +250,7 @@
             role="option"
             aria-selected={i === cursor}
             onclick={() => choose(hit)}
-            onmousemove={() => (cursor = i)}
+            onmousemove={(event) => onMove(event, i)}
           >
             {#if hit.kind === 'file'}
               <Icon name="file" /><span class="name">{hit.file.name}</span><span

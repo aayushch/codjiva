@@ -5721,6 +5721,66 @@ check(
   'quick-open selects the file and expands the folders above it',
 );
 
+// The arrow keys keep the chosen row in view. The window is made short, so
+// that the list is shorter than its rows, and the pointer rests over the
+// list, where a list that scrolls under it must not take the chosen row
+// back. A real movement of the pointer does choose the row under it.
+{
+  await page.setViewportSize({ width: 1600, height: 420 });
+  await page.keyboard.press(`${mod}+p`);
+  await page.getByPlaceholder('Go to file…').fill('o');
+  const list = page.locator('.dialog.quick .quick-list');
+  const rows = list.locator('.quick-row');
+  await rows.nth(7).waitFor();
+  const listBox = await list.boundingBox();
+  await page.mouse.move(listBox.x + 200, listBox.y + 20);
+  const inView = () =>
+    page.evaluate(() => {
+      const list = document.querySelector('.dialog.quick .quick-list');
+      const on = list.querySelector('.quick-row.on');
+      const outer = list.getBoundingClientRect();
+      const row = on.getBoundingClientRect();
+      const rows = [...list.querySelectorAll('.quick-row')];
+      return {
+        index: rows.indexOf(on),
+        visible: row.top >= outer.top - 1 && row.bottom <= outer.bottom + 1,
+        scrolled: list.scrollTop,
+        overflows: list.scrollHeight > list.clientHeight,
+      };
+    });
+  const count = await rows.count();
+  for (let step = 0; step < count - 1; step++)
+    await page.keyboard.press('ArrowDown');
+  await page.waitForTimeout(150);
+  const atEnd = await inView();
+  for (let step = 0; step < count - 1; step++)
+    await page.keyboard.press('ArrowUp');
+  await page.waitForTimeout(150);
+  const atStart = await inView();
+  check(
+    atEnd.overflows &&
+      atEnd.index === count - 1 &&
+      atEnd.visible &&
+      atEnd.scrolled > 0 &&
+      atStart.index === 0 &&
+      atStart.visible &&
+      atStart.scrolled === 0,
+    'the arrow keys of the quick-open dialog scroll the list so that the chosen row stays in view',
+    `${JSON.stringify(atEnd)} / ${JSON.stringify(atStart)}`,
+  );
+  await page.mouse.move(listBox.x + 210, listBox.y + 50);
+  await page.mouse.move(listBox.x + 220, listBox.y + 52);
+  await page.waitForTimeout(100);
+  check(
+    (await inView()).index === 1,
+    'moving the pointer over a row of the quick-open dialog chooses that row',
+    JSON.stringify(await inView()),
+  );
+  await page.keyboard.press('Escape');
+  await page.locator('.dialog.quick').waitFor({ state: 'detached' });
+  await page.setViewportSize({ width: 1600, height: 960 });
+}
+
 // ---- the tree keeps its scroll position while the user works in it
 // The window is made short, so that the tree is shorter than its rows and
 // can be scrolled. ledger.py is selected and is the third row.
@@ -12648,7 +12708,13 @@ check(
     await pick.locator('.quick-row').first().waitFor();
     const found = {
       title: await pick.locator('.quick-row .name').first().textContent(),
-      where: await pick.locator('.quick-row .where').first().textContent(),
+      where: (
+        await pick
+          .locator('.quick-row')
+          .first()
+          .locator('.where > *')
+          .allTextContents()
+      ).join('|'),
       kind: await pick.locator('.quick-row .nav-tag').first().textContent(),
     };
     await page.keyboard.press('Enter');
@@ -12657,7 +12723,7 @@ check(
     await talk.locator('.ask-q').first().waitFor();
     check(
       found.title === 'Why was this file deleted?' &&
-        found.where === 'diffs/legacy.go · commit c300000' &&
+        found.where === 'legacy.go|commit c300000|diffs' &&
         found.kind === 'change' &&
         (await tabOn.locator('.name').textContent()) === 'legacy.go' &&
         (await talk.locator('.ask-q').first().innerText()).includes(
@@ -13576,11 +13642,42 @@ const words = async (locator) =>
   await pickRows.first().waitFor();
   const newest = {
     title: await pickRows.first().locator('.name').textContent(),
-    where: await pickRows.first().locator('.where').textContent(),
+    where: (
+      await pickRows.first().locator('.where > *').allTextContents()
+    ).join('|'),
     kind: await pickRows.first().locator('.nav-tag').textContent(),
     focused: await pickBox.evaluate((box) => box === document.activeElement),
     all: await pickRows.count(),
   };
+  // Every row has two lines and the same height: the title on one line,
+  // and under it the name of the file, which is never cut short, with the
+  // part and the folder after it.
+  const rowLayout = await pickRows.evaluateAll((rows) => ({
+    heights: [...new Set(rows.map((row) => Math.round(row.offsetHeight)))]
+      .length,
+    wrappedTitles: rows.filter((row) => {
+      const title = row.querySelector('.name');
+      const lineHeight = parseFloat(getComputedStyle(title).lineHeight);
+      return title.offsetHeight > lineHeight * 1.5;
+    }).length,
+    clippedFiles: rows.filter((row) => {
+      const file = row.querySelector('.file');
+      return file && file.scrollWidth > file.clientWidth;
+    }).length,
+    titleAboveFile: rows.every((row) => {
+      const title = row.querySelector('.name').getBoundingClientRect();
+      const where = row.querySelector('.where').getBoundingClientRect();
+      return where.top >= title.bottom - 1;
+    }),
+  }));
+  check(
+    rowLayout.heights === 1 &&
+      rowLayout.wrappedTitles === 0 &&
+      rowLayout.clippedFiles === 0 &&
+      rowLayout.titleAboveFile,
+    'every row of the dialog of discussions has its title on one line and the whole name of its file under it',
+    JSON.stringify(rowLayout),
+  );
   // Words of the title, of the file and the part, and of the selected
   // code each find the discussion. Line 21 of the file holds
   // `o.Validate()`.
@@ -13596,7 +13693,7 @@ const words = async (locator) =>
   await pick.waitFor({ state: 'detached' });
   check(
     newest.title === 'Why is the order checked first?' &&
-      newest.where === 'internal/orders/handler.go · lines 21–23' &&
+      newest.where === 'handler.go|lines 21–23|internal/orders' &&
       newest.kind === 'code' &&
       newest.focused &&
       newest.all > 1 &&
@@ -13639,6 +13736,57 @@ const words = async (locator) =>
   // the lines of the discussion, and the panel has the discussion open.
   await row('store.go').click();
   await page.locator('.file-tab.on', { hasText: 'store.go' }).waitFor();
+  // The speech bubbles of the file tree are in one column. `store.go` gets
+  // a discussion and has no visual, so its row has no dot after the
+  // bubble. `handler.go` has a visual, and the folders have the small dot.
+  // The step before left a visual on screen, and a file is discussed
+  // beside its text, so the text of the file is shown first.
+  await page.locator('.tab.source-tab').click();
+  await page.locator('.source-line').first().waitFor();
+  await page
+    .getByRole('button', { name: 'Discuss this file', exact: true })
+    .click();
+  await ask.getByLabel('Question').fill('What is the store for?');
+  await ask.getByRole('button', { name: 'Ask', exact: true }).click();
+  await ask.locator('.ask-a:not(.waiting)').waitFor();
+  await talkMark('internal/orders/store.go').waitFor();
+  const bubbleColumn = await page.evaluate(() =>
+    [...document.querySelectorAll('.tree .row .talk-mark')].map((mark) => {
+      const at = mark.getBoundingClientRect();
+      return {
+        path: mark.closest('.row').dataset.path,
+        middle: Math.round((at.left + at.right) / 2),
+        dotAfter: !!mark.nextElementSibling,
+      };
+    }),
+  );
+  check(
+    bubbleColumn.length >= 3 &&
+      new Set(bubbleColumn.map((one) => one.middle)).size === 1 &&
+      bubbleColumn.some((one) => one.dotAfter) &&
+      bubbleColumn.some((one) => !one.dotAfter),
+    'the speech bubbles of the file tree are in one column, in rows with the dot of a visual and in rows without it',
+    JSON.stringify(bubbleColumn),
+  );
+  // A bubble is level with the dot of a visual in the same row. The
+  // picture of the icon is 16 units tall, and the bubble in it, without
+  // its tail, is between 3 and 10.5 units from the top, so its middle is
+  // at 6.75 units.
+  const levels = await page.evaluate(() =>
+    [...document.querySelectorAll('.tree .row .talk-mark')]
+      .filter((mark) => mark.nextElementSibling)
+      .map((mark) => {
+        const icon = mark.querySelector('svg').getBoundingClientRect();
+        const dot = mark.nextElementSibling.getBoundingClientRect();
+        const bubble = icon.top + (6.75 / 16) * icon.height;
+        return Math.round((bubble - (dot.top + dot.bottom) / 2) * 10) / 10;
+      }),
+  );
+  check(
+    levels.length >= 2 && levels.every((off) => Math.abs(off) <= 0.5),
+    'a speech bubble of the file tree is level with the dot of a visual in its row',
+    JSON.stringify(levels),
+  );
   await page.keyboard.press(discussionsKey);
   await pickBox.fill('checked first');
   await pickRows.first().waitFor();
