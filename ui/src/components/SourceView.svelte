@@ -30,6 +30,7 @@
     type LineEnding,
   } from '$lib/whitespace';
   import { columnOf, LineStarts, utf8Bytes } from '$lib/caret-place';
+  import { MarkRepaint } from '$lib/mark-repaint';
   import { hasPrototypes, importAt, wordAt } from '$lib/nav';
   import { NO_KEYS, vimKey, type VimCommand } from '$lib/vim';
   import type { Editor } from '$lib/edit-keys';
@@ -3380,11 +3381,21 @@
     app.symbol?.path === relPath ? shownPlace(app.symbol.lookup) : null,
   );
 
+  // Repaints the lines whose marks changed. Some versions of WebKit leave
+  // parts of a removed mark on the screen without it (see the TODO in
+  // lib/mark-repaint.ts).
+  const markRepaint = new MarkRepaint();
+
   function mark(name: string, spans: NavSpan[]) {
-    const ranges = spans
-      .filter((one) => one.line > first && one.line <= last)
-      .map(rangeOf)
-      .filter((range) => range !== null);
+    const ranges: Range[] = [];
+    for (const one of spans) {
+      if (one.line <= first || one.line > last) continue;
+      const range = rangeOf(one);
+      const row = textOf(one.line)?.closest<HTMLElement>('.source-line');
+      if (!range || !row) continue;
+      ranges.push(range);
+      markRepaint.add(row, name, one);
+    }
     if (!ranges.length) return void CSS.highlights.delete(name);
     const highlight = new Highlight(...ranges);
     highlight.priority = MARK_ORDER[name] ?? 0;
@@ -3406,6 +3417,7 @@
     mark('lsp-info', diagnosticSpans.info);
     mark('lsp-warning', diagnosticSpans.warning);
     mark('lsp-error', diagnosticSpans.error);
+    markRepaint.repaint();
   });
   $effect(() => () => {
     if (canMark) for (const name of MARKS) CSS.highlights.delete(name);

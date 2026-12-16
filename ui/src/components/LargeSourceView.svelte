@@ -46,6 +46,7 @@
     MARK_PARTS,
     paintLook,
   } from '$lib/line-paint';
+  import { MarkRepaint } from '$lib/mark-repaint';
   import { hasPrototypes, wordAt } from '$lib/nav';
   import { formatBytes } from '$lib/tree';
   import { inspect, inspectLabel } from '$lib/inspect';
@@ -3966,11 +3967,21 @@
     app.symbol?.path === relPath ? shownPlace(app.symbol.lookup) : null,
   );
 
+  // Repaints the lines whose marks changed. Some versions of WebKit leave
+  // parts of a removed mark on the screen without it (see the TODO in
+  // lib/mark-repaint.ts).
+  const markRepaint = new MarkRepaint();
+
   function mark(name: string, spans: NavSpan[]) {
-    const ranges = spans
-      .filter((one) => one.line > first && one.line <= last)
-      .map(rangeOf)
-      .filter((range) => range !== null);
+    const ranges: Range[] = [];
+    for (const one of spans) {
+      if (one.line <= first || one.line > last) continue;
+      const range = rangeOf(one);
+      const row = textOf(one.line)?.closest<HTMLElement>('.source-line');
+      if (!range || !row) continue;
+      ranges.push(range);
+      markRepaint.add(row, name, one);
+    }
     if (!ranges.length) return void CSS.highlights.delete(name);
     const highlight = new Highlight(...ranges);
     highlight.priority = MARK_ORDER[name] ?? 0;
@@ -3988,6 +3999,7 @@
     mark('nav-link', hover ? [hover] : []);
     mark('find-match', pageMatches);
     mark('find-current', currentMatch ? [currentMatch] : []);
+    markRepaint.repaint();
   });
   $effect(() => () => {
     if (canMark) for (const name of MARKS) CSS.highlights.delete(name);
