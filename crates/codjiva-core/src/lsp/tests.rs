@@ -38,12 +38,22 @@ fn greeting(extra: Value) -> Value {
 }
 
 /// Starts a server inside the test and an `Lsp` that is connected to it
-/// as the server for Go.
+/// as the server for Go. See `bench_for`.
+fn bench(
+    can: Value,
+    behave: impl Fn(&Value, &Send) + std::marker::Send + 'static,
+) -> Bench {
+    bench_for(Family::Go, can, behave)
+}
+
+/// Starts a server inside the test and an `Lsp` that is connected to it
+/// as the server for `family`.
 ///
 /// `can` is added to what the server says it can do. `behave` is called
 /// for every message after the first request, with the message and a
 /// function that writes a message back.
-fn bench(
+fn bench_for(
+    family: Family,
     can: Value,
     behave: impl Fn(&Value, &Send) + std::marker::Send + 'static,
 ) -> Bench {
@@ -89,7 +99,7 @@ fn bench(
     );
     lsp.connect_for_test(
         Found {
-            family: Family::Go,
+            family,
             name: "gopls",
             program: PathBuf::from("gopls"),
             args: Vec::new(),
@@ -638,6 +648,146 @@ fn completions_are_those_that_start_with_the_typed_letters() {
     assert!(found.more);
     assert_eq!(found.items[0].label, "name0000");
     assert!(completions_of(&Value::Null, 1, 0, "").items.is_empty());
+}
+
+#[test]
+fn a_snippet_is_put_in_as_plain_text() {
+    let plain = [
+        ("<button>${0}</button>", "<button></button>"),
+        ("if $1}\n\t$2\n{/if", "if }\n\t\n{/if"),
+        ("for ${1:item} of ${2:${3:list}s}", "for item of lists"),
+        ("type=\"${1|text,number|}\"", "type=\"text\""),
+        (r"\$state(${1})\}", "$state()}"),
+        ("a $ b {c}", "a $ b {c}"),
+    ];
+    for (snippet, text) in plain {
+        assert_eq!(plain_of_snippet(snippet), text);
+    }
+    // Only an entry that says it is a snippet is read as one.
+    let found = completions_of(
+        &json!([
+            { "label": "a", "insertText": "a$1", "insertTextFormat": 2 },
+            { "label": "b", "insertText": "b$1", "insertTextFormat": 1 },
+            { "label": "c", "insertText": "c$1" },
+        ]),
+        1,
+        0,
+        "",
+    );
+    let inserts: Vec<&str> =
+        found.items.iter().map(|one| one.insert.as_str()).collect();
+    assert_eq!(inserts, vec!["a", "b$1", "c$1"]);
+}
+
+#[test]
+fn only_the_server_for_svelte_is_told_that_changed_files_are_reported() {
+    for family in Family::ALL {
+        let told = &capabilities(family)["workspace"]["didChangeWatchedFiles"];
+        assert_eq!(told.is_object(), family == Family::Svelte, "{family:?}");
+    }
+}
+
+/// The changes `paths`, `added` and `removed` as the watcher reports them.
+fn changes(paths: &[&str], added: &[&str], removed: &[&str]) -> Changes {
+    let owned = |list: &[&str]| -> Vec<String> {
+        list.iter().map(|one| one.to_string()).collect()
+    };
+    Changes {
+        paths: owned(paths),
+        added: owned(added),
+        removed: owned(removed),
+        ..Changes::default()
+    }
+}
+
+/// The names of the files in a message about changed files, each with the
+/// number of what happened to it.
+fn told(message: &Value) -> Vec<(String, u64)> {
+    message["params"]["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|one| {
+            let uri = one["uri"].as_str().unwrap();
+            let name = uri.rsplit('/').next().unwrap().to_string();
+            (name, one["type"].as_u64().unwrap())
+        })
+        .collect()
+}
+
+#[test]
+fn changed_files_are_told_in_one_message_and_the_next_waits_for_the_server() {
+    // The server of the test does not say by itself that it is done.
+    let bench = bench_for(Family::Svelte, json!({}), |_, _| {});
+    let root = bench.lsp.shared.root.clone();
+    for name in ["a.ts", "b.svelte", "new.ts", "notes.md"] {
+        std::fs::write(root.join(name), "").unwrap();
+    }
+    bench.lsp.files_changed(&changes(
+        &[
+            "a.ts", "b.svelte", "gone.ts", "new.ts", "notes.md", "short.ts",
+        ],
+        &["new.ts"],
+        &["gone.ts"],
+    ));
+    let message = bench.got("workspace/didChangeWatchedFiles");
+    // `notes.md` is no file the server reads. `short.ts` was there for a
+    // moment only, so it is neither in the folder nor was it removed.
+    let expected =
+        [("a.ts", 2), ("b.svelte", 2), ("gone.ts", 3), ("new.ts", 1)];
+    assert_eq!(
+        told(&message),
+        expected.map(|(name, what)| (name.to_string(), what))
+    );
+    let asked = bench.got("$/codjiva/done");
+
+    // The server is busy. A thousand more reports are kept as one set.
+    for _ in 0..1000 {
+        bench.lsp.files_changed(&changes(&["a.ts"], &[], &[]));
+        bench.lsp.file_written("b.svelte");
+        bench.lsp.files_changed(&changes(&["c.ts"], &["c.ts"], &[]));
+        bench.lsp.files_changed(&changes(&["c.ts"], &[], &["c.ts"]));
+    }
+    bench
+        .lsp
+        .files_changed(&changes(&["new.ts"], &[], &["new.ts"]));
+    bench
+        .lsp
+        .files_changed(&changes(&["new.ts"], &["new.ts"], &[]));
+    assert!(bench.got.recv_timeout(Duration::from_millis(50)).is_err());
+
+    // The server answers, and gets the set. `c.ts` came and went, so it
+    // is not told of it.
+    let link = {
+        let state = bench.lsp.lock();
+        state.servers[&Family::Svelte].client.clone().unwrap()
+    };
+    link.answer_for_test(asked["id"].as_i64().unwrap());
+    let message = bench.got("workspace/didChangeWatchedFiles");
+    let expected = [("a.ts", 2), ("b.svelte", 2), ("new.ts", 2)];
+    assert_eq!(
+        told(&message),
+        expected.map(|(name, what)| (name.to_string(), what))
+    );
+
+    // Nothing is left after that answer, and a later change is told.
+    let asked = bench.got("$/codjiva/done");
+    link.answer_for_test(asked["id"].as_i64().unwrap());
+    assert!(bench.got.recv_timeout(Duration::from_millis(50)).is_err());
+    bench.lsp.file_written("a.ts");
+    let message = bench.got("workspace/didChangeWatchedFiles");
+    assert_eq!(told(&message), vec![("a.ts".to_string(), 2)]);
+}
+
+#[test]
+fn the_server_for_go_is_not_told_of_changed_files() {
+    let bench = bench(json!({}), |_, _| {});
+    std::fs::write(bench.lsp.shared.root.join("a.go"), "").unwrap();
+    bench.lsp.files_changed(&changes(&["a.go"], &[], &[]));
+    bench.lsp.file_written("a.go");
+    while let Ok(message) = bench.got.recv_timeout(Duration::from_millis(50)) {
+        assert_ne!(message["method"], "workspace/didChangeWatchedFiles");
+    }
 }
 
 #[test]

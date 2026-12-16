@@ -9549,12 +9549,13 @@ check(
       return rows.map((row) => row.replace(/\s+/g, ' ').trim());
     });
     check(
-      formatterRows.length === 5 &&
+      formatterRows.length === 6 &&
         formatterRows[0] === 'C and C++ Not installed' &&
         formatterRows[2] === 'Go gofmt · gofmt 1.0.0 (mock) Format on save ⓘ' &&
         /^Python .*ruff · ruff 1\.0\.0 \(mock\) Format on save ⓘ$/.test(
           formatterRows[4],
-        ),
+        ) &&
+        formatterRows[5] === 'Svelte Not installed',
       'the Formatters section lists every family of languages with its installed formatter and a switch "Format on save", or says that none is installed',
       JSON.stringify(formatterRows),
     );
@@ -10079,9 +10080,10 @@ check(
   await page.getByRole('button', { name: 'Done' }).click();
   await page.locator('.dialog.settings').waitFor({ state: 'detached' });
   check(
-    serverRows.length === 5 &&
+    serverRows.length === 6 &&
       serverRows.some((row) => /^Go gopls · .*v0\.25\.0 Running/.test(row)) &&
       serverRows.some((row) => /^Rust Not installed$/.test(row)) &&
+      serverRows.some((row) => /^Svelte Not installed$/.test(row)) &&
       /does not install language servers/.test(serverNote),
     'Settings lists the language server of each language with its version and its state, and says that servers are installed by the user',
     JSON.stringify(serverRows),

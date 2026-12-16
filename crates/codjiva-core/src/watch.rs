@@ -41,6 +41,14 @@ pub struct Changes {
     /// from it or renamed in it. False when only the content of files
     /// changed.
     pub entries_changed: bool,
+    /// The files and folders that were added to a watched folder, and the
+    /// ones that were removed from it, as far as the names kept of the
+    /// folder tell. A file that was renamed is in both, by its two names.
+    /// The language servers are told them. The interface is not.
+    #[serde(skip)]
+    pub added: Vec<String>,
+    #[serde(skip)]
+    pub removed: Vec<String>,
 }
 
 impl Changes {
@@ -48,11 +56,10 @@ impl Changes {
     /// A folder stays in `dirs` only while one of the paths that are left
     /// is in it.
     pub fn without(self, left_out: impl Fn(&str) -> bool) -> Changes {
-        let paths: Vec<String> = self
-            .paths
-            .into_iter()
-            .filter(|path| !left_out(path))
-            .collect();
+        let kept = |paths: Vec<String>| -> Vec<String> {
+            paths.into_iter().filter(|path| !left_out(path)).collect()
+        };
+        let paths = kept(self.paths);
         let dirs: BTreeSet<String> = paths
             .iter()
             .map(|path| match path.rsplit_once('/') {
@@ -64,6 +71,8 @@ impl Changes {
             dirs: dirs.into_iter().collect(),
             paths,
             entries_changed: self.entries_changed,
+            added: kept(self.added),
+            removed: kept(self.removed),
         }
     }
 }
@@ -91,18 +100,47 @@ fn parent_of(rel: &str) -> &str {
     rel.rsplit_once('/').map_or("", |(dir, _)| dir)
 }
 
-/// True when the names in one of the folders a report is about are not the
-/// names that are kept in `listings`. The kept names of such a folder are
-/// replaced by the names that are there now.
+/// What is different in the names of the folders a report is about.
+#[derive(Debug, Default)]
+struct NamesChanged {
+    /// The value of [`Changes::entries_changed`].
+    changed: bool,
+    added: Vec<String>,
+    removed: Vec<String>,
+}
+
+/// The names that are in `names` and not in `other`, as paths in the
+/// folder `folder`. Both lists are sorted.
+fn names_only_in(
+    folder: &str,
+    names: &Option<Vec<OsString>>,
+    other: &Option<Vec<OsString>>,
+) -> Vec<String> {
+    let other = other.as_deref().unwrap_or_default();
+    names
+        .iter()
+        .flatten()
+        .filter(|name| other.binary_search(name).is_err())
+        .map(|name| to_rel_string(&Path::new(folder).join(name)))
+        .collect()
+}
+
+/// Compares the names in the folders a report is about with the names that
+/// are kept in `listings`. The kept names of a folder that has other names
+/// now are replaced by those.
 ///
 /// The folders that are compared are the folder each of `paths` is in, and
 /// each of `paths` that is a watched folder itself. A path that is in no
-/// watched folder and is no watched folder gives true, because nothing is
-/// known about the folder it is in.
-fn entries_changed(root: &Path, listings: &Listings, paths: &[String]) -> bool {
+/// watched folder and is no watched folder counts as a change of the
+/// names, because nothing is known about the folder it is in.
+fn names_changed(
+    root: &Path,
+    listings: &Listings,
+    paths: &[String],
+) -> NamesChanged {
     let mut listings = listings.lock().expect("the lock is not poisoned");
     let mut folders: BTreeSet<&str> = BTreeSet::new();
-    let mut changed = false;
+    let mut found = NamesChanged::default();
     for path in paths {
         let parent = parent_of(path);
         let known = [path.as_str(), parent]
@@ -110,18 +148,20 @@ fn entries_changed(root: &Path, listings: &Listings, paths: &[String]) -> bool {
             .filter(|folder| listings.contains_key(*folder))
             .map(|folder| folders.insert(folder))
             .count();
-        changed |= known == 0;
+        found.changed |= known == 0;
     }
     for folder in folders {
         let now = names_in(&root.join(folder));
         if let Some(kept) = listings.get_mut(folder) {
             if *kept != now {
+                found.added.extend(names_only_in(folder, &now, kept));
+                found.removed.extend(names_only_in(folder, kept, &now));
                 *kept = now;
-                changed = true;
+                found.changed = true;
             }
         }
     }
-    changed
+    found
 }
 
 pub struct DirWatcher {
@@ -165,10 +205,13 @@ impl DirWatcher {
                 }
                 if !paths.is_empty() {
                     let paths: Vec<String> = paths.into_iter().collect();
+                    let names = names_changed(&base, &kept, &paths);
                     on_change(Changes {
                         dirs: dirs.into_iter().collect(),
-                        entries_changed: entries_changed(&base, &kept, &paths),
                         paths,
+                        entries_changed: names.changed,
+                        added: names.added,
+                        removed: names.removed,
                     });
                 }
             })
@@ -244,11 +287,15 @@ mod tests {
                 "src/main.go".into(),
             ],
             entries_changed: true,
+            added: vec!["logs/b.log".into(), "src/main.go".into()],
+            removed: vec!["old.log".into()],
         };
         let kept = changes.clone().without(|path| path.ends_with(".log"));
         assert_eq!(kept.dirs, vec!["src"]);
         assert_eq!(kept.paths, vec!["src/main.go"]);
         assert!(kept.entries_changed);
+        assert_eq!(kept.added, vec!["src/main.go"]);
+        assert!(kept.removed.is_empty());
         assert_eq!(changes.clone().without(|_| false).paths, changes.paths);
         // `entries_changed` stays as it was when every path is left out.
         assert_eq!(
@@ -276,7 +323,7 @@ mod tests {
         let changed = |paths: &[&str]| {
             let paths: Vec<String> =
                 paths.iter().map(|p| p.to_string()).collect();
-            entries_changed(root, &listings, &paths)
+            names_changed(root, &listings, &paths).changed
         };
 
         // Only the content of a file changes.
@@ -309,6 +356,32 @@ mod tests {
         std::fs::remove_dir_all(root.join("src")).unwrap();
         assert!(changed(&["src"]));
         assert!(!changed(&["src"]));
+    }
+
+    #[test]
+    fn the_names_that_were_added_and_removed_are_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        for name in ["a", "b", "c"] {
+            std::fs::write(root.join("src").join(name), "").unwrap();
+        }
+        let listings = Listings::default();
+        listings
+            .lock()
+            .unwrap()
+            .insert("src".into(), names_in(&root.join("src")));
+        std::fs::rename(root.join("src/b"), root.join("src/d")).unwrap();
+        std::fs::write(root.join("src/a"), "more").unwrap();
+        let paths = ["src/a", "src/b", "src/d"].map(String::from);
+        let found = names_changed(root, &listings, &paths);
+        assert_eq!(found.added, vec!["src/d"]);
+        assert_eq!(found.removed, vec!["src/b"]);
+        // The folder is removed with everything in it.
+        std::fs::remove_dir_all(root.join("src")).unwrap();
+        let found = names_changed(root, &listings, &["src".to_string()]);
+        assert!(found.added.is_empty());
+        assert_eq!(found.removed, vec!["src/a", "src/c", "src/d"]);
     }
 
     #[test]

@@ -6,7 +6,7 @@
 // Which formatters are installed.
 //   - Go has `gofmt`, which cannot format a part of a file.
 //   - Python has `ruff` and `black`, which both can.
-//   - C and C++, Rust, and TypeScript and JavaScript have none.
+//   - C and C++, Rust, TypeScript and JavaScript, and Svelte have none.
 //
 // What a stand-in does to a line it formats.
 //   - The spaces and tabs at the end of the line are removed.
@@ -60,6 +60,12 @@ const FAMILIES: FormatterFamily[] = [
     label: 'Python',
     endings: ['py', 'pyi'],
     formatters: [installed('ruff', true), installed('black', true)],
+  },
+  {
+    family: 'svelte',
+    label: 'Svelte',
+    endings: ['svelte'],
+    formatters: [],
   },
 ];
 

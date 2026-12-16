@@ -276,6 +276,20 @@ impl Client {
         }
     }
 
+    /// Answers the request `id` as a server does that does not know its
+    /// method. The tests use it to answer at a time they pick.
+    #[cfg(test)]
+    pub fn answer_for_test(&self, id: i64) {
+        let message = "Method not found".to_string();
+        self.fail(
+            id,
+            Failure::Refused {
+                code: -32601,
+                message,
+            },
+        );
+    }
+
     /// Closes the connection: nothing more is written, and every request
     /// that waits is answered with [`Failure::Closed`].
     fn close(&self) {

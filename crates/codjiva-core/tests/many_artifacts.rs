@@ -151,7 +151,7 @@ fn a_folder_full_of_films_reads_a_source_file_only_when_it_must() {
         ws.files_changed(&Changes {
             dirs: vec![String::new()],
             paths: vec!["build.log".into()],
-            entries_changed: false,
+            ..Changes::default()
         });
     }
     assert_eq!(ws.indexed_files(), listed);

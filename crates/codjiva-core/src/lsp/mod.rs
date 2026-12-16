@@ -31,15 +31,32 @@
 //!     (`textDocument/publishDiagnostics`). clangd, gopls and the server
 //!     for TypeScript 6 do that.
 //!   - It gives them when it is asked (`textDocument/diagnostic`). The
-//!     server of TypeScript 7 and Pyright do that. `Lsp` asks after every
-//!     change of a file, with at most one request for a file under way.
-//!     rust-analyzer gives its own diagnostics this way, and sends those
-//!     of `cargo check` by itself after a save.
+//!     server of TypeScript 7, Pyright and the server for Svelte do that.
+//!     `Lsp` asks after every change of a file, with at most one request
+//!     for a file under way. rust-analyzer gives its own diagnostics this
+//!     way, and sends those of `cargo check` by itself after a save.
 //!
 //! The two lists of a file are kept apart, because each belongs to the
 //! version of the text it was made for. Diagnostics of a file that is not
 //! open are dropped when they arrive, so nothing is kept for the many
 //! files a server reports on after a build.
+//!
+//! Changed files. The server for Svelte is told which files changed on
+//! disk, so that its answers about a file fit the files that one imports.
+//! The other servers are not told.
+//!   - [`Lsp::files_changed`] takes the changes the watcher of the
+//!     workspace found (see `watch.rs`), and [`Lsp::file_written`] a file
+//!     the editor saved. The watcher only looks at the folders that are
+//!     expanded in the file tree and the folders artifacts were made from,
+//!     so a file another program changes in any other folder is missed.
+//!   - The changes are kept as one set for each server
+//!     (`Server::changed`), in which each file is once. The whole set is
+//!     sent as one message, and the next one is sent when the server has
+//!     dealt with it (`send_changed`). A server that is busy gets no
+//!     message meanwhile, and the set cannot grow beyond the files that
+//!     are there and the ones the server was told of.
+//!   - A server that does not run is told nothing. It reads the files when
+//!     it is started.
 //!
 //! What the window is told. Everything goes through the function `Lsp`
 //! was made with (the `sink` in this file), as one [`Report`] for all the
@@ -63,6 +80,7 @@ pub use servers::{Family, Found};
 pub(crate) use servers::{extra_folders, first_line, program_in, quiet};
 
 use crate::env::ShellEnv;
+use crate::watch::Changes;
 use client::{Answer, Client, Failure, Handler};
 use codjiva_nav::Place;
 use serde::{Deserialize, Serialize};
@@ -335,6 +353,42 @@ struct Server {
     /// [`RESTART_WINDOW`].
     starts: VecDeque<Instant>,
     detail: Option<String>,
+    /// The files that changed on disk and that the server was not told of
+    /// yet, by their paths in the workspace.
+    changed: BTreeMap<String, OnDisk>,
+    /// True while the server deals with the changes it was sent last.
+    telling: bool,
+}
+
+/// What happened to a file on disk.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum OnDisk {
+    Added,
+    Written,
+    Removed,
+}
+
+impl OnDisk {
+    /// The number the language server protocol has for it.
+    fn number(self) -> u8 {
+        match self {
+            OnDisk::Added => 1,
+            OnDisk::Written => 2,
+            OnDisk::Removed => 3,
+        }
+    }
+
+    /// What a server has to be told of a file to which `self` happened and
+    /// then `next`, when it was not told of `self`. `None` when there is
+    /// nothing to tell: the file was added and is gone again.
+    fn then(self, next: OnDisk) -> Option<OnDisk> {
+        match (self, next) {
+            (OnDisk::Added, OnDisk::Removed) => None,
+            (OnDisk::Added, _) => Some(OnDisk::Added),
+            (_, OnDisk::Removed) => Some(OnDisk::Removed),
+            (_, _) => Some(OnDisk::Written),
+        }
+    }
 }
 
 /// What a server said it can do.
@@ -458,6 +512,8 @@ impl Lsp {
                     quiescent: None,
                     starts: VecDeque::new(),
                     detail: None,
+                    changed: BTreeMap::new(),
+                    telling: false,
                 });
             }
             state.status_changed = true;
@@ -589,6 +645,88 @@ impl Lsp {
             );
             ask_diagnostics(&self.shared, rel);
         }
+    }
+
+    /// Takes the changes `changes` of files on disk, for the servers that
+    /// are told of them. It asks the disk about every changed file, so it
+    /// belongs on a background thread.
+    pub fn files_changed(&self, changes: &Changes) {
+        for family in self.told() {
+            let wanted = |path: &&String| {
+                family.told_of().iter().any(|ending| path.ends_with(ending))
+            };
+            let mut found: BTreeMap<String, OnDisk> = BTreeMap::new();
+            for path in changes.paths.iter().filter(wanted) {
+                // A file that is gone and is not in `removed` was added
+                // and removed again before anyone knew of it.
+                if self.shared.root.join(path).is_file() {
+                    found.insert(path.clone(), OnDisk::Written);
+                }
+            }
+            for path in changes.added.iter().filter(wanted) {
+                found.insert(path.clone(), OnDisk::Added);
+            }
+            for path in changes.removed.iter().filter(wanted) {
+                found.insert(path.clone(), OnDisk::Removed);
+            }
+            self.keep_changed(family, found);
+        }
+    }
+
+    /// Takes the file at `rel` as changed, for the servers that are told of
+    /// changed files. The editor has just saved it.
+    pub fn file_written(&self, rel: &str) {
+        for family in self.told() {
+            if family.told_of().iter().any(|ending| rel.ends_with(ending)) {
+                let one = BTreeMap::from([(rel.to_string(), OnDisk::Written)]);
+                self.keep_changed(family, one);
+            }
+        }
+    }
+
+    /// The families whose servers run and are told of changed files.
+    fn told(&self) -> Vec<Family> {
+        let state = self.lock();
+        Family::ALL
+            .into_iter()
+            .filter(|family| !family.told_of().is_empty())
+            .filter(|family| {
+                state
+                    .servers
+                    .get(family)
+                    .is_some_and(|server| server.phase == Phase::Running)
+            })
+            .collect()
+    }
+
+    /// Adds `found` to the changes the server of `family` is to be told
+    /// of, and tells it now if it is not dealing with earlier ones.
+    fn keep_changed(&self, family: Family, found: BTreeMap<String, OnDisk>) {
+        let generation = {
+            let mut state = self.lock();
+            let Some(server) = state
+                .servers
+                .get_mut(&family)
+                .filter(|server| server.phase == Phase::Running)
+            else {
+                return;
+            };
+            for (path, next) in found {
+                let now = match server.changed.remove(&path) {
+                    Some(before) => before.then(next),
+                    None => Some(next),
+                };
+                if let Some(now) = now {
+                    server.changed.insert(path, now);
+                }
+            }
+            if server.telling {
+                return;
+            }
+            server.telling = true;
+            server.generation
+        };
+        send_changed(&self.shared, family, generation);
     }
 
     /// Tells the server that the file at `rel` is no longer shown. Its
@@ -915,6 +1053,8 @@ impl Lsp {
         server.settled = false;
         server.quiescent = None;
         server.detail = None;
+        server.changed.clear();
+        server.telling = false;
         let generation = server.generation;
         let found = server.found.clone();
         let env = state.env.clone();
@@ -996,7 +1136,7 @@ impl Lsp {
                 "clientInfo": { "name": "Codjiva" },
                 "rootUri": root_uri,
                 "workspaceFolders": [{ "uri": root_uri, "name": name }],
-                "capabilities": capabilities(),
+                "capabilities": capabilities(found.family),
             }),
             REQUEST_LIMIT,
         );
@@ -1047,9 +1187,9 @@ impl Lsp {
     }
 }
 
-/// What the app tells a server it can do.
-fn capabilities() -> Value {
-    json!({
+/// What the app tells the server of `family` it can do.
+fn capabilities(family: Family) -> Value {
+    let mut can = json!({
         "general": { "positionEncodings": ["utf-16"] },
         "window": { "workDoneProgress": true },
         "workspace": {
@@ -1076,7 +1216,19 @@ fn capabilities() -> Value {
         },
         // rust-analyzer then says when it has read the project.
         "experimental": { "serverStatusNotification": true },
-    })
+    });
+    // The server for Svelte watches the whole workspace itself when the
+    // app does not say that it reports changed files. It opens every
+    // source file for that and leaves out only `.git` and `node_modules`.
+    // In a workspace with a large build folder it ran out of open files
+    // and ended two seconds after its start. Told this, it watches
+    // nothing, and the app reports the changed files it knows of (see
+    // `Lsp::files_changed`).
+    if !family.told_of().is_empty() {
+        can["workspace"]["didChangeWatchedFiles"] =
+            json!({ "dynamicRegistration": true });
+    }
+    can
 }
 
 /// What the answer to the first request says the server can do.
@@ -1289,6 +1441,8 @@ impl Handler for Link {
             server.working.clear();
             server.settled = false;
             server.quiescent = None;
+            server.changed.clear();
+            server.telling = false;
             server.detail =
                 Some(format!("{} ended by itself. {why}", server.found.name));
             let family = self.family;
@@ -1331,6 +1485,58 @@ impl Link {
             ask_diagnostics(&shared, &rel);
         }
     }
+}
+
+/// Sends the changes that are kept for the server of `family` to it, as
+/// one message, and again when it has dealt with them, until no change is
+/// left. `Server::telling` is true when this is called.
+///
+/// A server does not say when it has dealt with the changes. So a request
+/// is sent after them, and the server comes to it when it is done with
+/// what was sent before. The method of the request is one no server has.
+/// The protocol says that a server answers a request it does not know,
+/// when its name starts with `$/`, with an error. The error is the answer
+/// that is waited for.
+///
+/// A server for Svelte then asks for the diagnostics of the open files to
+/// be read again, by itself.
+fn send_changed(shared: &Arc<Shared>, family: Family, generation: u32) {
+    let (client, changed) = {
+        let mut state = shared.state.lock().expect("the lock is not poisoned");
+        let Some(server) = state
+            .servers
+            .get_mut(&family)
+            .filter(|server| server.generation == generation)
+        else {
+            return;
+        };
+        let changed = std::mem::take(&mut server.changed);
+        let client = server.client.clone().filter(|_| !changed.is_empty());
+        let Some(client) = client else {
+            server.telling = false;
+            return;
+        };
+        (client, changed)
+    };
+    let changes: Vec<Value> = changed
+        .iter()
+        .map(|(path, what)| {
+            json!({
+                "uri": uri_of(&shared.root.join(path)),
+                "type": what.number(),
+            })
+        })
+        .collect();
+    client.notify(
+        "workspace/didChangeWatchedFiles",
+        json!({ "changes": changes }),
+    );
+    let weak = Arc::downgrade(shared);
+    client.request_then("$/codjiva/done", Value::Null, move |_| {
+        if let Some(shared) = weak.upgrade() {
+            send_changed(&shared, family, generation);
+        }
+    });
 }
 
 /// Asks the server of the file at `rel` for the diagnostics of the file,
@@ -1627,6 +1833,47 @@ fn completion_kind(kind: u64) -> Option<&'static str> {
     })
 }
 
+/// The text of a snippet, without its marks for the places the user would
+/// go to next. The editor has no such places.
+///   - `$1` and `${1}` are removed.
+///   - `${1:name}` becomes `name`, which can hold marks itself.
+///   - `${1|one,two|}` becomes its first choice, `one`.
+///   - `\\$`, `\\}` and `\\\\` become the character after the backslash.
+fn plain_of_snippet(text: &str) -> String {
+    let mut plain = String::with_capacity(text.len());
+    let mut rest = text.chars().peekable();
+    // How many marks with a text of their own are open.
+    let mut open = 0;
+    while let Some(one) = rest.next() {
+        match one {
+            '\\' if matches!(rest.peek(), Some('$' | '}' | '\\')) => {
+                plain.extend(rest.next());
+            }
+            '}' if open > 0 => open -= 1,
+            '$' if rest.peek().is_some_and(char::is_ascii_digit) => {
+                while rest.next_if(char::is_ascii_digit).is_some() {}
+            }
+            '$' if rest.peek() == Some(&'{') => {
+                rest.next();
+                while rest.next_if(char::is_ascii_digit).is_some() {}
+                match rest.next() {
+                    Some(':') => open += 1,
+                    Some('|') => {
+                        let choices: String =
+                            rest.by_ref().take_while(|c| *c != '}').collect();
+                        let first = choices.split([',', '|']).next();
+                        plain.push_str(first.unwrap_or(""));
+                    }
+                    // The `}` of a mark without a text.
+                    _ => {}
+                }
+            }
+            other => plain.push(other),
+        }
+    }
+    plain
+}
+
 /// The completions of an answer that start with `prefix`, the best
 /// first. `line` and `column` are the place they were asked for.
 ///
@@ -1688,6 +1935,13 @@ fn completions_of(
                     start,
                     column,
                 ),
+            };
+            // The app tells every server that it takes no snippets. The
+            // server for Svelte sends them all the same.
+            let insert = if item["insertTextFormat"] == 2 {
+                plain_of_snippet(&insert)
+            } else {
+                insert
             };
             let extra = item["additionalTextEdits"]
                 .as_array()

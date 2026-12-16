@@ -1569,7 +1569,7 @@ mod tests {
         let mut changes = Changes {
             dirs: vec!["src".into()],
             paths: vec!["src/added.py".into(), "src/meter.py".into()],
-            entries_changed: false,
+            ..Changes::default()
         };
         ws.files_changed(&changes);
         wait_until("the changed file is read again", || {

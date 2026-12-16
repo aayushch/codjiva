@@ -5,7 +5,9 @@
 //! [`detect`] finds it in the same places a language server is looked for
 //! in (see `lsp/servers.rs`). The languages are the families of
 //! [`Family`]: C and C++ (`clang-format`), Rust (`rustfmt`), Go (`gofmt`),
-//! TypeScript and JavaScript (`prettier`), and Python (`ruff` and `black`).
+//! TypeScript and JavaScript (`prettier`), Python (`ruff` and `black`), and
+//! Svelte (`prettier`, with the plugin for Svelte that the rules of the
+//! project name).
 //!
 //! How a file is formatted ([`Formatters::format`]):
 //!   - The interface sends the text of the file as it is in the editor,
@@ -42,6 +44,8 @@ use std::time::{Duration, Instant};
 /// 0.28 s, `clang-format` 1.1 s and `prettier` 1.5 s. The limit is about
 /// three times the slowest of those. `black` needs 28 s for such a file
 /// and is ended by the limit for Python files above about 350 KB.
+/// `prettier` needs more time for a Svelte file: 2.6 s for one of 0.9 MB,
+/// and 5.1 s for one of 1.9 MB, which is over the limit.
 pub const FORMAT_LIMIT: Duration = Duration::from_secs(5);
 
 /// How a formatter is asked for its version.
@@ -99,6 +103,14 @@ fn candidates(family: Family) -> &'static [Candidate] {
                 ranges: true,
             },
         ],
+        // Asked for some lines of a Svelte file, Prettier replaces the
+        // code between the `<script>` tags with a placeholder of its own
+        // and reports no error. So it always formats the whole file.
+        Family::Svelte => &[Candidate {
+            name: "prettier",
+            probe: Probe::Own(&["--version"]),
+            ranges: false,
+        }],
     }
 }
 
@@ -289,8 +301,9 @@ impl Formatters {
         let part = lines.filter(|_| found.ranges);
         let args = arguments(found.name, &self.root, &file, text, part);
         let folder = file.parent().unwrap_or(&self.root);
+        let env = env_for(family, env);
         let output =
-            run(&found.program, &args, folder, text, env, FORMAT_LIMIT)
+            run(&found.program, &args, folder, text, &env, FORMAT_LIMIT)
                 .map_err(|problem| failure(found.name, problem))?;
         let old: Vec<&str> = lines_of(text);
         let new: Vec<&str> = lines_of(&output);
@@ -393,6 +406,21 @@ fn arguments(
         _ => {}
     }
     args
+}
+
+/// The environment a formatter of `family` is started with, made from the
+/// environment `env` of the user's login shell.
+///
+/// Prettier formats the script and the style of a Svelte file as files of
+/// their own. When one of them has a syntax error, it leaves that part as
+/// it is and ends without an error. With `PRETTIER_DEBUG` set it ends with
+/// the error, and the text it prints for a file without one is the same.
+fn env_for(family: Family, env: &ShellEnv) -> ShellEnv {
+    let mut vars = env.vars().clone();
+    if family == Family::Svelte {
+        vars.insert("PRETTIER_DEBUG".to_string(), "1".to_string());
+    }
+    ShellEnv::from_vars(vars)
 }
 
 /// Where the lines `first` to `last` of `text`, counted from 1, start and

@@ -166,6 +166,41 @@ fn prettier_formats_only_the_lines_it_is_asked_for() {
     assert!(some.contains("function two() {\n  return 2;\n}"), "{some}");
 }
 
+/// Prettier needs a plugin for Svelte, which is a package of a project. The
+/// test runs in the folder of this repository, whose `.prettierrc.json`
+/// names that plugin, and is skipped when `npm ci` was not run there.
+#[test]
+fn prettier_formats_a_svelte_file_as_a_whole_and_reports_its_errors() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    if !root.join("node_modules/prettier-plugin-svelte").is_dir()
+        || !installed(&Formatters::new(&root), "prettier")
+    {
+        println!("the plugin for Svelte is not installed, so it is skipped");
+        return;
+    }
+    let text = "<script>\n  let a=1\n</script>\n\n<p   id=\"x\" >{a}</p>\n";
+    let neat = "<script>\n  let a = 1;\n</script>\n\n<p id=\"x\">{a}</p>\n";
+    let all = format(&root, "ui/Sample.svelte", text, None, None).unwrap();
+    assert!(!all.whole);
+    assert_eq!(applied(text, &all.hunks), neat);
+
+    // Some lines are asked for, and the whole file is formatted.
+    let part =
+        format(&root, "ui/Sample.svelte", text, Some((5, 5)), None).unwrap();
+    assert!(part.whole);
+    assert_eq!(applied(text, &part.hunks), neat);
+
+    for broken in [
+        "<script>\n  let a = ;\n</script>\n",
+        "<p>a</p>\n\n<style>\n  p { color:\n</style>\n",
+        "{#if a}\n",
+    ] {
+        let error =
+            format(&root, "ui/Sample.svelte", broken, None, None).unwrap_err();
+        assert_eq!(error.code, "format_failed", "{broken}");
+    }
+}
+
 #[test]
 fn ruff_and_black_format_only_the_lines_they_are_asked_for() {
     let dir = tempfile::tempdir().unwrap();

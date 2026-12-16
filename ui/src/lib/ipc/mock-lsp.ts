@@ -122,6 +122,7 @@ function servers(): LspServer[] {
     missing() ? none('go', 'Go', ['go']) : go,
     none('script', 'TypeScript and JavaScript', ['ts', 'tsx', 'js', 'jsx']),
     none('python', 'Python', ['py', 'pyi']),
+    none('svelte', 'Svelte', ['svelte']),
   ];
 }
 

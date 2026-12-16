@@ -135,6 +135,7 @@ async fn workspace_open(
         let emitter = app.clone();
         let label = win.label.clone();
         let indexed = Arc::clone(&ws);
+        let servers = lsp::of(win)?;
         let watcher = DirWatcher::new(ws.root(), move |changes| {
             // A file the user treats as a log is written to many times a
             // second. Its changes are left out here, so that they start
@@ -154,7 +155,8 @@ async fn workspace_open(
                 &changes.paths,
             );
             let changed = FsChanged { changes, git };
-            windows::tell(&emitter, &label, "fs-changed", changed);
+            windows::tell(&emitter, &label, "fs-changed", &changed);
+            servers.files_changed(&changed.changes);
         })?;
         // The watches of log files are looked at on a thread of their own,
         // which tells the interface what they found.
@@ -316,8 +318,12 @@ async fn file_save(
     base: Option<String>,
     window: WebviewWindow,
 ) -> Result<Saved> {
-    off_thread(window, move |workspace| {
-        workspace.save_text(&rel_path, &text, base.as_deref())
+    off_main(window, move |_, _, win| {
+        let saved =
+            win.workspace()?
+                .save_text(&rel_path, &text, base.as_deref())?;
+        tell_servers(win, &rel_path);
+        Ok(saved)
     })
     .await
 }
@@ -337,10 +343,25 @@ async fn file_save_pieces(
     bytes: u64,
     window: WebviewWindow,
 ) -> Result<LinesInfo> {
-    off_thread(window, move |workspace| {
-        workspace.save_pieces(&rel_path, &pieces, &stamp, bytes)
+    off_main(window, move |_, _, win| {
+        let saved = win
+            .workspace()?
+            .save_pieces(&rel_path, &pieces, &stamp, bytes)?;
+        tell_servers(win, &rel_path);
+        Ok(saved)
     })
     .await
+}
+
+/// Tells the language servers of the window `win` that the file at
+/// `rel_path` was saved. A save is not told by the watcher of the folder
+/// when the folder of the file is not expanded in the file tree.
+fn tell_servers(win: &windows::WindowState, rel_path: &str) {
+    // The file is saved, so a folder that was closed meanwhile, which has
+    // no servers, is no error.
+    if let Ok(servers) = lsp::of(win) {
+        servers.file_written(rel_path);
+    }
 }
 
 /// The line break git is set up to put in the working tree for a file, or

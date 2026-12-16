@@ -1525,7 +1525,7 @@ export type NavRefsEvent =
 // JavaScript string.
 
 // The languages one language server serves.
-export type LspFamily = 'cpp' | 'rust' | 'go' | 'script' | 'python';
+export type LspFamily = 'cpp' | 'rust' | 'go' | 'script' | 'python' | 'svelte';
 
 // A formatter program that is installed on this computer, such as
 // `gofmt`.

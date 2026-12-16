@@ -10,7 +10,9 @@
 //! print its version. A program that does not answer that is not used.
 //! This matters for rust-analyzer: rustup puts a program of that name on
 //! the `PATH` also when the real one is not installed, and that program
-//! only prints an error.
+//! only prints an error. `svelteserver` cannot print its version, so the
+//! version is read from the package it was installed with
+//! ([`Probe::Package`]).
 
 use crate::env::{run_capture, ShellEnv};
 use serde::Serialize;
@@ -34,15 +36,17 @@ pub enum Family {
     /// TypeScript and JavaScript.
     Script,
     Python,
+    Svelte,
 }
 
 impl Family {
-    pub const ALL: [Family; 5] = [
+    pub const ALL: [Family; 6] = [
         Family::Cpp,
         Family::Rust,
         Family::Go,
         Family::Script,
         Family::Python,
+        Family::Svelte,
     ];
 
     /// The name of the languages, as the settings show it.
@@ -53,6 +57,7 @@ impl Family {
             Family::Go => "Go",
             Family::Script => "TypeScript and JavaScript",
             Family::Python => "Python",
+            Family::Svelte => "Svelte",
         }
     }
 
@@ -67,6 +72,22 @@ impl Family {
             .iter()
             .find(|(known, _, _)| *known == ending)
             .map(|(_, family, language)| (*family, *language))
+    }
+
+    /// The endings of the names of the files whose changes on disk the
+    /// server of this family is told about, with the dot. Empty for a
+    /// server that is told of none.
+    ///
+    /// The list of the server for Svelte is the one it asks for when it
+    /// is started.
+    pub fn told_of(self) -> &'static [&'static str] {
+        match self {
+            Family::Svelte => &[
+                ".ts", ".js", ".mts", ".mjs", ".cjs", ".cts", ".json",
+                ".svelte",
+            ],
+            _ => &[],
+        }
     }
 
     /// The endings of the names of the files this family serves, in
@@ -104,6 +125,7 @@ const ENDINGS: &[(&str, Family, &str)] = &[
     ("jsx", Family::Script, "javascriptreact"),
     ("py", Family::Python, "python"),
     ("pyi", Family::Python, "python"),
+    ("svelte", Family::Svelte, "svelte"),
 ];
 
 /// A language server that is installed.
@@ -129,6 +151,10 @@ enum Probe {
     /// arguments. `pyright-langserver` has no such argument itself, and
     /// `pyright` is installed beside it.
     Beside(&'static str, &'static [&'static str]),
+    /// The program is not started. Its version is the one of the npm
+    /// package of this name it belongs to (see [`package_version`]).
+    /// `svelteserver` prints nothing, whatever its arguments are.
+    Package(&'static str),
 }
 
 /// One program the app can use as the language server of a family.
@@ -209,6 +235,13 @@ fn candidates(family: Family) -> &'static [Candidate] {
                 least_major: ANY,
             },
         ],
+        Family::Svelte => &[Candidate {
+            name: "svelteserver",
+            program: "svelteserver",
+            args: &["--stdio"],
+            probe: Probe::Package("svelte-language-server"),
+            least_major: ANY,
+        }],
     }
 }
 
@@ -226,7 +259,9 @@ pub(crate) fn extra_folders(
         .or_else(|| env.get("USERPROFILE"))
         .map(PathBuf::from);
     match family {
-        Family::Script => vec![root.join("node_modules").join(".bin")],
+        Family::Script | Family::Svelte => {
+            vec![root.join("node_modules").join(".bin")]
+        }
         Family::Python => vec![
             root.join(".venv").join("bin"),
             root.join(".venv").join("Scripts"),
@@ -279,6 +314,33 @@ pub(crate) fn first_line(
     Some(line.trim().chars().take(120).collect())
 }
 
+/// The version of the npm package `package` that the program at `program`
+/// belongs to, or `None` when the package is not found.
+///
+/// npm makes the program a link into the package, so the package is above
+/// the file the link leads to. On Windows, and with pnpm, the program is a
+/// small script instead. The package is then beside the folder of the
+/// script, for a package of a project, or in `node_modules` in that folder,
+/// for one that is installed for the whole computer.
+fn package_version(program: &Path, package: &str) -> Option<String> {
+    let real = program.canonicalize().ok()?;
+    let folder = program.parent()?;
+    real.ancestors()
+        .skip(1)
+        .map(Path::to_path_buf)
+        .chain(folder.parent().map(|above| above.join(package)))
+        .chain([folder.join("node_modules").join(package)])
+        .find_map(|place| {
+            let text = std::fs::read_to_string(place.join("package.json"));
+            let found: serde_json::Value =
+                serde_json::from_str(&text.ok()?).ok()?;
+            if found["name"] != package {
+                return None;
+            }
+            found["version"].as_str().map(str::to_string)
+        })
+}
+
 /// On Windows, keeps a program from opening a console window.
 pub fn quiet(command: &mut Command) {
     #[cfg(windows)]
@@ -326,6 +388,7 @@ fn checked(
             .parent()
             .and_then(|folder| program_in(folder, name, env))
             .and_then(|beside| first_line(&beside, args, env)),
+        Probe::Package(name) => package_version(&program, name),
     };
     if candidate.least_major > 0 {
         let major = version.as_deref().and_then(major_of)?;
@@ -411,7 +474,16 @@ mod tests {
         );
         assert_eq!(Family::of("a.mjs"), Some((Family::Script, "javascript")));
         assert_eq!(Family::of("a.pyi"), Some((Family::Python, "python")));
-        assert_eq!(Family::of("App.svelte"), None);
+        assert_eq!(
+            Family::of("ui/App.svelte"),
+            Some((Family::Svelte, "svelte"))
+        );
+        // A module with runes is a TypeScript file.
+        assert_eq!(
+            Family::of("state/app.svelte.ts"),
+            Some((Family::Script, "typescript"))
+        );
+        assert_eq!(Family::of("App.vue"), None);
         assert_eq!(Family::of("Makefile"), None);
         assert_eq!(Family::of("notes.md"), None);
     }
@@ -438,6 +510,41 @@ mod tests {
         assert!(!has_compile_commands(&dir, "src/deep/a.cpp"));
         std::fs::write(dir.join("compile_flags.txt"), "").unwrap();
         assert!(has_compile_commands(&dir, "src/deep/a.cpp"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_version_of_a_package_is_found_from_its_program() {
+        let dir = tempfile_dir("lsp-package-version");
+        let modules = dir.join("node_modules");
+        let package = modules.join("sample-server");
+        std::fs::create_dir_all(package.join("bin")).unwrap();
+        std::fs::create_dir_all(modules.join(".bin")).unwrap();
+        std::fs::write(
+            package.join("package.json"),
+            r#"{ "name": "sample-server", "version": "1.2.3" }"#,
+        )
+        .unwrap();
+        // Another package above the program is not taken for it.
+        std::fs::write(
+            dir.join("package.json"),
+            r#"{ "name": "project", "version": "9.9.9" }"#,
+        )
+        .unwrap();
+        let version =
+            |program: &Path| package_version(program, "sample-server");
+
+        let file = package.join("bin").join("server.js");
+        std::fs::write(&file, "").unwrap();
+        assert_eq!(version(&file).as_deref(), Some("1.2.3"));
+
+        // The program is a script in `.bin`, and one in the folder that
+        // has `node_modules`.
+        for script in [modules.join(".bin/sample"), dir.join("sample")] {
+            std::fs::write(&script, "").unwrap();
+            assert_eq!(version(&script).as_deref(), Some("1.2.3"));
+        }
+        assert_eq!(package_version(&file, "other-server"), None);
         let _ = std::fs::remove_dir_all(dir);
     }
 
