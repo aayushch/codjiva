@@ -7,6 +7,7 @@
     type SyntaxDraft,
     type SyntaxSample,
   } from '$lib/ipc';
+  import { sendOnEnter } from '$lib/send-key';
   import { app } from '$lib/state/app.svelte';
   import { formatBytes } from '$lib/tree';
 
@@ -190,11 +191,10 @@
     close();
   }
 
-  // Enter with Command or Control in the box for what the agent should
-  // change sends it, as a click on the button beside the box does.
-  function onRequestKey(event: KeyboardEvent) {
-    if (event.key !== 'Enter' || !(event.metaKey || event.ctrlKey)) return;
-    event.preventDefault();
+  // Sends what the agent should change, when Enter is pressed in the box for
+  // it. Nothing is sent until the syntax and the part of the file have been
+  // read.
+  function sendRequest() {
     if (changeFrom != null && sample) void ask(changeFrom);
   }
 
@@ -215,7 +215,7 @@
     aria-label="What the agent should change"
     placeholder="What should the agent change? For example: colour the request ids, or add a column for the thread."
     bind:value={request}
-    onkeydown={onRequestKey}></textarea>
+    onkeydown={(event) => sendOnEnter(event, sendRequest)}></textarea>
 {/snippet}
 
 <div

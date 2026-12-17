@@ -799,7 +799,7 @@ let mockListsUnderWay = 0;
 // `artifactCheck` reads them to say whether the artifact is stale.
 const mockEdited = new Map<string, Set<string>>();
 // The handlers of `onFileChanged`, the files the interface said are logs
-// (`logFilesSet`), and the file it follows (`fileWatch`).
+// (`logFilesSet`), and the files it follows (`fileWatch`).
 const fileListeners = new Set<(changed: FileChanged) => void>();
 // The handlers of `onSyntaxChanged`, and the log commands of the mock
 // (see mock-logs.ts).
@@ -914,7 +914,7 @@ async function mockAgentWrites(
     corrected: poor,
   };
 }
-let mockFollowed: string | null = null;
+const mockFollowed = new Set<string>();
 // How to stop each running mock job, by job id.
 const cancelledJobs = new Map<string, () => void>();
 // How many mock jobs have been started. The count is part of each job's id, so
@@ -1799,8 +1799,8 @@ export const mockApi: Api = {
     mockLogFiles = new Set(relPaths);
   },
   async fileWatch(relPath, on) {
-    if (on) mockFollowed = relPath;
-    else if (mockFollowed === relPath) mockFollowed = null;
+    if (on) mockFollowed.add(relPath);
+    else mockFollowed.delete(relPath);
   },
   // What happened to a mock file since it was read in chunks last. As in
   // the core, a file that was written over is not read again here: its
@@ -2591,6 +2591,19 @@ export const mockApi: Api = {
   },
   async openExternal() {},
   async reveal() {},
+  // As the app does, the mock makes an empty file and overwrites nothing.
+  async fileCreate(dir, name) {
+    if (name.includes('/'))
+      throw fail('bad_name', `“${name}” cannot be the name of a file.`);
+    const folder = dir.replace(/\/$/, '');
+    const created = folder ? `${folder}/${name}` : name;
+    const taken = Object.keys(FILES).some(
+      (path) => path === created || path.startsWith(created + '/'),
+    );
+    if (taken) throw fail('exists', `${created} already exists.`);
+    FILES[created] = '';
+    return created;
+  },
   // As the app does, the mock moves a file, or a folder with the files in
   // it, overwrites nothing, and gives the artifacts and the discussions of
   // what was moved its new path.
@@ -3602,7 +3615,7 @@ if (typeof window !== 'undefined') {
     // files when a file changed.
     logs.watchesLook();
     if (mockLogFiles.has(relPath) && FILES[relPath] != null) {
-      if (mockFollowed === relPath)
+      if (mockFollowed.has(relPath))
         fileListeners.forEach((listener) => listener({ relPath, gone: false }));
       return;
     }

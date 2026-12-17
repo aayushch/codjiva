@@ -18,29 +18,47 @@
 // the field. The keys the field cannot handle by itself have a function
 // each: `newline` for Enter, `joinPrevious` and `joinNext` for Backspace
 // at the start and Delete at the end of a line, `tab` for the Tab key and
-// `insertText` for pasted text.
+// `insertText` for pasted text. `replaceRange` is for every key that changes
+// selected code.
 //
-// The commands of the normal mode.
+// The commands of the normal mode. `{number}` in front of most of them repeats
+// them, as in `3dd`.
 //   - `h` `j` `k` `l` and the arrow keys move by one character or line.
-//   - `w` `b` `e` move by words. `0` `^` `$` go to the start, to the first
-//     character that is not white space, and to the end of the line.
-//     `gg` and `G` go to the first and to the last line.
+//   - `w` `b` `e` move by words, and `W` `B` `E` by words that only white space
+//     divides. `0` `^` `$` go to the start, to the first character that is not
+//     white space, and to the end of the line. `gg` and `G` go to the first and
+//     to the last line. `{` and `}` go to the next empty line above and below,
+//     and `%` to the other one of two brackets.
+//   - `f` and `F` with a character go to that character in the line, forward
+//     and back. `t` and `T` stop in front of it. `;` repeats the last of them,
+//     and `,` does so in the other direction.
 //   - `i` `a` `I` `A` start typing at the caret, after it, at the first
 //     character of the line that is not white space, and at the end of
 //     the line. `o` and `O` open a line below and above and start typing
 //     in it.
-//   - `x` deletes the character at the caret. `dd` deletes the line.
-//     `dw` deletes up to the next word, and `diw` the word at the caret.
-//   - `cw` and `ciw` delete to the end of the word, or the whole word,
-//     and start typing there.
-//   - `yy` copies the line. `p` and `P` put what was deleted or copied
-//     last after and in front of the caret. A line is put below and
-//     above the line of the caret.
+//   - `d` deletes, `c` deletes and starts typing, and `y` copies. Each is
+//     followed by what it works on: one of the motions above, the same key
+//     again for the line, or a text object. `iw` is the word at the caret, and
+//     `i"` `i(` `i[` `i{` `i<` the text between two such characters. With `a`
+//     in place of `i`, the characters are taken too, or the space beside the
+//     word.
+//   - `x` `X` `s` delete the character at the caret, the one in front of it,
+//     and the one at the caret to start typing. `D` `C` do `d$` `c$`, and `S`
+//     `Y` do `cc` `yy`.
+//   - `r` with a character replaces the one at the caret, and `~` turns a
+//     capital letter into a small one and back.
+//   - `J` joins the line below to the end of the line of the caret.
+//   - `>>` and `<<` indent the line more and less.
+//   - `p` and `P` put what was deleted or copied last after and in front of the
+//     caret. A line is put below and above the line of the caret.
+//   - `.` makes the last change again.
 //   - `u` takes the last change back, and Control with `r` makes it
 //     again.
 //   - `:` asks the component for a command line (see `exCommand`), and
 //     Control with `d` or `u` asks it to move half a page.
 // Any other key that types a character does nothing in the normal mode.
+//
+// How the keys are read is in vim-command.ts.
 
 import {
   type EditBuffer,
@@ -48,61 +66,46 @@ import {
   indentOf,
   kindOf,
   type LineBuffer,
-  nextWordInLine,
   type Pos,
-  runEnd,
-  runStart,
   widthAt,
   widthBefore,
-  wordBackward,
-  wordEnd,
-  wordForward,
 } from './edit-text';
+import {
+  changesText,
+  type CharacterSearch,
+  joinedLines,
+  motionTarget,
+  readCommand,
+  type Span,
+  spanOf,
+  spanToDelete,
+  textOf,
+  type VimEdit,
+} from './vim-command';
 
 // What `Editor.key` answers.
 //   - `used` is true when the key was a key of the editor. The component
 //     then keeps the key from every other handler of the app.
 //   - `ask` is set when the component has to do the rest: "command" to
 //     show the command line, "halfPageDown" and "halfPageUp" to move the
-//     caret by half of what the view shows, and "locked" to tell the user
-//     that the file cannot be changed (see `Editor.canEdit`).
+//     caret by half of what the view shows, "locked" to tell the user
+//     that the file cannot be changed (see `Editor.canEdit`), and "far" to tell
+//     the user that the command needs lines of a large file that are too far
+//     from the caret (see `LineBuffer.hasAll`).
 export type KeyResult = {
   used: boolean;
-  ask?: 'command' | 'halfPageDown' | 'halfPageUp' | 'locked';
+  ask?: 'command' | 'halfPageDown' | 'halfPageUp' | 'locked' | 'far';
 };
-
-// The commands of the normal mode that change the text or start typing.
-const CHANGING = new Set([
-  'i',
-  'a',
-  'I',
-  'A',
-  'o',
-  'O',
-  'x',
-  'dd',
-  'dw',
-  'diw',
-  'cw',
-  'ciw',
-  'p',
-  'P',
-]);
 
 // What was deleted or copied last, for `p` and `P`. `linewise` is true
 // when it is a whole line. Every `Editor` shares it, so what was copied in
 // one file can be put into another.
 let yanked: { text: string; linewise: boolean } | null = null;
 
-// The keys of a command that is not complete yet, mapped to true.
-const PREFIXES: Record<string, true> = {
-  g: true,
-  d: true,
-  c: true,
-  y: true,
-  di: true,
-  ci: true,
-};
+// The last change, for `.`: its command, and what was typed after it until
+// Escape, or null for a change that did not start typing. Every `Editor` shares
+// it.
+let lastChange: { command: VimEdit; typed: string | null } | null = null;
 
 // The arrow keys, as the letters that move the same way.
 const ARROWS: Record<string, string> = {
@@ -130,6 +133,16 @@ export class Editor<Buffer extends LineBuffer = EditBuffer> {
   canEdit = true;
   // True while the Vim keys are on (see `setVim`).
   vim: boolean;
+  // One level of indentation, for `>>` and `<<`: the text that is added, and
+  // how many spaces are removed from a line that is indented with spaces. The
+  // component sets it.
+  indent = { text: '  ', width: 2 };
+  // The last `f`, `F`, `t` or `T`, for `;` and `,`.
+  private search: CharacterSearch | null = null;
+  // True once the command that runs has changed the text or started typing.
+  private didChange = false;
+  // Where typing started, as a place in the whole text, for `.`.
+  private typedFrom: Pos = { line: 0, col: 0 };
   // The column `j` and `k` try to keep. `$` sets it to infinity, so that
   // the caret stays at the end of every line it comes to.
   private wantCol = 0;
@@ -281,6 +294,30 @@ export class Editor<Buffer extends LineBuffer = EditBuffer> {
     });
   }
 
+  // Puts `text` in the place of the text from `from` up to `to`, for a key
+  // that deletes, replaces, cuts or pastes over selected code. `text` can be
+  // empty and can have several lines. The caret goes to the end of `text`.
+  //
+  // One undo brings the replaced text back. With `typed` true, `text` is a
+  // character the user typed, and what is typed after it belongs to the same
+  // step of undo. In the insert mode of the Vim keys, everything up to Escape
+  // is one step.
+  replaceRange(from: Pos, to: Pos, text: string, typed = false) {
+    const oneStep = this.vim && this.mode === 'insert';
+    if (!oneStep) this.buffer.finish(this.pos);
+    this.buffer.start(this.pos);
+    const head = this.lines[from.line].slice(0, from.col);
+    const tail = this.lines[to.line].slice(to.col);
+    const pieces = text.split(/\r?\n/);
+    const last = pieces.length - 1;
+    pieces[0] = head + pieces[0];
+    const col = pieces[last].length;
+    pieces[last] += tail;
+    this.buffer.replace(from.line, to.line - from.line + 1, pieces);
+    this.place({ line: from.line + last, col });
+    if (!oneStep && !typed) this.buffer.finish(this.pos);
+  }
+
   // Makes the changes of a completion the user chose (see `LspCompletion`
   // in ipc/types.ts). On the line of the caret, the characters from
   // `column` up to `endColumn` are replaced with `text`, and the caret
@@ -392,10 +429,45 @@ export class Editor<Buffer extends LineBuffer = EditBuffer> {
   // caret goes one character to the left, as in Vim.
   escape() {
     if (!this.vim || this.mode !== 'insert') return;
+    if (lastChange) {
+      lastChange.typed = this.typedText();
+      this.typeAgain(lastChange.command, lastChange.typed);
+    }
     const col = this.pos.col - widthBefore(this.text, this.pos.col);
     this.mode = 'normal';
     this.place({ line: this.pos.line, col });
     this.buffer.finish(this.pos);
+  }
+
+  // With a count in front of the key that started typing, as in `3ix` or `3ox`,
+  // what was typed is put in as many times, or on as many new lines.
+  private typeAgain({ operator, name, count }: VimEdit, typed: string) {
+    const more = (count ?? 1) - 1;
+    if (operator || more < 1) return;
+    if ('iaIA'.includes(name)) this.insertText(typed.repeat(more));
+    if (!'oO'.includes(name)) return;
+    const { line } = this.pos;
+    const opened = this.lines.slice(
+      this.typedFrom.line - this.buffer.first,
+      line + 1,
+    );
+    const lines: string[] = [];
+    for (let i = 0; i < more; i++) lines.push(...opened);
+    this.buffer.replace(line + 1, 0, lines);
+    const last = lines[lines.length - 1];
+    this.place({ line: line + lines.length, col: last.length });
+  }
+
+  // What was typed since typing started, from that place up to the caret. It is
+  // empty when the caret is in front of that place.
+  private typedText(): string {
+    const { line, col } = this.typedFrom;
+    const from = { line: line - this.buffer.first, col };
+    const to = this.pos;
+    const isGone = from.line < 0 || from.line > to.line;
+    const isBack = from.line === to.line && from.col > to.col;
+    if (isGone || isBack) return '';
+    return textOf(this.lines, { from, to, linewise: false });
   }
 
   // Takes the last step back. Returns false when there is none.
@@ -416,9 +488,10 @@ export class Editor<Buffer extends LineBuffer = EditBuffer> {
 
   // Handles one key of the normal mode. `key` is the `key` of a keyboard
   // event, so a capital letter is the letter typed with Shift. `control`
-  // is true when the Control key is held. The caller leaves out every
-  // key that is typed with Alt or Command held.
-  key(key: string, control = false): KeyResult {
+  // is true when the Control key is held. `count` is the digits that were typed
+  // in front of the key. The caller leaves out every key that is typed with Alt
+  // or Command held.
+  key(key: string, control = false, count = ''): KeyResult {
     if (this.mode !== 'normal') return { used: false };
     if (key === 'Escape') {
       const used = this.pending !== '';
@@ -427,7 +500,7 @@ export class Editor<Buffer extends LineBuffer = EditBuffer> {
     }
     const letter = this.pending ? key : (ARROWS[key] ?? key);
     // A key with a longer name, such as Shift, is not a command.
-    if (letter.length !== 1) return { used: false };
+    if ([...letter].length !== 1) return { used: false };
     if (control) {
       const first = !this.pending;
       this.pending = '';
@@ -436,12 +509,26 @@ export class Editor<Buffer extends LineBuffer = EditBuffer> {
       if (first && key === 'u') return { used: true, ask: 'halfPageUp' };
       return { used: false };
     }
-    const keys = this.pending + letter;
-    this.pending = PREFIXES[keys] ? keys : '';
-    if (this.pending) return { used: true };
-    if (!this.canEdit && CHANGING.has(keys))
-      return { used: true, ask: 'locked' };
-    return this.run(keys);
+    const typed = (this.pending || count) + letter;
+    const command = readCommand(typed);
+    this.pending = command === 'more' ? typed : '';
+    if (command === 'more' || !command) return { used: true };
+    const changes = changesText(command);
+    if (!this.canEdit && changes) return { used: true, ask: 'locked' };
+    if (command.name === '.') return this.again(command.count);
+    this.didChange = false;
+    const result = this.run(command);
+    // A command that found nothing to change is not what `.` repeats.
+    if (changes && this.didChange) lastChange = { command, typed: null };
+    return result;
+  }
+
+  // How many lines from the caret the command needs at most whose keys are
+  // typed so far, going by its counts. `count` is the digits typed in front of
+  // the next key.
+  reach(count = ''): number {
+    const counts = (this.pending || count).match(/\d+/g) ?? [];
+    return counts.reduce((all, one) => all * Number(one), 1);
   }
 
   private did(run: () => void): KeyResult {
@@ -449,43 +536,35 @@ export class Editor<Buffer extends LineBuffer = EditBuffer> {
     return { used: true };
   }
 
-  // Runs the command with the keys `keys`. Keys that are no command do
-  // nothing.
-  private run(keys: string): KeyResult {
+  // `.`: makes the last change again, at the caret. `count` takes the place of
+  // the count it had, also for the next `.`.
+  private again(count: number | null): KeyResult {
+    if (!lastChange) return { used: true };
+    if (count != null) lastChange.command = { ...lastChange.command, count };
+    const { command, typed } = lastChange;
+    const result = this.run(command);
+    if (this.mode === 'insert') {
+      if (typed) this.insertText(typed);
+      this.escape();
+    }
+    return result;
+  }
+
+  // Runs a command.
+  private run(command: VimEdit): KeyResult {
+    const { name, count, character } = command;
+    if ('fFtT'.includes(name)) this.search = { name, character };
+    if (command.operator) return this.operate(command);
     const { line, col } = this.pos;
     const text = this.text;
     const last = this.lines.length - 1;
-    switch (keys) {
-      case 'h':
-        this.place({ line, col: col - widthBefore(text, col) });
-        break;
-      case 'l':
-        this.place({ line, col: col + widthAt(text, col) });
-        break;
+    const times = count ?? 1;
+    switch (name) {
       case 'j':
-        this.toLine(line + 1);
+        this.toLine(line + times);
         break;
       case 'k':
-        this.toLine(line - 1);
-        break;
-      case 'w':
-        this.place(wordForward(this.lines, this.pos));
-        break;
-      case 'b':
-        this.place(wordBackward(this.lines, this.pos));
-        break;
-      case 'e':
-        this.place(wordEnd(this.lines, this.pos));
-        break;
-      case '0':
-        this.place({ line, col: 0 });
-        break;
-      case '^':
-        this.place({ line, col: firstNonBlank(text) });
-        break;
-      case '$':
-        this.place({ line, col: text.length });
-        this.wantCol = Infinity;
+        this.toLine(line - times);
         break;
       case 'gg':
         this.place({ line: 0, col: firstNonBlank(this.lines[0]) });
@@ -511,39 +590,19 @@ export class Editor<Buffer extends LineBuffer = EditBuffer> {
       case 'O':
         this.openLine(line);
         break;
-      case 'x':
-        this.change(() => this.cut(col, col + widthAt(text, col)));
+      case 'r':
+        this.replaceCharacters(times, character);
         break;
-      case 'dd':
-        this.change(() => this.cutLine());
+      case '~':
+        this.turnCase(times);
         break;
-      case 'dw':
-        this.change(() => this.cut(col, nextWordInLine(text, col)));
-        break;
-      case 'diw':
-        if (text.length)
-          this.change(() => this.cut(runStart(text, col), runEnd(text, col)));
-        break;
-      case 'cw': {
-        // On a word, `cw` leaves the white space after the word. On
-        // white space it deletes up to the next word, as `dw` does.
-        const onWord = text.length > 0 && kindOf(text[col]) !== 0;
-        const end = onWord ? runEnd(text, col) : nextWordInLine(text, col);
-        this.buffer.start(this.pos);
-        this.cut(col, end);
-        this.type(col);
+      case 'J': {
+        // `J` and `2J` both join two lines.
+        const lines = Math.max(2, times);
+        if (this.isFar(line + lines)) return { used: true, ask: 'far' };
+        this.joinBelow(lines);
         break;
       }
-      case 'ciw': {
-        const start = text.length ? runStart(text, col) : 0;
-        this.buffer.start(this.pos);
-        if (text.length) this.cut(start, runEnd(text, col));
-        this.type(start);
-        break;
-      }
-      case 'yy':
-        this.register = { text, linewise: true };
-        break;
       case 'p':
         this.change(() => this.put(true));
         break;
@@ -551,16 +610,140 @@ export class Editor<Buffer extends LineBuffer = EditBuffer> {
         this.change(() => this.put(false));
         break;
       case 'u':
-        this.undo();
+        for (let i = 0; i < times; i++) if (!this.undo()) break;
         break;
       case ':':
         return { used: true, ask: 'command' };
+      default: {
+        const target = motionTarget(this.lines, this.pos, command, this.search);
+        if (!target) return this.notFound(name);
+        this.place(target.pos);
+        if (name === '$') this.wantCol = Infinity;
+      }
     }
     return { used: true };
   }
 
+  // True when the line `line` is below the lines the buffer has, but not below
+  // the end of the text.
+  private isFar(line: number): boolean {
+    return !this.buffer.hasAll && line > this.lines.length;
+  }
+
+  // The answer for a bracket that was not found. In a large file it may be in
+  // lines that are not near the caret.
+  private notFound(name: string): KeyResult {
+    const needsBracket = name === '%' || /^[ia][^w"'`]$/.test(name);
+    if (needsBracket && !this.buffer.hasAll) return { used: true, ask: 'far' };
+    return { used: true };
+  }
+
+  // Runs a command with an operator (see vim-command.ts).
+  private operate(command: VimEdit): KeyResult {
+    const { operator, name, count } = command;
+    const { line, col } = this.pos;
+    if (name === 'line' && this.isFar(line + (count ?? 1)))
+      return { used: true, ask: 'far' };
+    const found = spanOf(this.lines, this.pos, command, this.search);
+    if (!found) return this.notFound(name);
+    const span = operator === 'd' ? spanToDelete(this.lines, found) : found;
+    if (operator === '>' || operator === '<') {
+      this.change(() => this.shift(span, operator === '>'));
+      return { used: true };
+    }
+    const { from, linewise } = span;
+    const picked = textOf(this.lines, span);
+    if (picked || linewise) this.register = { text: picked, linewise };
+    if (operator === 'y') {
+      // After `yj` the caret keeps its column, and after `yi{` it goes to the
+      // start of the lines.
+      const keepsColumn = linewise && name.length < 2;
+      const isLine = linewise && name === 'line';
+      this.place(keepsColumn || isLine ? { line: from.line, col } : from);
+    } else if (operator === 'd') {
+      if (picked || linewise) this.change(() => this.remove(span));
+    } else {
+      this.buffer.start(this.pos);
+      if (linewise) {
+        const indent = indentOf(this.lines[from.line]);
+        this.buffer.replace(from.line, span.to.line - from.line + 1, [indent]);
+        this.place({ line: from.line, col: indent.length });
+        this.type(indent.length);
+      } else {
+        this.remove(span);
+        this.type(from.col);
+      }
+    }
+    return { used: true };
+  }
+
+  // Removes the text of `span`. The caret goes to where it was. The only lines
+  // of a file are replaced by an empty one, because a file has at least one
+  // line.
+  private remove({ from, to, linewise }: Span) {
+    const count = to.line - from.line + 1;
+    if (!linewise) {
+      const head = this.lines[from.line].slice(0, from.col);
+      const tail = this.lines[to.line].slice(to.col);
+      this.buffer.replace(from.line, count, [head + tail]);
+      this.place(from);
+      return;
+    }
+    const isAll = count === this.lines.length;
+    this.buffer.replace(from.line, count, isAll ? [''] : []);
+    const next = Math.min(from.line, this.lines.length - 1);
+    this.place({ line: next, col: firstNonBlank(this.lines[next]) });
+  }
+
+  // `>` and `<`: indents the lines of `span` one level more, or one level less.
+  // An empty line stays empty.
+  private shift({ from, to }: Span, more: boolean) {
+    const { text: step, width } = this.indent;
+    const spaces = new RegExp(`^(\\t| {1,${width}})`);
+    const shifted = this.lines.slice(from.line, to.line + 1).map((line) => {
+      if (more) return line && step + line;
+      return line.replace(spaces, '');
+    });
+    this.buffer.replace(from.line, shifted.length, shifted);
+    this.place({ line: from.line, col: firstNonBlank(shifted[0]) });
+  }
+
+  // `r`: replaces `times` characters from the caret on with `character`, and
+  // puts the caret on the last of them. Nothing happens when the line has fewer
+  // characters there.
+  private replaceCharacters(times: number, character: string) {
+    const { line, col } = this.pos;
+    const text = this.text;
+    const left = [...text.slice(col)];
+    if (left.length < times) return;
+    const put = character.repeat(times);
+    this.change(() => {
+      this.setText(text.slice(0, col) + put + left.slice(times).join(''));
+      this.place({ line, col: col + put.length - character.length });
+    });
+  }
+
+  // `~`: turns `times` capital letters into small ones and the other way round,
+  // and puts the caret after them.
+  private turnCase(times: number) {
+    const { line, col } = this.pos;
+    const text = this.text;
+    const left = [...text.slice(col)];
+    const turned = left.slice(0, times).map((one) => {
+      const small = one.toLowerCase();
+      return one === small ? one.toUpperCase() : small;
+    });
+    if (!turned.length) return;
+    const put = turned.join('');
+    this.change(() => {
+      this.setText(text.slice(0, col) + put + left.slice(times).join(''));
+      this.place({ line, col: col + put.length });
+    });
+  }
+
   // Runs `edit` as one step of its own.
   private change(edit: () => void) {
+    this.didChange = true;
     this.buffer.start(this.pos);
     edit();
     this.buffer.finish(this.pos);
@@ -572,6 +755,14 @@ export class Editor<Buffer extends LineBuffer = EditBuffer> {
     this.buffer.start(this.pos);
     this.mode = 'insert';
     this.place({ line: this.pos.line, col });
+    this.noteTyping();
+  }
+
+  // Notes that typing starts at the caret (see `typedText`).
+  private noteTyping() {
+    this.didChange = true;
+    const { line, col } = this.pos;
+    this.typedFrom = { line: line + this.buffer.first, col };
   }
 
   // `o` and `O`: puts a new line in at position `at` and starts typing
@@ -583,50 +774,48 @@ export class Editor<Buffer extends LineBuffer = EditBuffer> {
     this.buffer.replace(at, 0, [indent]);
     this.mode = 'insert';
     this.place({ line: at, col: indent.length });
+    this.noteTyping();
   }
 
-  // Deletes the columns `from` to `to` of the line of the caret and
-  // remembers them for `p`. The caret goes to `from`.
-  private cut(from: number, to: number) {
-    const text = this.text;
-    if (to <= from) return;
-    this.register = { text: text.slice(from, to), linewise: false };
-    this.setText(text.slice(0, from) + text.slice(to));
-    this.place({ line: this.pos.line, col: from });
-  }
-
-  // `dd`: deletes the line of the caret and remembers it for `p`. The
-  // only line of a file is emptied, because a file has at least one
-  // line.
-  private cutLine() {
+  // `J`: joins `count` lines from the line of the caret on, as the Vim editor
+  // does it (see `joinedLines`). The caret goes to where the last of them was
+  // added. Nothing happens on the last line.
+  private joinBelow(count: number) {
     const { line } = this.pos;
-    this.register = { text: this.text, linewise: true };
-    if (this.lines.length === 1) this.buffer.replace(0, 1, ['']);
-    else this.buffer.replace(line, 1, []);
-    const next = Math.min(line, this.lines.length - 1);
-    this.place({ line: next, col: firstNonBlank(this.lines[next]) });
+    const lines = this.lines.slice(line, line + count);
+    if (lines.length < 2) return;
+    const { text, col } = joinedLines(lines);
+    this.change(() => {
+      this.buffer.replace(line, lines.length, [text]);
+      this.place({ line, col });
+    });
   }
 
   // `p` (`after` true) and `P` (`after` false): puts in what was deleted
   // or copied last.
-  //   - A whole line is put below or above the line of the caret, and
-  //     the caret goes to its first character that is not white space.
+  //   - Whole lines are put below or above the line of the caret, and
+  //     the caret goes to the first character of the first of them that is not
+  //     white space.
   //   - Other text is put after or in front of the character at the
-  //     caret, and the caret goes to its last character.
+  //     caret, and the caret goes to its last character. With a line break in
+  //     it, the caret goes to its first character.
   private put(after: boolean) {
     const kept = this.register;
     if (!kept) return;
     const { line, col } = this.pos;
     if (kept.linewise) {
       const at = after ? line + 1 : line;
-      this.buffer.replace(at, 0, [kept.text]);
-      this.place({ line: at, col: firstNonBlank(kept.text) });
+      const lines = kept.text.split('\n');
+      this.buffer.replace(at, 0, lines);
+      this.place({ line: at, col: firstNonBlank(lines[0]) });
       return;
     }
     const text = this.text;
     const at = after ? col + widthAt(text, col) : col;
-    this.setText(text.slice(0, at) + kept.text + text.slice(at));
-    this.place({ line, col: at + kept.text.length - 1 });
+    const put = (text.slice(0, at) + kept.text + text.slice(at)).split('\n');
+    this.buffer.replace(line, 1, put);
+    const isOneLine = put.length === 1;
+    this.place({ line, col: isOneLine ? at + kept.text.length - 1 : at });
   }
 }
 

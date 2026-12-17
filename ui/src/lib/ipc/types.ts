@@ -25,12 +25,25 @@ export type RecentWorkspace = { path: string; name: string; openedAt: string };
 // One file tab of a workspace, as it is remembered between two openings of
 // the folder. `path` is what the tab stands for, `view` is the view of it
 // that was showing, such as `visual` or `source`, and `line` is the line the
-// source view was at, or null.
+// source view was at, or null. `side` is 1 for a tab of the second side of a
+// split editor area.
 export type SessionTab = {
   path: string;
   view: string;
   line: number | null;
   colour?: string | null;
+  side?: number | null;
+};
+
+// How the editor area of a workspace was split.
+//   - `way` says where the second side was: 'right' or 'down'.
+//   - `share` is the share of the first side, in percent.
+//   - `beside` is the `path` of the tab that was on screen on the side that
+//     did not have the focus.
+export type SessionSplit = {
+  way: string;
+  share: number;
+  beside: string | null;
 };
 // A line of a file that the user bookmarked in the source view: the number
 // of the line, counted from 1, and the code that was on it, which is used to
@@ -53,9 +66,12 @@ export type Bookmark = { line: number; text: string };
 //
 // `logFiles` are the files the user told the app to treat as logs, by their
 // path inside the workspace (see `logFiles` in lib/state/app.svelte.ts).
+//
+// `split` is null while the editor area is not split.
 export type WorkspaceSession = {
   openFiles: SessionTab[];
   selected: string | null;
+  split?: SessionSplit | null;
   bookmarks: Record<string, Bookmark[]>;
   pins: Record<string, Bookmark[]>;
   pinnedThreads: string[];
@@ -2218,12 +2234,12 @@ export interface Api {
   //   - `logFilesSet` tells the core which files of the workspace those
   //     are. The core then leaves their changes out of what `onFsChanged`
   //     reports, because a log is written to many times a second.
-  //   - `fileWatch` with `on` true starts to follow the file at `relPath`
-  //     in place of the file that was followed before. With `on` false it
-  //     stops following that file, and does nothing when another file is
-  //     followed. The core looks at the followed file four times a second
-  //     and calls the handlers of `onFileChanged` when its size or the
-  //     time of its last change is another one.
+  //   - `fileWatch` with `on` true starts to follow the file at `relPath`.
+  //     With `on` false it stops following that file, and does nothing when
+  //     the file is not followed. Two files are followed at most, one for
+  //     each side of a split editor area. The core looks at a followed file
+  //     four times a second and calls the handlers of `onFileChanged` when
+  //     its size or the time of its last change is another one.
   //   - `fileFollow` says what happened to the file since `fileOpen` or
   //     `fileFollow` told the view of it last. `stamp` is the stamp
   //     `fileOpen` gave. A file that was only added to is mapped from
@@ -2491,6 +2507,13 @@ export interface Api {
   onSettingsChanged(handler: (settings: Settings) => void): Promise<() => void>;
   openExternal(relPath: string, line?: number): Promise<void>;
   reveal(relPath: string): Promise<void>;
+  // Makes an empty file called `name` in the folder `dir` of the workspace,
+  // and answers with its path. `dir` is empty for the workspace folder
+  // itself. Nothing is overwritten: when `dir` has a file or folder of that
+  // name, the call fails with the code `exists`. It fails with the code
+  // `bad_name` when `name` is not the name of one file, for example because
+  // it contains a slash.
+  fileCreate(dir: string, name: string): Promise<string>;
   // Moves a file or folder of the workspace into the folder `toDir` of the
   // workspace. `toDir` is empty for the workspace folder itself. Nothing is
   // overwritten: when `toDir` has a file or folder of the same name, the

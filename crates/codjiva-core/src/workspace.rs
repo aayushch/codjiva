@@ -17,11 +17,10 @@ use crate::lines::{
     ChunkMatches, FileChunk, FileMap, FileMaps, FindSummary, Followed,
     LinesInfo,
 };
-use crate::logs::LogState;
+use crate::log_kept::{LogKept, LogsKept};
 use crate::names::DOT_DIR;
 use crate::settings::Bookmark;
 use crate::syntax::Syntax;
-use crate::table::TableState;
 use crate::watch::Changes;
 use ignore::WalkBuilder;
 use serde::Serialize;
@@ -280,16 +279,8 @@ pub struct Workspace {
     /// The files the user told the app to treat as logs, by their path
     /// inside the workspace (see `set_log_files`).
     log_files: RwLock<BTreeSet<String>>,
-    /// What `paint_chunk` found out last about the lines that go on from
-    /// one chunk into the next (see `Carried`).
-    carried: Mutex<Carried>,
-    /// What the log view keeps for the file on screen (see `logs.rs`).
-    pub(crate) logs: LogState,
-    /// The table of the log view that was opened last (see `table.rs`).
-    pub(crate) table: TableState,
-    /// What the info panel of the log view keeps for the file on screen
-    /// (see `log_info.rs`).
-    pub(crate) info: crate::log_info::InfoState,
+    /// What the log view keeps for each log on screen (see `log_kept.rs`).
+    logs: LogsKept,
     /// The watches of the log files of this workspace (see
     /// `log_watch.rs`).
     pub(crate) watches: crate::log_watch::Watches,
@@ -340,7 +331,7 @@ pub(crate) type Catalog =
 /// it stays right while the file is only added to. It is kept, so that a
 /// chunk is not read once more for every chunk after it.
 #[derive(Default)]
-struct Carried {
+pub(crate) struct Carried {
     /// The file, its stamp and the version of the syntax that `into` is
     /// for.
     of: Option<(PathBuf, String, String)>,
@@ -481,10 +472,7 @@ impl Workspace {
             index: Arc::new(FileIndex::default()),
             file_maps: FileMaps::default(),
             log_files: RwLock::new(BTreeSet::new()),
-            carried: Mutex::new(Carried::default()),
-            logs: LogState::default(),
-            table: TableState::default(),
-            info: Default::default(),
+            logs: LogsKept::default(),
             hashes: Kept::default(),
             hashed: AtomicU64::new(0),
             located: Kept::default(),
@@ -966,13 +954,24 @@ impl Workspace {
             && self.root.join(rel).is_file()
     }
 
-    /// Names the log file the source view follows, or `None` when it
-    /// follows none. The map of that file is kept however many other large
-    /// files are opened after it (see `FileMaps::pin`).
-    pub fn pin_lines(&self, rel: Option<&str>) -> Result<()> {
-        let path = rel.map(|rel| self.resolve(rel)).transpose()?;
-        self.file_maps.pin(path.as_deref());
+    /// Names the log files on screen, which the source view follows.
+    ///   - The maps of these files are kept however many other large files
+    ///     are opened after them (see `FileMaps::pin`).
+    ///   - What the log view keeps for a file is kept for each of them, and
+    ///     is dropped for the other files (see `log_kept.rs`).
+    pub fn pin_lines(&self, rels: &[&str]) -> Result<()> {
+        let paths = rels
+            .iter()
+            .map(|rel| self.resolve(rel))
+            .collect::<Result<Vec<_>>>()?;
+        self.logs.keep_only(&paths);
+        self.file_maps.pin(paths);
         Ok(())
+    }
+
+    /// What the log view keeps for the file at `path`.
+    pub(crate) fn log_kept(&self, path: &Path) -> Arc<LogKept> {
+        self.logs.of(path, &self.file_maps.pinned())
     }
 
     /// The map of the file at `path` for an answer to the source view.
@@ -1036,7 +1035,8 @@ impl Workspace {
         chunk: u64,
     ) -> Result<u16> {
         let of = (path.to_path_buf(), map.stamp(), syntax.version.clone());
-        let mut carried = self.carried.lock().expect("the lock is whole");
+        let state = self.log_kept(path);
+        let mut carried = state.carried.lock().expect("the lock is whole");
         if carried.of.as_ref() != Some(&of) {
             carried.of = Some(of);
             carried.into.clear();

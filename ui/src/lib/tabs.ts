@@ -26,12 +26,30 @@ import type { ViewTab } from './state/app.svelte';
 //     was not showing or was not at a particular line.
 //   - `colour` is the colour the user gave the tab, so that they find it
 //     again among many tabs. A tab the user gave no colour has no `colour`.
+//   - `side` is 1 for a tab of the second side of a split editor area. Every
+//     other tab has no `side`.
 export type OpenFile = {
   path: string;
   view: ViewTab;
   line: number | null;
   colour?: TabColour;
+  side?: 1;
 };
+
+// The two sides of a split editor area: 0 is the left or upper one, and 1 the
+// right or lower one. While the editor area is not split, it is side 0.
+export type Side = 0 | 1;
+
+// The side the tab `file` belongs to.
+export const sideOf = (file: OpenFile): Side => file.side ?? 0;
+
+// True when what the tab with the path `path` stands for has a source view:
+// a file of the workspace. A folder, a pipeline and a change tab have none.
+// Only a tab with a source view can be beside another one in a split.
+export function hasSourceView(path: string): boolean {
+  if (path.endsWith('/') || path.startsWith(PIPELINE_PREFIX)) return false;
+  return !isChangeTab(path);
+}
 
 // The colours the user can give a file tab, in the order the context menu
 // of a tab shows them. For each name the stylesheet has a shade for the dark
@@ -67,6 +85,7 @@ export function tabsOfSession(remembered: SessionTab[]): OpenFile[] {
     const file: OpenFile = { path: tab.path, view, line: tab.line ?? null };
     const colour = tabColourOf(tab.colour);
     if (colour) file.colour = colour;
+    if (tab.side === 1) file.side = 1;
     files.push(file);
   }
   return files;
@@ -75,11 +94,11 @@ export function tabsOfSession(remembered: SessionTab[]): OpenFile[] {
 // Returns `files` with `entry` in it.
 //
 // If a tab with the same path is in the list, `entry` replaces it and the
-// order stays the same. The colour of that tab is kept, because `entry`
-// says only which view and line are on screen. Otherwise `entry` is a new
-// tab. It is put directly after the tab whose path is `after`, which is the
-// tab the user came from. If `after` is null or is not in the list, the new
-// tab goes to the end.
+// order stays the same. The colour and the side of that tab are kept, because
+// `entry` says only which view and line are on screen. Otherwise `entry` is a
+// new tab. It is put directly after the tab whose path is `after`, which is
+// the tab the user came from. If `after` is null or is not in the list, the
+// new tab goes to the end.
 export function withOpened(
   files: OpenFile[],
   entry: OpenFile,
@@ -87,9 +106,11 @@ export function withOpened(
 ): OpenFile[] {
   const at = files.findIndex((file) => file.path === entry.path);
   if (at >= 0) {
+    const { colour, side } = files[at];
     const replaced: OpenFile = { ...entry };
-    const colour = files[at].colour;
+    delete replaced.side;
     if (colour) replaced.colour = colour;
+    if (side) replaced.side = side;
     return files.map((file, i) => (i === at ? replaced : file));
   }
   const from = files.findIndex((file) => file.path === after);
@@ -100,9 +121,10 @@ export function withOpened(
 // Returns `files` without the tab whose path is `path`, as `files`, and the
 // tab to show in its place, as `next`.
 //
-// `next` is the tab that was to the right of the closed one. If the closed
-// tab was the last in the row, `next` is the tab to its left. `next` is null
-// when no tab is left, or when `path` was not in the list.
+// `next` is the tab that was to the right of the closed one on the same side.
+// If the closed tab was the last of its side, `next` is the tab to its left.
+// `next` is null when the side has no tab left, or when `path` was not in the
+// list.
 export function withoutClosed(
   files: OpenFile[],
   path: string,
@@ -110,7 +132,60 @@ export function withoutClosed(
   const at = files.findIndex((file) => file.path === path);
   if (at < 0) return { files, next: null };
   const left = files.filter((_, i) => i !== at);
-  return { files: left, next: left[at] ?? left[at - 1] ?? null };
+  const side = sideOf(files[at]);
+  const right = files.slice(at + 1).find((file) => sideOf(file) === side);
+  const before = files.slice(0, at).filter((file) => sideOf(file) === side);
+  return { files: left, next: right ?? before.at(-1) ?? null };
+}
+
+// Returns `files` with the tab whose path is `path` on the side `side`. `to`
+// is the index, among the tabs that side has already, of the tab it is put in
+// front of. Without `to`, and when the side has no tab at that index, it is
+// put after the other tabs of the side.
+export function withSide(
+  files: OpenFile[],
+  path: string,
+  side: Side,
+  to?: number,
+): OpenFile[] {
+  const file = files.find((one) => one.path === path);
+  if (!file) return files;
+  const { side: _before, ...plain } = file;
+  const moved: OpenFile = plain;
+  if (side === 1) moved.side = 1;
+  const others = files.filter((one) => one !== file);
+  const row = others.filter((one) => sideOf(one) === side);
+  const next = to == null ? undefined : row[to];
+  if (!next) return [...others, moved];
+  const at = others.indexOf(next);
+  return [...others.slice(0, at), moved, ...others.slice(at)];
+}
+
+// Returns `files` with every tab on side 0: first the tabs that were on side
+// 0 and then those that were on side 1, each in their order.
+export function withoutSides(files: OpenFile[]): OpenFile[] {
+  const first = files.filter((file) => sideOf(file) === 0);
+  const second = files.filter((file) => sideOf(file) === 1);
+  return [...first, ...second].map(({ side: _side, ...plain }) => plain);
+}
+
+// Returns `files` with the tab whose path is `path` moved to another place in
+// the row. `to` is the index of the tab it is put in front of, counted before
+// the move. When `to` is the number of tabs, the tab is put at the end.
+//
+// The same list is returned when the tab would stay where it is, and when no
+// tab has the path.
+export function withMoved(
+  files: OpenFile[],
+  path: string,
+  to: number,
+): OpenFile[] {
+  const from = files.findIndex((file) => file.path === path);
+  const staysThere = to === from || to === from + 1;
+  if (from < 0 || staysThere) return files;
+  const before = files.slice(0, to).filter((file) => file.path !== path);
+  const after = files.slice(to).filter((file) => file.path !== path);
+  return [...before, files[from], ...after];
 }
 
 // Returns `files` with the colour of the tab whose path is `path` set to

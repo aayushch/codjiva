@@ -57,6 +57,18 @@ describe('LineOrigins', () => {
     expect(origins.savedLineNear(2)).toBe(2);
   });
 
+  it('knows every line of a long file again after it was deleted', () => {
+    const text = Array.from({ length: 200_000 }, (_, n) => `l${n}`).join('\n');
+    const { buffer, saved } = tracked(text);
+    buffer.replace(0, 200_000, ['']);
+    const began = performance.now();
+    buffer.undo(at);
+    const took = performance.now() - began;
+    expect(saved().every((line, n) => line === n + 1)).toBe(true);
+    // Work that grows with the square of the lines takes many seconds here.
+    expect(took).toBeLessThan(2000);
+  });
+
   it('keeps the first of two lines that became one', () => {
     const { buffer, saved } = tracked('a\nb\nc\n');
     buffer.replace(0, 2, ['ab']);

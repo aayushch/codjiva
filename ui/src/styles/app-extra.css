@@ -370,6 +370,16 @@ html.dragging-handle iframe {
 .log-bar .spacer {
   flex: 1;
 }
+/* A side of a split editor area can be narrower than the controls of the bar.
+   The bar then takes a second line, so that every control can be reached. */
+.editor-sides.split .log-bar {
+  flex-wrap: wrap;
+  row-gap: 4px;
+  height: auto;
+  min-height: 30px;
+  padding-top: 3px;
+  padding-bottom: 3px;
+}
 /* When the bar is too narrow for everything in it, only the box of the
    filter gets narrower. The buttons keep their width and their text on
    one line. */
@@ -3797,11 +3807,86 @@ iframe {
   transform: none;
 }
 
+/* ---- the two sides of a split editor area (App.svelte) */
+/* The sides are in a row, or one above the other with the class `down`. Their
+   sizes are shares that App.svelte sets as `flex-grow`. */
+.editor-sides {
+  flex: 1;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+}
+.editor-sides.down {
+  flex-direction: column;
+}
+.editor-side {
+  flex: 1 1 0;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+}
+.editor-pane {
+  position: relative;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+/* The line between two sides that are beside each other. It is a box of no
+   width, which the handle that resizes the sides lies over. */
+.sides-edge {
+  position: relative;
+  flex: none;
+  width: 0;
+  z-index: 6;
+  box-shadow: 0 0 0 0.5px var(--shell-border);
+}
+/* Between a side and the one below it, the handle lies over the upper edge of
+   the row of tabs of the lower side. That row comes before this box, so the
+   box is moved up by the height of the row. */
+.sides-edge.level {
+  width: auto;
+  height: 0;
+  top: calc(-1 * var(--tabs-h, 34px));
+}
+/* The element over the preview of a side without the focus, which receives
+   the press of the pointer (see EditorPane.svelte). */
+.pane-cover {
+  position: absolute;
+  inset: 0;
+}
+
 /* ---- the row of file tabs, above the toolbar */
+/* It holds the tabs of the editor area. While the editor area is split into
+   a left and a right side, it holds the tabs of both, and the tabs of the
+   right side begin where that side begins. The panel on the right of the
+   editor area is `--inspector-w` wide, and the row is above it too. */
+.tab-row {
+  grid-area: tabs;
+  display: flex;
+  min-width: 0;
+}
+.tab-row .file-tabs {
+  flex: 1;
+}
+.tab-row .file-tabs:not(:last-child) {
+  flex: none;
+  width: calc((100% - var(--inspector-w, 0px)) * var(--split-share, 0.5));
+}
+.tab-row .file-tabs.second {
+  border-left: 1px solid var(--shell-border);
+}
+/* The tabs of the lower side are between the two sides. */
+.editor-sides > .file-tabs {
+  flex: none;
+  height: var(--tabs-h, 34px);
+  border-top: 1px solid var(--shell-border);
+}
 /* The line along the bottom of the row is an inset shadow, not a border, so
    that the tab on screen can cover it and join the toolbar below. */
 .file-tabs {
-  grid-area: tabs;
   min-width: 0;
   display: flex;
   align-items: stretch;
@@ -3842,6 +3927,11 @@ iframe {
   background: var(--shell-bar);
   border-top-color: var(--main);
   color: var(--second);
+}
+/* The tab on screen of the side that does not have the focus. */
+.file-tabs.beside .file-tab.on {
+  border-top-color: var(--shell-tick);
+  color: var(--shell-text-2);
 }
 .file-tab:focus-visible {
   outline: 2px solid var(--main);
@@ -3888,6 +3978,33 @@ iframe {
 }
 .file-tab.on[data-colour] {
   background: color-mix(in srgb, var(--tab-colour) 20%, var(--shell-bar));
+}
+/* A tab that is being dragged to another place is pale. The tab in front of
+   which it would be put has a line at its left edge, and the last tab has
+   that line at its right edge when the dragged tab would be put after it.
+   The line is a box of its own, because a tab with a colour uses its shadow
+   for the line of that colour. */
+.file-tab.dragged {
+  opacity: 0.45;
+}
+.file-tab.drop-before,
+.file-tab.drop-after {
+  position: relative;
+}
+.file-tab.drop-before::before,
+.file-tab.drop-after::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--accent);
+}
+.file-tab.drop-before::before {
+  left: 0;
+}
+.file-tab.drop-after::after {
+  right: 0;
 }
 /* While the user closes tabs with the pointer, FileTabs.svelte gives every
    tab the class `kept` and a fixed width, and puts `.file-tabs-gap` at the

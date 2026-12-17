@@ -178,16 +178,33 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
       same('First and last line', 'gg', 'G'),
       same('Line 42 (any line number)', '42G'),
       same('Character left and right', 'h', 'l'),
+      same('First line in view, the middle one and the last', 'H', 'M', 'L'),
       same('Next word, previous word and end of the word', 'w', 'b', 'e'),
+      same('The same, for words divided by spaces only', 'W', 'B', 'E'),
       same('Start of the line, its first character and its end', '0', '^', '$'),
+      same('Next empty line above and below', '{', '}'),
+      same('The other one of two brackets', '%'),
+      same('To the next x in the line, or in front of it', 'fx', 'tx'),
+      same('To the x before in the line, or after it', 'Fx', 'Tx'),
+      same('Repeat that, and in the other direction', ';', ','),
       same('Type in front of the caret or after it', 'i', 'a'),
       same('Type at the start or at the end of the line', 'I', 'A'),
       same('Type on a new line below or above', 'o', 'O'),
-      same('Delete the character or the line', 'x', 'dd'),
-      same('Delete to the next word, or the whole word', 'dw', 'diw'),
-      same('Change to the end of the word, or the whole word', 'cw', 'ciw'),
-      same('Copy the line', 'yy'),
+      same('Delete the character, or the one before', 'x', 'X'),
+      same('Delete the line, or the rest of it', 'dd', 'D'),
+      same('Change the line, or the rest of it', 'cc', 'C'),
+      same('Change the character, or replace it with x', 's', 'rx'),
+      same('Copy the line', 'yy', 'Y'),
+      same('Delete, change or copy up to a motion', 'dw', 'c$', 'yj'),
+      same('Delete, change or copy the word at the caret', 'diw', 'ciw', 'yiw'),
+      same('The same between quotes or brackets', 'di"', 'ci(', 'yi{'),
+      same('The same with the quotes or brackets', 'da"', 'ca(', 'ya{'),
+      same('Repeat a command (any number in front of it)', '3dd', 'd3w'),
+      same('Join the line below to this one', 'J'),
+      same('Indent the line more or less', '>>', '<<'),
+      same('Turn a capital letter into a small one and back', '~'),
       same('Put what was copied or deleted last, after or in front', 'p', 'P'),
+      same('Make the last change again', '.'),
       {
         does: 'Take the last change back, and make it again',
         mac: ['u', '⌃R'],
@@ -258,12 +275,15 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
     ],
   },
   {
-    // AskPanel.svelte, FeedbackBox.svelte, InstructionsDialog.svelte and
-    // AnimateDialog.svelte handle the key that sends. App.svelte handles
-    // Escape.
+    // AskPanel.svelte, FeedbackBox.svelte, InstructionsDialog.svelte,
+    // AnimateDialog.svelte, ComposeDialog.svelte, OutlineDialog.svelte,
+    // LogSyntaxAgent.svelte and LogSyntaxEditor.svelte handle the key that
+    // sends, with `sendOnEnter` (send-key.ts).
+    // App.svelte handles Escape.
     title: 'Dialogs and text boxes',
     shortcuts: [
-      command('Send the text of a box, or start the job of a dialog', 'Enter'),
+      same('Send the text of a box, or start the job of a dialog', 'Enter'),
+      same('New line in the text for the agent', 'Shift+Enter'),
       same('Close a dialog', 'Esc'),
     ],
   },

@@ -45,6 +45,7 @@ import {
   UNDO_STEPS_KEPT,
 } from '$lib/edit-text';
 import { coloursFile } from '$lib/highlight-core';
+import { replaceItems } from '$lib/replace-items';
 import type { SourceFile } from '$lib/source-file';
 import { LargeEdit } from './large-edit.svelte';
 import { lsp } from './lsp.svelte';
@@ -239,10 +240,11 @@ export class EditFile {
       if (this.buffer.form.bom && this.html.length)
         this.html[0] = this.html[0].replace('﻿', '');
     }
-    this.html.splice(
+    replaceItems(
+      this.html,
       at,
       removed,
-      ...editedHtml(this.html.slice(at, at + removed), now),
+      editedHtml(this.html.slice(at, at + removed), now),
     );
     this.origins.change(lines, at, removed, added);
     this.nextOrigins?.change(lines, at, removed, added);

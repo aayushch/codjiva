@@ -30,7 +30,13 @@
     type LineEnding,
   } from '$lib/whitespace';
   import { columnOf, LineStarts, utf8Bytes } from '$lib/caret-place';
+  import {
+    HeldSelection,
+    type CodeLines,
+    type CodeRange,
+  } from '$lib/code-selection';
   import { MarkRepaint } from '$lib/mark-repaint';
+  import { setPageMark } from '$lib/page-marks';
   import { hasPrototypes, importAt, wordAt } from '$lib/nav';
   import { NO_KEYS, vimKey, type VimCommand } from '$lib/vim';
   import type { Editor } from '$lib/edit-keys';
@@ -43,6 +49,7 @@
     type MenuItem,
   } from '$lib/state/app.svelte';
   import { discuss } from '$lib/state/discuss.svelte';
+  import type { Pane } from '$lib/state/pane.svelte';
   import { edits, type EditFile } from '$lib/state/edits.svelte';
   import { fileSource, lsp } from '$lib/state/lsp.svelte';
   import { tick, untrack } from 'svelte';
@@ -233,6 +240,11 @@
   //     show `line` again. The view scrolls whenever it changes.
   //   - `refresh` is a number that changes when the file changed on disk.
   //     The file is then read again and the view stays where it is.
+  //   - `pane` is the side of the editor area this view is in (see
+  //     lib/state/pane.svelte.ts). The view writes into it where the user is
+  //     in the file.
+  //   - `focused` is true while that side has the focus. The keys the view
+  //     listens for on the whole window work only then.
   //
   // The size of the code is the setting `codeFontSize`, which the user
   // changes in Settings under Appearance. A line is 20 pixels tall at the
@@ -261,6 +273,8 @@
     top = null,
     reveal = 0,
     refresh = 0,
+    pane,
+    focused,
   }: {
     relPath: string;
     line?: number | null;
@@ -268,6 +282,8 @@
     top?: number | null;
     reveal?: number;
     refresh?: number;
+    pane: Pane;
+    focused: boolean;
   } = $props();
 
   let viewport: HTMLDivElement | undefined = $state();
@@ -438,8 +454,9 @@
     // The bar for the selected lines is placed in the window, so it would
     // stay behind when the code scrolls away under it. `lastScrolled` is a
     // plain variable, so that reading it here makes no effect run again.
+    // The bar belongs to the side that has the focus.
     if (scrolled !== lastScrolled) {
-      discuss.clearSelection();
+      if (untrack(() => focused)) discuss.clearSelection();
       blameCard = null;
     }
     lastScrolled = scrolled;
@@ -447,7 +464,7 @@
     height = viewport.clientHeight;
     barWidth = viewport.offsetWidth - viewport.clientWidth;
     barHeight = viewport.offsetHeight - viewport.clientHeight;
-    app.sourceTop = Math.floor(scrolled / lineHeight) + 1;
+    pane.sourceTop = Math.floor(scrolled / lineHeight) + 1;
     untrack(keepCursorInView);
   }
 
@@ -505,6 +522,7 @@
   //   - The language server of the file is told that the file is no
   //     longer on screen (`lsp.hide`).
   function leave() {
+    held.forget();
     const path = shownPath;
     typing = false;
     col = 0;
@@ -590,7 +608,7 @@
   //   - A read of another file is stopped, and its answer is ignored.
   //
   // Nothing is read when the lines on screen were made from the bytes the
-  // file has on disk now. `app.fileInfo` holds the hash of those bytes: it
+  // file has on disk now. `pane.fileInfo` holds the hash of those bytes: it
   // is read just before `refresh` changes, and `KeptSource.stamp` is the
   // same hash of the bytes the lines were made from. A file the user has
   // changed is always read, because the answer says whether the file on
@@ -649,7 +667,7 @@
       return stopMicrotask;
     }
     const upToDate = untrack(() => {
-      const info = app.fileInfo;
+      const info = pane.fileInfo;
       const made = edits.of(path);
       return (
         path === shownPath &&
@@ -1011,7 +1029,7 @@
     const selection = window.getSelection();
     if (!selection || selection.isCollapsed || !selection.rangeCount)
       return discuss.clearSelection();
-    const found = linesIn(selection.getRangeAt(0));
+    const found = selectedLines(selection.getRangeAt(0));
     if (!found) return discuss.clearSelection();
     const [start, end] = found;
     if (
@@ -1065,6 +1083,7 @@
   function discussScope(scope: Scope) {
     app.openScope(scope, null, true);
     discuss.clearSelection();
+    held.forget();
     window.getSelection()?.removeAllRanges();
   }
 
@@ -1498,10 +1517,7 @@
           label: inspectLabel(selected),
           action: () => app.openInspect(clientX, clientY, selected),
         });
-      items.push({
-        label: 'Copy',
-        action: () => navigator.clipboard.writeText(selected),
-      });
+      items.push({ label: 'Copy', action: () => void copySelected(selected) });
     }
     app.openMenu(event, items);
   }
@@ -1719,6 +1735,14 @@
   // indentation the file itself uses, while the setting `detectIndent` is
   // on and the file has an indented line. Otherwise what the settings
   // `indentWith` and `tabSize` say.
+  // How many spaces `<<` removes from a line that is indented with spaces: one
+  // level of the indentation that Tab puts in, or a tab stop for a tab.
+  function indentWidth(): number {
+    const step = edit ? tabStep(edit) : '';
+    if (step && step !== '\t') return step.length;
+    return tabSizeOf(app.settings?.tabSize);
+  }
+
   function tabStep(made: EditFile): string {
     const settings = app.settings;
     const own = settings?.detectIndent === false ? null : made.ownIndent;
@@ -1862,14 +1886,17 @@
         }
         set(next);
       }
-      if (app.sourceLine != null && app.selected === path) {
-        const to = moved(app.sourceLine);
-        app.sourceLine = to;
-        if (app.sourceSpan)
-          app.sourceSpan = to == null ? null : { ...app.sourceSpan, line: to };
+      if (pane.sourceLine != null && pane.selected === path) {
+        const to = moved(pane.sourceLine);
+        pane.sourceLine = to;
+        if (pane.sourceSpan)
+          pane.sourceSpan =
+            to == null ? null : { ...pane.sourceSpan, line: to };
       }
       findFrom = moved(findFrom) ?? findFrom;
     }
+    // The selection was one of the text before the change.
+    held.forget();
     discuss.clearSelection();
     hover = null;
     hideCard();
@@ -1952,10 +1979,14 @@
     const input = field;
     const active = document.activeElement;
     if (!input || !typing || active === input) return;
+    // The pointer is down in the code. The focus would end the drag that may
+    // be selecting code, before anything is selected.
+    if (selecting) return;
     if (app.dialog || app.menu) return;
     if (active && active !== document.body && !frame?.contains(active)) return;
     if (active?.closest?.('input, textarea, select')) return;
-    if (!window.getSelection()?.isCollapsed) return;
+    // The selected code can be out of view, and the page then has no selection.
+    if (held.isHeld || !window.getSelection()?.isCollapsed) return;
     input.focus({ preventScroll: true });
   }
 
@@ -2009,40 +2040,157 @@
     return Math.min(Math.max(0, column), length);
   }
 
-  // The selected text when all of it is code of one line in the page: the
-  // line and the columns of its first character and of the character
-  // after its last. Null when nothing is selected, and when the selection
-  // covers more than the code of one line.
-  function selectionInLine(): {
-    line: number;
-    start: number;
-    end: number;
-  } | null {
-    const selection = window.getSelection();
-    if (!selection || selection.isCollapsed || !selection.rangeCount)
-      return null;
-    const range = selection.getRangeAt(0);
-    const holderOf = (node: Node) =>
-      (node instanceof Element ? node : node.parentElement)?.closest(
-        '.source-text',
-      ) ?? null;
-    const holder = holderOf(range.startContainer);
-    if (!holder || holder !== holderOf(range.endContainer)) return null;
-    const row = holder.parentElement;
-    if (!row || !rows?.contains(row)) return null;
-    const before = new Range();
-    before.setStart(holder, 0);
-    before.setEnd(range.startContainer, range.startOffset);
-    const line = Number(row.dataset.line);
-    const length = lineText(line).length;
-    const inLine = (inPage: number) =>
-      Math.min(Math.max(0, inPage - marksBefore(line)), length);
-    const start = before.toString().length;
+  // The code the user has selected, as places of the text. It stays selected
+  // when its lines leave the page or are drawn again.
+  const lengthOf = (line: number) => lineText(line).length;
+  const codeLines: CodeLines = { lengthOf, hidden: marksBefore };
+  const held = new HeldSelection(() => rows, codeLines);
+  $effect(() => {
+    void pageRows;
+    afterUpdate(() => {
+      const active = document.activeElement;
+      const inField = !!active?.closest('input, textarea, select');
+      held.redrawn(selecting, codeActive && !inField);
+    });
+  });
+
+  // The code that is selected, or null when none is. After Command or Control
+  // and A (`allSelected`) it is the whole file.
+  function selectedRange(): CodeRange | null {
+    if (!allSelected || !held.isHeld) return held.range();
     return {
-      line,
-      start: inLine(start),
-      end: inLine(start + range.toString().length),
+      from: { line: 1, col: 0 },
+      to: { line: lineCount, col: lengthOf(lineCount) },
     };
+  }
+
+  // The pointer was pressed in the code, where a selection can begin. The
+  // second press of a double click selects a word, whose start the browser
+  // knows.
+  function startSelection(event: MouseEvent) {
+    held.forget();
+    const target = event.target as Element;
+    const row = target.closest<HTMLElement>('.source-line');
+    if (!row || event.detail > 1) return;
+    const line = Number(row.dataset.line);
+    held.press({ line, col: columnAt(row, event) });
+  }
+
+  // The first and the last line of the selected code. `range` is the
+  // selection of the page, which is only a part of it when it reaches out of
+  // the page. A selection that ends in front of the first character of a line
+  // covers nothing of that line, so the line is not counted.
+  function selectedLines(range: Range): [number, number] | null {
+    const picked = held.reachesOut ? selectedRange() : null;
+    if (!picked) return linesIn(range);
+    const { from, to } = picked;
+    const endsAtStart = to.col === 0 && to.line > from.line;
+    return [from.line, endsAtStart ? to.line - 1 : to.line];
+  }
+
+  // A key that changes the code that is selected. Returns false for any other
+  // key, and when no code is selected.
+  //   - Backspace and Delete remove the code.
+  //   - Command or Control with X cuts it, and with V puts the text of the
+  //     clipboard in its place.
+  //   - A character takes its place, and Enter puts a line break there. In
+  //     the normal mode of the Vim keys a character is a command and not
+  //     text, so this is not done there.
+  // The user need not have clicked in the code before, because a drag over it
+  // is enough to select it.
+  function onSelectionKey(event: KeyboardEvent): boolean {
+    const range = selectedRange();
+    if (!range) return false;
+    const key = event.key;
+    const modified = event.metaKey || event.ctrlKey || event.altKey;
+    // Command and Control both count, as for the app's other keys.
+    const withCommand = event.metaKey || event.ctrlKey;
+    const command = withCommand && !event.altKey && !event.shiftKey;
+    const letter = key.toLowerCase();
+    const removes = !modified && (key === 'Backspace' || key === 'Delete');
+    const takesText = vim ? typing : canChange();
+    const isText = key.length === 1 || key === 'Enter';
+    const types = takesText && !modified && isText;
+    const cuts = command && letter === 'x';
+    const pastes = command && letter === 'v';
+    if (!removes && !types && !cuts && !pastes) return false;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!canChange()) {
+      sayLocked();
+      return true;
+    }
+    if (cuts) cutCode(range);
+    else if (pastes) void pasteOver(range);
+    else if (removes) replaceCode(range, '');
+    else replaceCode(range, key === 'Enter' ? '\n' : key, true);
+    return true;
+  }
+
+  // Puts `text` in the place of the selected code `range`. With `typed` true
+  // it is a character the user typed (see `Editor.replaceRange`).
+  function replaceCode({ from, to }: CodeRange, text: string, typed = false) {
+    allSelected = false;
+    window.getSelection()?.removeAllRanges();
+    cursor = from.line;
+    col = from.col;
+    // Without the Vim keys, the user types from here on, as after a click.
+    if (!vim) typing = true;
+    change((editor) =>
+      editor.replaceRange(
+        { line: from.line - 1, col: from.col },
+        { line: to.line - 1, col: to.col },
+        text,
+        typed,
+      ),
+    );
+  }
+
+  // The code from one place of the text to another.
+  function textIn({ from, to }: CodeRange): string {
+    const picked: string[] = [];
+    for (let line = from.line; line <= to.line; line++)
+      picked.push(lineText(line));
+    picked[picked.length - 1] = picked[picked.length - 1].slice(0, to.col);
+    picked[0] = picked[0].slice(from.col);
+    return picked.join('\n');
+  }
+
+  // Copies the selected code, for the command "Copy" of the context menu.
+  // `inPage` is the text the browser has selected. It is only a part of the
+  // selected code when that reaches out of the page.
+  async function copySelected(inPage: string) {
+    const range = held.reachesOut ? selectedRange() : null;
+    const text = range ? textIn(range) : inPage;
+    await navigator.clipboard.writeText(text).catch((error) => app.fail(error));
+  }
+
+  // The text `cutCode` is putting on the clipboard, or null. `onCopy` gives it
+  // to the browser.
+  let cutText: string | null = null;
+  // Puts the selected code `range` on the clipboard and removes it from the
+  // file. The code stays when the browser does not copy it.
+  function cutCode(range: CodeRange) {
+    cutText = textIn(range);
+    const copied = document.execCommand('copy');
+    cutText = null;
+    if (copied) replaceCode(range, '');
+    else app.notify('The code could not be copied, so it was not cut.');
+  }
+
+  // Puts the text of the clipboard in the place of the selected code `range`.
+  // Nothing happens when the clipboard holds no text, and when the file was
+  // changed or left while the clipboard was read.
+  async function pasteOver(range: CodeRange) {
+    const [path, rev] = [relPath, textRev];
+    let pasted: string;
+    try {
+      pasted = await api.clipboardText();
+    } catch (error) {
+      return app.fail(error);
+    }
+    if (!pasted || relPath !== path || textRev !== rev) return;
+    replaceCode(range, pasted.replace(/\r\n?/g, '\n'));
   }
 
   // Ends typing: with the Vim keys the editor goes back to the normal
@@ -2232,11 +2380,10 @@
   // A key that is typed while `typing` is true and the text field does
   // not have the keyboard focus. That is so after the user selected code
   // with the pointer, and after a dialog was closed.
-  //   - With code of one line selected, a character replaces the selected
-  //     text, and Backspace and Delete remove it.
-  //   - With code of several lines selected, a character, Backspace and
-  //     Delete do nothing. The key is stopped, so that the browser does
-  //     nothing with it either.
+  //   - The keys that change selected code have been handled before
+  //     (`onSelectionKey`). With something else selected, a character,
+  //     Backspace and Delete do nothing. The key is stopped, so that the
+  //     browser does nothing with it either.
   //   - With nothing selected, the key does what it does in the text
   //     field, which gets the keyboard focus for the keys after it.
   function typeOutside(event: KeyboardEvent) {
@@ -2253,22 +2400,9 @@
     const plain = !event.metaKey && !event.ctrlKey && !event.altKey;
     const selection = window.getSelection();
     if (selection && !selection.isCollapsed) {
-      const picked = selectionInLine();
       const removes = key === 'Backspace' || key === 'Delete';
-      if (!plain || (key.length !== 1 && !removes)) return;
-      used();
-      if (!picked) return;
-      const typed = removes ? '' : key;
-      cursor = picked.line;
-      col = picked.start;
-      selection.removeAllRanges();
-      return change((editor) => {
-        const line = lineText(cursor);
-        editor.setLine(
-          line.slice(0, picked.start) + typed + line.slice(picked.end),
-          picked.start + typed.length,
-        );
-      });
+      if (plain && (key.length === 1 || removes)) used();
+      return;
     }
     const line = lineText(cursor);
     const at = Math.min(col, line.length);
@@ -2294,7 +2428,7 @@
     }
   }
 
-  // Tells the app which line the user is at (`app.sourceFocus`), for the
+  // Tells the app which line the user is at (`pane.sourceFocus`), for the
   // outline of the file, which marks the definition that line is in.
   //   - While the line of the line cursor is in view, it is that line. A
   //     click on a line and a jump to a line put the line cursor there.
@@ -2302,7 +2436,7 @@
   $effect(() => {
     const firstInView = Math.floor(scrollTop / lineHeight) + 1;
     const lastInView = Math.ceil((scrollTop + height) / lineHeight);
-    app.sourceFocus =
+    pane.sourceFocus =
       cursor >= firstInView && cursor <= lastInView
         ? cursor
         : Math.floor((scrollTop + height / 3) / lineHeight) + 1;
@@ -2365,6 +2499,16 @@
     const half = Math.max(1, Math.floor(view.clientHeight / lineHeight / 2));
     view.scrollTop += (down ? half : -half) * lineHeight;
     moveCursor(cursor + (down ? half : -half));
+  }
+
+  // Puts the line cursor on the first line in view, on the one in the middle or
+  // on the last one, for the Vim keys `H`, `M` and `L`.
+  function moveInView(place: 'top' | 'middle' | 'bottom') {
+    if (!viewport) return;
+    const [first, last] = wholeLinesInView(viewport);
+    if (place === 'top') moveCursor(first);
+    else if (place === 'bottom') moveCursor(last);
+    else moveCursor(Math.floor((first + last) / 2));
   }
 
   // Scrolls so that the line of the line cursor is at the top, in the
@@ -2436,6 +2580,8 @@
         return goToBookmark(command.forward);
       case 'scroll':
         return scrollCursorTo(command.to);
+      case 'inView':
+        return moveInView(command.at);
     }
   }
 
@@ -2475,13 +2621,14 @@
   // be on a line out of view when the user scrolled while the setting was
   // off and has just turned it on.
   function onCodeKey(event: KeyboardEvent) {
-    if (app.dialog || app.menu || loading || problem) return;
+    if (!focused || app.dialog || app.menu || loading || problem) return;
     if (event.isComposing) return;
     const target = event.target as HTMLElement;
     if (target === field) return;
     const elsewhere = !!target.closest(
       'input, textarea, select, [contenteditable]',
     );
+    if (!elsewhere && codeActive && onSelectionKey(event)) return;
     if (!vim) {
       if (!elsewhere && codeActive) typeOutside(event);
       return;
@@ -2496,9 +2643,12 @@
       event.preventDefault();
       event.stopPropagation();
     };
+    // The digits typed in front of a key of the editor, as in `3dd`.
+    let typedCount = '';
     if (!edit?.editor.pending) {
       const step = vimKey(vimPending, event.key, event.ctrlKey);
       vimPending = step.pending;
+      typedCount = step.count ?? '';
       if (step.used) {
         use();
         if (!step.command) return;
@@ -2520,7 +2670,9 @@
     if (!made) return;
     keepCursorInView();
     tellEditor(made.editor);
-    const result = made.editor.key(event.key, event.ctrlKey);
+    const { editor } = made;
+    editor.indent = { text: tabStep(made), width: indentWidth() };
+    const result = editor.key(event.key, event.ctrlKey, typedCount);
     if (!result.used) return;
     use();
     if (result.ask === 'locked') return sayLocked();
@@ -2531,6 +2683,7 @@
   // caret inside the text field of the code, the column of the caret is
   // taken from the field.
   function onSelectionChange() {
+    held.changed(selecting);
     if (field && document.activeElement === field) col = field.selectionStart;
   }
 
@@ -2541,10 +2694,10 @@
   // The line a jump led to (`line`) while its highlight is drawn, and
   // otherwise null. The highlight is removed when the user does something
   // in the code: a press of the pointer in the code, or a key that goes to
-  // the code (`app.forgetJump`). A press or a key that itself makes a
+  // the code (`pane.forgetJump`). A press or a key that itself makes a
   // jump, such as F2 or a click that goes to a definition in this file,
   // makes the line of that jump highlighted.
-  const shownLine = $derived(app.jumpShown ? line : null);
+  const shownLine = $derived(pane.jumpShown ? line : null);
 
   // True for a press on a scroll bar of the view. The browser reports such
   // a press with the view itself as its target, at a point outside the
@@ -2567,7 +2720,7 @@
   // A key that is only held with another key, such as Shift or Command,
   // does not count. Neither does a key while a dialog or a menu is open.
   function forgetJumpOnKey(event: KeyboardEvent) {
-    if (shownLine == null || app.dialog || app.menu) return;
+    if (!focused || shownLine == null || app.dialog || app.menu) return;
     if (['Meta', 'Control', 'Shift', 'Alt'].includes(event.key)) return;
     const target = event.target as HTMLElement;
     const inField = target === field;
@@ -2575,7 +2728,7 @@
       !inField &&
       !!target.closest('input, textarea, select, [contenteditable]');
     const goesToCode = inField || (!inOtherField && (codeActive || vim));
-    if (goesToCode) app.forgetJump();
+    if (goesToCode) pane.forgetJump();
   }
   // True from the moment all the code was selected with that key until the
   // next press of the pointer. Copying then copies the whole file.
@@ -2583,8 +2736,8 @@
 
   // Selects the code of every line that is in the page, and nothing else in
   // the window. Only the lines in view and a few around them are in the
-  // page, so the selection does not reach the whole file. `onCopy` makes up
-  // for that.
+  // page. `held` remembers that the whole file is selected, and selects the
+  // other lines when the user scrolls to them.
   function selectAllCode() {
     const holders = rows?.querySelectorAll('.source-text');
     const selection = window.getSelection();
@@ -2599,14 +2752,31 @@
     selection.removeAllRanges();
     selection.addRange(range);
     allSelected = true;
+    held.holdAll({ line: lineCount, col: lengthOf(lineCount) });
   }
 
-  // Copies the text of the whole file when all the code was selected with
-  // Command or Control and A. Any other copy is left to the browser.
+  // Puts code on the clipboard that the browser cannot copy by itself, because
+  // not all of it is in the page.
+  //   - The text that is being cut (`cutText`).
+  //   - The whole file, when all the code was selected with Command or Control
+  //     and A.
+  //   - The selected code, when it reaches out of the page.
+  // Any other copy is left to the browser.
   function onCopy(event: ClipboardEvent) {
-    if (!allSelected || window.getSelection()?.isCollapsed) return;
+    if (cutText != null) {
+      event.preventDefault();
+      event.clipboardData?.setData('text/plain', cutText);
+      return;
+    }
+    if (allSelected && held.isHeld) {
+      event.preventDefault();
+      event.clipboardData?.setData('text/plain', code().join('\n'));
+      return;
+    }
+    const range = held.reachesOut ? held.range() : null;
+    if (!range || !focused) return;
     event.preventDefault();
-    event.clipboardData?.setData('text/plain', code().join('\n'));
+    event.clipboardData?.setData('text/plain', textIn(range));
   }
 
   // True after Command or Control with K was pressed in the code, until
@@ -2631,7 +2801,7 @@
     // With all the code selected (`allSelected`), the whole file is
     // formatted, as with nothing selected.
     if (hasSelection && !allSelected) {
-      const found = linesIn(selection.getRangeAt(0));
+      const found = selectedLines(selection.getRangeAt(0));
       if (found) lines = { first: found[0], last: found[1] };
     }
     selection?.removeAllRanges();
@@ -2641,7 +2811,7 @@
 
   function onKey(event: KeyboardEvent) {
     underline(event);
-    if (app.dialog || app.menu) return;
+    if (!focused || app.dialog || app.menu) return;
     // The keys of the search work wherever the keyboard is, also in the box
     // of the search itself. Command and Control both count, as for the
     // app's other keys in App.svelte.
@@ -3391,6 +3561,10 @@
   // lib/mark-repaint.ts).
   const markRepaint = new MarkRepaint();
 
+  // Names this view for the highlights, which it can share with the view on
+  // the other side of a split editor area (see lib/page-marks.ts).
+  const marksOwner = {};
+
   function mark(name: string, spans: NavSpan[]) {
     const ranges: Range[] = [];
     for (const one of spans) {
@@ -3401,10 +3575,7 @@
       ranges.push(range);
       markRepaint.add(row, name, one);
     }
-    if (!ranges.length) return void CSS.highlights.delete(name);
-    const highlight = new Highlight(...ranges);
-    highlight.priority = MARK_ORDER[name] ?? 0;
-    CSS.highlights.set(name, highlight);
+    setPageMark(marksOwner, name, ranges, MARK_ORDER[name] ?? 0);
   }
 
   // Draws the marks again whenever the lines in the page change, because a
@@ -3425,7 +3596,7 @@
     markRepaint.repaint();
   });
   $effect(() => () => {
-    if (canMark) for (const name of MARKS) CSS.highlights.delete(name);
+    if (canMark) for (const name of MARKS) setPageMark(marksOwner, name, [], 0);
   });
 </script>
 
@@ -3472,9 +3643,11 @@
       hideCard();
     }}
     onmousedown={(event) => {
-      if (!pressOnScrollBar(event)) app.forgetJump();
+      if (!pressOnScrollBar(event)) pane.forgetJump();
       pressedAt = { x: event.clientX, y: event.clientY };
       selecting = event.button === 0;
+      // With Shift, the press moves the end of the selection there is.
+      if (event.button === 0 && !event.shiftKey) startSelection(event);
       hideCard();
       closeCompletion();
       // The text field gives the keyboard up while the pointer is down,

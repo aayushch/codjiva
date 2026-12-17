@@ -259,6 +259,7 @@ export const tauriApi: Api = {
   settingsSet: (settings) => invoke('settings_set', { settings }),
   openExternal: (relPath, line) => invoke('open_external', { relPath, line }),
   reveal: (relPath) => invoke('reveal', { relPath }),
+  fileCreate: (dir, name) => invoke('file_create', { dir, name }),
   entryMove: (relPath, toDir) => invoke('entry_move', { relPath, toDir }),
   artifactFileCandidates: (path) =>
     invoke('artifact_file_candidates', { path }),

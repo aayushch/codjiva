@@ -198,7 +198,8 @@ struct KeptTable {
     view: Option<(TableView, Option<Vec<u32>>)>,
 }
 
-/// What the table of the log view keeps in the core.
+/// What the table of the log view keeps in the core for a file (see
+/// `log_kept.rs`).
 #[derive(Default)]
 pub struct TableState {
     table: Mutex<Option<KeptTable>>,
@@ -208,6 +209,14 @@ pub struct TableState {
     /// stop the reading of the rows.
     ticket: AtomicU64,
     stats_ticket: AtomicU64,
+}
+
+impl TableState {
+    /// Stops the readings that are running.
+    pub(crate) fn stop(&self) {
+        self.ticket.store(u64::MAX, AtomicOrdering::SeqCst);
+        self.stats_ticket.store(u64::MAX, AtomicOrdering::SeqCst);
+    }
 }
 
 fn no_table() -> AppError {
@@ -302,8 +311,9 @@ impl Workspace {
         };
         let mut records = Records::parse(record)?;
         let path = self.resolve(rel)?;
+        let state = self.log_kept(&path);
         let map = self.map_for(&path, stamp)?;
-        let mut kept = self.table.table.lock().expect("the lock is whole");
+        let mut kept = state.table.table.lock().expect("the lock is whole");
         let same = kept.as_ref().is_some_and(|kept| {
             kept.path == path
                 && kept.stamp == map.stamp()
@@ -371,8 +381,9 @@ impl Workspace {
         ticket: u64,
     ) -> Result<TablePage> {
         let path = self.resolve(rel)?;
-        self.table.ticket.fetch_max(ticket, AtomicOrdering::SeqCst);
-        let mut kept = self.table.table.lock().expect("the lock is whole");
+        let state = self.log_kept(&path);
+        state.table.ticket.fetch_max(ticket, AtomicOrdering::SeqCst);
+        let mut kept = state.table.table.lock().expect("the lock is whole");
         let table = kept
             .as_mut()
             .filter(|table| table.path == path)
@@ -385,7 +396,7 @@ impl Workspace {
                 None
             } else {
                 let superseded =
-                    || self.table.ticket.load(AtomicOrdering::SeqCst) > ticket;
+                    || state.table.ticket.load(AtomicOrdering::SeqCst) > ticket;
                 match order_of(table, view, &superseded)? {
                     Some(order) => Some(order),
                     None => {
@@ -444,10 +455,12 @@ impl Workspace {
         ticket: u64,
     ) -> Result<ColumnStats> {
         let path = self.resolve(rel)?;
-        self.table
+        let state = self.log_kept(&path);
+        state
+            .table
             .stats_ticket
             .fetch_max(ticket, AtomicOrdering::SeqCst);
-        let kept = self.table.table.lock().expect("the lock is whole");
+        let kept = state.table.table.lock().expect("the lock is whole");
         let table = kept
             .as_ref()
             .filter(|table| table.path == path)
@@ -455,7 +468,7 @@ impl Workspace {
         let search = search_of(view);
         let records = &table.records;
         let superseded =
-            || self.table.stats_ticket.load(AtomicOrdering::SeqCst) > ticket;
+            || state.table.stats_ticket.load(AtomicOrdering::SeqCst) > ticket;
         // For each chunk: how many rows have each value, the values that
         // read as numbers, and how many rows have no value.
         type Part = (HashMap<String, u64>, Vec<f64>, u64);
@@ -535,7 +548,8 @@ impl Workspace {
     /// `TableRow::row`.
     pub fn table_record(&self, rel: &str, row: u64) -> Result<TableRecord> {
         let path = self.resolve(rel)?;
-        let kept = self.table.table.lock().expect("the lock is whole");
+        let state = self.log_kept(&path);
+        let kept = state.table.table.lock().expect("the lock is whole");
         let table = kept
             .as_ref()
             .filter(|table| table.path == path)

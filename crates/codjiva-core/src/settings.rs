@@ -526,6 +526,7 @@ fn last_workspace(dir: &Path) -> Option<String> {
 ///   - `line` is the line the source view was at, when it was at one.
 ///   - `colour` is the name of the colour the user gave the tab, when they
 ///     gave it one. Only the interface reads the name.
+///   - `side` is 1 for a tab of the second side of a split editor area.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionTab {
@@ -535,6 +536,24 @@ pub struct SessionTab {
     pub line: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub colour: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side: Option<u8>,
+}
+
+/// How the editor area of a workspace was split. Only the interface reads
+/// it.
+///
+///   - `way` says where the second side was: `right` or `down`.
+///   - `share` is the share of the first side, in percent.
+///   - `beside` is the `path` of the tab that was on screen on the side that
+///     did not have the focus.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionSplit {
+    pub way: String,
+    pub share: f64,
+    #[serde(default)]
+    pub beside: Option<String>,
 }
 
 /// A line of a file that the user bookmarked in the source view: the number
@@ -551,7 +570,9 @@ pub struct Bookmark {
 /// it. The interface shows all of it again when the user opens the same
 /// folder.
 ///   - `open_files` are the file tabs from left to right.
-///   - `selected` is the `path` of the tab that was on screen.
+///   - `selected` is the `path` of the tab that was on screen. In a split
+///     editor area it is the tab of the side that had the focus.
+///   - `split` says how the editor area was split, when it was.
 ///   - `bookmarks` are the bookmarks of each file, by the file's path inside
 ///     the workspace.
 ///   - `pins` are the pinned lines of each file, by the file's path inside
@@ -573,6 +594,8 @@ pub struct Bookmark {
 pub struct WorkspaceSession {
     pub open_files: Vec<SessionTab>,
     pub selected: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub split: Option<SessionSplit>,
     pub bookmarks: BTreeMap<String, Vec<Bookmark>>,
     pub pins: BTreeMap<String, Vec<Bookmark>>,
     pub pinned_threads: Vec<String>,
@@ -638,15 +661,22 @@ mod tests {
                     view: "source".into(),
                     line: Some(42),
                     colour: Some("blue".into()),
+                    side: Some(1),
                 },
                 SessionTab {
                     path: "internal/".into(),
                     view: "map".into(),
                     line: None,
                     colour: None,
+                    side: None,
                 },
             ],
             selected: Some("internal/orders/handler.go".into()),
+            split: Some(SessionSplit {
+                way: "right".into(),
+                share: 40.0,
+                beside: Some("internal/".into()),
+            }),
             bookmarks: BTreeMap::from([(
                 "internal/orders/handler.go".to_string(),
                 vec![Bookmark {
@@ -674,8 +704,10 @@ mod tests {
                 view: "source".into(),
                 line: None,
                 colour: None,
+                side: None,
             }],
             selected: Some("README.md".into()),
+            split: None,
             bookmarks: BTreeMap::new(),
             pins: BTreeMap::new(),
             pinned_threads: Vec::new(),

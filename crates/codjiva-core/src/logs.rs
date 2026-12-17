@@ -426,7 +426,8 @@ struct KeptMarks {
     current: u16,
 }
 
-/// What the log view keeps in the core for the file on screen.
+/// What the log view keeps in the core for a file it shows (see
+/// `log_kept.rs`).
 #[derive(Default)]
 pub struct LogState {
     filter: Mutex<Option<KeptFilter>>,
@@ -435,6 +436,14 @@ pub struct LogState {
     filter_ticket: AtomicU64,
     marks: Mutex<Option<KeptMarks>>,
     marks_ticket: AtomicU64,
+}
+
+impl LogState {
+    /// Stops the readings that are running.
+    pub(crate) fn stop(&self) {
+        self.filter_ticket.store(u64::MAX, Ordering::SeqCst);
+        self.marks_ticket.store(u64::MAX, Ordering::SeqCst);
+    }
 }
 
 /// What an agent is told about a log file before it reads any of it.
@@ -554,9 +563,10 @@ impl Workspace {
             };
         let version = levels.map(|syntax| syntax.version.clone());
         let path = self.resolve(rel)?;
-        self.logs.filter_ticket.fetch_max(ticket, Ordering::SeqCst);
+        let state = self.log_kept(&path);
+        state.logs.filter_ticket.fetch_max(ticket, Ordering::SeqCst);
         let map = self.map_for(&path, stamp)?;
-        let mut kept = self.logs.filter.lock().expect("the lock is whole");
+        let mut kept = state.logs.filter.lock().expect("the lock is whole");
         let same = kept.as_ref().is_some_and(|kept| {
             kept.path == path
                 && kept.stamp == map.stamp()
@@ -590,7 +600,7 @@ impl Workspace {
         let text_shows =
             |line: &[u8]| any_text || pattern.is_match(line) != invert;
         let superseded =
-            || self.logs.filter_ticket.load(Ordering::SeqCst) > ticket;
+            || state.logs.filter_ticket.load(Ordering::SeqCst) > ticket;
         let done = match levels {
             None => scan.advance_chunks(&map, &path, superseded, |bytes| {
                 mark_lines(pattern, bytes, invert, shown);
@@ -644,7 +654,8 @@ impl Workspace {
     ) -> Result<Vec<FilterRow>> {
         let path = self.resolve(rel)?;
         let map = self.map_for(&path, stamp)?;
-        let kept = self.logs.filter.lock().expect("the lock is whole");
+        let state = self.log_kept(&path);
+        let kept = state.logs.filter.lock().expect("the lock is whole");
         let Some(filter) = kept.as_ref().filter(|kept| {
             kept.path == path && kept.stamp == map.stamp() && kept.spec == *spec
         }) else {
@@ -703,7 +714,8 @@ impl Workspace {
         line: u64,
     ) -> Result<Option<u64>> {
         let path = self.resolve(rel)?;
-        let kept = self.logs.filter.lock().expect("the lock is whole");
+        let state = self.log_kept(&path);
+        let kept = state.logs.filter.lock().expect("the lock is whole");
         Ok(kept
             .as_ref()
             .filter(|kept| kept.path == path && kept.spec == *spec)
@@ -841,9 +853,10 @@ impl Workspace {
         ticket: u64,
     ) -> Result<LogMarks> {
         let path = self.resolve(rel)?;
-        self.logs.marks_ticket.fetch_max(ticket, Ordering::SeqCst);
+        let state = self.log_kept(&path);
+        state.logs.marks_ticket.fetch_max(ticket, Ordering::SeqCst);
         let map = self.map_for(&path, stamp)?;
-        let mut kept = self.logs.marks.lock().expect("the lock is whole");
+        let mut kept = state.logs.marks.lock().expect("the lock is whole");
         let same = kept.as_ref().is_some_and(|kept| {
             kept.path == path
                 && kept.stamp == map.stamp()
@@ -871,7 +884,7 @@ impl Workspace {
             ..
         } = marks;
         let superseded =
-            || self.logs.marks_ticket.load(Ordering::SeqCst) > ticket;
+            || state.logs.marks_ticket.load(Ordering::SeqCst) > ticket;
         let done = scan.advance(&map, &path, superseded, |line| {
             *current = syntax.rule_of(line, *current);
             let kind = MarkKind::of_rule(syntax, *current);
@@ -1015,6 +1028,43 @@ mod tests {
         let lines: Vec<u64> = rows.iter().map(|row| row.line).collect();
         assert_eq!(lines, [1001, 1003]);
         assert_eq!(rows[1].text, "an error with no line feed");
+    }
+
+    #[test]
+    fn two_growing_logs_on_screen_are_not_read_again_from_their_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let names = ["a.log", "b.log"];
+        for name in names {
+            fs::write(dir.path().join(name), log_of(5000)).unwrap();
+        }
+        let ws = Workspace::open(dir.path()).unwrap();
+        ws.pin_lines(&names).unwrap();
+        let errors = spec("error");
+        let mut ticket = 0;
+        let mut total_of = |name: &str| {
+            ticket += 1;
+            let info = ws.open_lines(name).unwrap();
+            ws.filter_lines(name, &info.stamp, &errors, None, ticket)
+                .unwrap()
+                .total
+        };
+        assert_eq!(names.map(&mut total_of), [500, 500]);
+
+        // The two logs grow in turn, as they do while both are written to.
+        let read = ws.bytes_read_for_tests();
+        for _ in 0..10 {
+            for name in names {
+                let path = dir.path().join(name);
+                let mut file =
+                    fs::OpenOptions::new().append(true).open(path).unwrap();
+                file.write_all(b"one more ERROR\n").unwrap();
+                total_of(name);
+            }
+        }
+        assert_eq!(names.map(&mut total_of), [510, 510]);
+        // One log alone has about 200,000 bytes.
+        let read = ws.bytes_read_for_tests() - read;
+        assert!(read < 400_000, "{read} bytes were read");
     }
 
     #[test]

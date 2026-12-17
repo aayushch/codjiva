@@ -15,6 +15,8 @@
 //   - The functions at the end find words and indentation in a line. The
 //     keys of the source view use them (edit-keys.ts).
 
+import { replaceItems } from './replace-items';
+
 // What a file has besides the text of its lines.
 //   - `eol` is the line break `joinText` writes between two lines.
 //   - `ownEol` is true when the file itself decides `eol`: the file has at
@@ -83,12 +85,16 @@ export type Pos = { line: number; col: number };
 // `WindowBuffer` (window-buffer.ts) has them for a large file, of which
 // `lines` holds only the lines around the caret.
 //   - `lines` is the lines the keys read. Only the buffer changes the list.
+//   - `first` is the index of the first of them in the whole text.
+//   - `hasAll` is true when `lines` is the whole text.
 //   - `start` opens a step of undo unless one is open, `replace` changes
 //     lines as a change of the open step, and `finish` closes the step.
 //   - `undo` takes the last step back and `redo` makes it again. Both
 //     return where the caret goes, or null when there is no such step.
 export type LineBuffer = {
   readonly lines: readonly string[];
+  readonly first: number;
+  readonly hasAll: boolean;
   start(before: Pos): void;
   replace(at: number, count: number, added: readonly string[]): void;
   finish(after: Pos): void;
@@ -147,6 +153,8 @@ const TRAILING = /[ \t]+$/;
 export const TRIM_BLOCK = 4096;
 
 export class EditBuffer {
+  readonly first = 0;
+  readonly hasAll = true;
   // The lines as they are now. Only this class changes the list.
   readonly lines: string[];
   readonly form: TextForm;
@@ -201,7 +209,7 @@ export class EditBuffer {
       this.lines[at + count - 1 - tail] === added[added.length - 1 - tail]
     )
       tail++;
-    this.lines.splice(at, count, ...added);
+    replaceItems(this.lines, at, count, added);
     const same = head + tail;
     if (count > same || added.length > same)
       this.onChange?.(at + head, count - same, added.length - same);
@@ -360,8 +368,10 @@ export class EditBuffer {
 //   - 1: a letter, a digit or an underscore.
 //   - 2: any other character, such as a bracket or an operator.
 // A word is a run of characters of kind 1, or a run of characters of
-// kind 2.
+// kind 2. The functions below take another such function for words that are
+// divided in another way, as the Vim keys `W`, `B` and `E` see them.
 const WORD_CHARACTER = /[\p{L}\p{N}_]/u;
+export type KindOf = (character: string) => 0 | 1 | 2;
 export function kindOf(character: string): 0 | 1 | 2 {
   if (character === ' ' || character === '\t') return 0;
   return WORD_CHARACTER.test(character) ? 1 : 2;
@@ -369,28 +379,32 @@ export function kindOf(character: string): 0 | 1 | 2 {
 
 // The column after the run of characters of one kind that the character
 // at `col` is in. `text` must have a character at `col`.
-export function runEnd(text: string, col: number): number {
-  const kind = kindOf(text[col]);
+export function runEnd(text: string, col: number, kinds = kindOf): number {
+  const kind = kinds(text[col]);
   let end = col + 1;
-  while (end < text.length && kindOf(text[end]) === kind) end++;
+  while (end < text.length && kinds(text[end]) === kind) end++;
   return end;
 }
 
 // The column at which the run of characters of one kind starts that the
 // character at `col` is in. `text` must have a character at `col`.
-export function runStart(text: string, col: number): number {
-  const kind = kindOf(text[col]);
+export function runStart(text: string, col: number, kinds = kindOf): number {
+  const kind = kinds(text[col]);
   let start = col;
-  while (start > 0 && kindOf(text[start - 1]) === kind) start--;
+  while (start > 0 && kinds(text[start - 1]) === kind) start--;
   return start;
 }
 
 // The column of the next word of the line after `col`: the rest of the
 // word at `col` is passed, and the white space after it. It is the length
 // of the line when no word follows.
-export function nextWordInLine(text: string, col: number): number {
+export function nextWordInLine(
+  text: string,
+  col: number,
+  kinds = kindOf,
+): number {
   let at = col;
-  if (at < text.length && kindOf(text[at]) !== 0) at = runEnd(text, at);
+  if (at < text.length && kinds(text[at]) !== 0) at = runEnd(text, at, kinds);
   while (at < text.length && kindOf(text[at]) === 0) at++;
   return at;
 }
@@ -406,8 +420,12 @@ export function firstNonBlank(text: string): number {
 // The place the Vim key `w` goes to from `pos`: the start of the next
 // word. An empty line counts as a word, and a line of white space is
 // passed. From the last word of the file it is the last character.
-export function wordForward(lines: readonly string[], pos: Pos): Pos {
-  const col = nextWordInLine(lines[pos.line], pos.col);
+export function wordForward(
+  lines: readonly string[],
+  pos: Pos,
+  kinds = kindOf,
+): Pos {
+  const col = nextWordInLine(lines[pos.line], pos.col, kinds);
   if (col < lines[pos.line].length) return { line: pos.line, col };
   for (let line = pos.line + 1; line < lines.length; line++) {
     const first = firstNonBlank(lines[line]);
@@ -422,7 +440,11 @@ export function wordForward(lines: readonly string[], pos: Pos): Pos {
 // `pos` is in, or of the word before when `pos` is at the start of one.
 // An empty line counts as a word. From the first word of the file it is
 // the start of the file.
-export function wordBackward(lines: readonly string[], pos: Pos): Pos {
+export function wordBackward(
+  lines: readonly string[],
+  pos: Pos,
+  kinds = kindOf,
+): Pos {
   let col = pos.col - 1;
   for (let line = pos.line; line >= 0; line--) {
     const text = lines[line];
@@ -431,7 +453,7 @@ export function wordBackward(lines: readonly string[], pos: Pos): Pos {
       col = text.length - 1;
     }
     while (col >= 0 && kindOf(text[col]) === 0) col--;
-    if (col >= 0) return { line, col: runStart(text, col) };
+    if (col >= 0) return { line, col: runStart(text, col, kinds) };
   }
   return { line: 0, col: 0 };
 }
@@ -439,12 +461,16 @@ export function wordBackward(lines: readonly string[], pos: Pos): Pos {
 // The place the Vim key `e` goes to from `pos`: the last character of the
 // word `pos` is in, or of the next word when `pos` is at the end of one.
 // From the last word of the file it is the last character.
-export function wordEnd(lines: readonly string[], pos: Pos): Pos {
+export function wordEnd(
+  lines: readonly string[],
+  pos: Pos,
+  kinds = kindOf,
+): Pos {
   let col = pos.col + 1;
   for (let line = pos.line; ; line++) {
     const text = lines[line];
     while (col < text.length && kindOf(text[col]) === 0) col++;
-    if (col < text.length) return { line, col: runEnd(text, col) - 1 };
+    if (col < text.length) return { line, col: runEnd(text, col, kinds) - 1 };
     if (line + 1 >= lines.length)
       return { line, col: Math.max(0, text.length - 1) };
     col = 0;

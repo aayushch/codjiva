@@ -10,6 +10,8 @@
 // Lines are counted from 1 in everything this file takes and returns,
 // except in `change`, which takes what `EditBuffer` reports.
 
+import { replaceItems } from './replace-items';
+
 // The number a line has after the change `EditBuffer` reports as
 // (`at`, `removed`, `added`): at position `at` of the lines, counted from
 // 0, `removed` lines were replaced with `added` lines. Null for a line the
@@ -86,18 +88,35 @@ export class LineOrigins {
         now[removed + found] = kept;
       }
     }
-    this.from.splice(at, removed, ...now);
-    for (let i = at + removed; i < at + added; i++) {
-      if (this.from[i]) continue;
-      let above = i - 1;
-      while (above >= 0 && !this.from[above]) above--;
-      let below = i + 1;
-      while (below < this.from.length && !this.from[below]) below++;
-      const wanted = (above >= 0 ? this.from[above] : 0) + 1;
-      const limit =
-        below < this.from.length ? this.from[below] : this.saved.length + 1;
-      if (wanted < limit && this.saved[wanted - 1] === lines[i])
-        this.from[i] = wanted;
+    replaceItems(this.from, at, removed, now);
+    // For each new line: the nearest line below it that is a line of the
+    // saved text, as the number it has there. The lines are gone through once
+    // from the last to the first, and once from the first to the last, so
+    // that the work grows with the number of new lines and not with its
+    // square.
+    const end = at + added;
+    let below = this.saved.length + 1;
+    for (let i = end; i < this.from.length; i++)
+      if (this.from[i]) {
+        below = this.from[i];
+        break;
+      }
+    const limits: number[] = new Array(added);
+    for (let i = end - 1; i >= at; i--) {
+      limits[i - at] = below;
+      if (this.from[i]) below = this.from[i];
+    }
+    // The nearest line above that is a line of the saved text.
+    let above = 0;
+    for (let i = at + removed - 1; i >= 0 && !above; i--) above = this.from[i];
+    for (let i = at + removed; i < end; i++) {
+      if (!this.from[i]) {
+        const wanted = above + 1;
+        const belongs =
+          wanted < limits[i - at] && this.saved[wanted - 1] === lines[i];
+        if (belongs) this.from[i] = wanted;
+      }
+      if (this.from[i]) above = this.from[i];
     }
     this.where = null;
   }

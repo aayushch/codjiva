@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "Codjiva",
-  "version": "6.2.3",
+  "version": "6.3.0",
   "identifier": "sh.aay.codjiva",
   "build": {
     "frontendDist": "../dist",

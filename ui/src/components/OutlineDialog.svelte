@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { OutlineChapter } from '$lib/ipc';
+  import { sendOnEnter } from '$lib/send-key';
   import { app } from '$lib/state/app.svelte';
 
   // Lets the user change the outline of the film that is being made: reword,
@@ -32,7 +33,7 @@
 
   function confirm() {
     const outline = app.job?.outline;
-    if (!outline) return;
+    if (!outline || !valid) return;
     app.restartWithOutline(
       {
         ...outline,
@@ -115,6 +116,7 @@
           class="input"
           rows="2"
           bind:value={instructions}
+          onkeydown={(event) => sendOnEnter(event, confirm)}
           placeholder="Add or change your instructions for the new film"
         ></textarea>
       </div>

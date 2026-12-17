@@ -1,5 +1,6 @@
 <script lang="ts">
   import { showsFilm } from '$lib/artifacts';
+  import { sendOnEnter } from '$lib/send-key';
   import { formatTime } from '$lib/tree';
   import { app } from '$lib/state/app.svelte';
 
@@ -32,16 +33,10 @@
 
   async function send() {
     const words = text.trim();
-    if (!words) return;
+    const noAgent = !app.activeAgent;
+    if (!words || running || noAgent) return;
     text = '';
     await app.sendFeedback(words);
-  }
-
-  function onKey(event: KeyboardEvent) {
-    if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
-      event.preventDefault();
-      send();
-    }
   }
 </script>
 
@@ -51,7 +46,7 @@
     class="input"
     rows="3"
     bind:value={text}
-    onkeydown={onKey}
+    onkeydown={(event) => sendOnEnter(event, send)}
     aria-label="Feedback"
     placeholder={isFilm
       ? 'What should change? For example: the bubble covers the gauge here'

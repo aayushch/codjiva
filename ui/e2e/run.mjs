@@ -639,6 +639,48 @@ check(
         `${keptOnScreen} ${notSaved}`,
       );
 
+      // Keys that change selected code. With all the code selected they
+      // change every line of the file, also those that are not in memory.
+      const linesShown = () =>
+        page
+          .locator('.source-line')
+          .last()
+          .getAttribute('data-line')
+          .then(Number);
+      await scrollTo(1);
+      await codeOf(5).waitFor();
+      const [dragFrom, dragTo] = [
+        await codeOf(5).boundingBox(),
+        await codeOf(8).boundingBox(),
+      ];
+      await page.mouse.move(dragFrom.x + 1, dragFrom.y + 10);
+      await page.mouse.down();
+      await page.mouse.move(dragTo.x + 1, dragTo.y + 10, { steps: 6 });
+      await page.mouse.up();
+      const [fifth, eighth] = [await textAt(5), await textAt(8)];
+      await page.keyboard.press('Delete');
+      await codeOf(5).filter({ hasText: eighth }).waitFor();
+      await page.keyboard.press(`${mod}+z`);
+      await codeOf(5).filter({ hasText: fifth }).waitFor();
+      await clickEnd(3);
+      await page.keyboard.press(`${mod}+a`);
+      await page.keyboard.press('Delete');
+      await page.waitForFunction(
+        () => document.querySelectorAll('.source-line').length === 1,
+      );
+      const emptied = [await linesShown(), (await textAt(1)).trim()].join();
+      await page.keyboard.press(`${mod}+z`);
+      await codeOf(5).filter({ hasText: fifth }).waitFor();
+      await source.evaluate((view) => (view.scrollTop = view.scrollHeight));
+      await codeOf(44_999).waitFor();
+      check(
+        emptied === '1,' && (await unsaved()) === 0,
+        'Delete removes selected lines of a large file and all of its lines, and one undo brings them back',
+        `${emptied} ${await unsaved()}`,
+      );
+      await scrollTo(1);
+      await codeOf(2).waitFor();
+
       // With the Vim keys on, the keys of the normal mode change the text
       // of a large file. `o` on the last line puts the caret on the new
       // last line, which the page did not hold before, and `u` takes the
@@ -668,6 +710,22 @@ check(
       await page.keyboard.type('x');
       await page.locator('.file-tab.on .unsaved').waitFor();
       const afterX = await textAt(2);
+      // A count can reach over more lines than the keys have at hand.
+      // Every line of the file has its own number in it.
+      const line502 = (await textAt(9)).replaceAll('9', '502');
+      await page.keyboard.type('500dd');
+      await codeOf(2).filter({ hasText: line502 }).waitFor();
+      await page.keyboard.type('u');
+      await codeOf(2).filter({ hasText: afterX }).waitFor();
+      await page.keyboard.type('5000dd');
+      await page
+        .locator('.toast', { hasText: 'too far from the caret' })
+        .waitFor();
+      const isUnchanged = (await textAt(2)) === afterX;
+      check(
+        isUnchanged,
+        'a count of the Vim keys works over hundreds of lines of a large file, and one that reaches too far changes nothing and says so',
+      );
       await page.keyboard.type('G');
       await codeOf(45_000).waitFor();
       await page.keyboard.type('oend');
@@ -4768,7 +4826,7 @@ check(
 await fileTab('handler.go').click({ button: 'right' });
 check(
   (await menuItems()).join('|') ===
-    'Close|Close the other tabs|Open in external editor|Reveal in file manager|Copy path|Copy relative path',
+    'Close|Close the other tabs|Split right|Split down|Open in external editor|Reveal in file manager|Copy path|Copy relative path',
   'a right-click on a tab opens its menu',
   (await menuItems()).join('|'),
 );
@@ -5027,6 +5085,51 @@ await swatch('No colour').click();
     folderQuestion,
   );
 
+  // New file in the menu of a folder makes an empty file there and shows it
+  // in the source view. A name the folder has already is refused, and the
+  // dialog stays open.
+  {
+    const dialog = page.locator('.dialog.new-file');
+    const name = page.locator('#new-file-name');
+    await row('archive').click({ button: 'right' });
+    await menuCommand('New file…').click();
+    await name.fill('keep.md');
+    await name.press('Enter');
+    const refused = await dialog.locator('.warn-box').textContent();
+    await shot('07e-new-file');
+    check(
+      refused === 'archive/keep.md already exists.' &&
+        (await fileOf('archive/keep.md')) === 'kept\n',
+      'a new file does not replace a file that has its name',
+      refused,
+    );
+    await name.fill('fresh.ts');
+    await name.press('Enter');
+    await dialog.waitFor({ state: 'detached' });
+    await page.locator('.file-tab.on', { hasText: 'fresh.ts' }).waitFor();
+    await page.locator('.row.selected', { hasText: 'fresh.ts' }).waitFor();
+    await page.locator('.tab.source-tab.on').waitFor();
+    await page.locator('.source-line').first().waitFor();
+    await shot('07f-new-file-shown');
+    check(
+      (await fileOf('archive/fresh.ts')) === '',
+      'New file in the menu of a folder makes an empty file and shows its source',
+    );
+    // The user can write in the new file at once.
+    await page.locator('.source-line').first().click();
+    await page.keyboard.type('let a = 1;');
+    await page.keyboard.press(`${mod}+s`);
+    await page.waitForFunction(
+      () => window.__mockFileText('archive/fresh.ts') !== '',
+    );
+    const written = await fileOf('archive/fresh.ts');
+    check(
+      written.trim() === 'let a = 1;',
+      'the user can write in a new file and save it',
+      JSON.stringify(written),
+    );
+  }
+
   // Delete asks first and then moves the folder to the trash. The tab of
   // the file inside it is closed.
   await row('archive').click({ button: 'right' });
@@ -5155,14 +5258,6 @@ check(
   (await tabNames()).join(),
 );
 await shot('13-file-tabs');
-// The tabs have one width. The window is made so narrow here that the row
-// of tabs is 480 pixels wide, which is less than three tabs at their widest.
-const tabWidths = () =>
-  page
-    .locator('.file-tab')
-    .evaluateAll((tabs) =>
-      tabs.map((tab) => tab.getBoundingClientRect().width),
-    );
 // Waits until the tabs have stopped moving. Svelte starts the animation of a
 // tab a frame or two after the list of tabs changed, so two frames pass
 // before the animations are looked at.
@@ -5180,6 +5275,81 @@ const tabsAtRest = async () => {
       .every((animation) => animation.playState !== 'running'),
   );
 };
+// Dragging a tab changes the order of the tabs, and leaves the file on screen
+// alone. A line shows where the tab would be put.
+{
+  const middleOf = async (name) => {
+    const box = await fileTab(name).boundingBox();
+    return [box.x + box.width / 2, box.y + box.height / 2];
+  };
+  // Presses the tab `name` and moves the pointer `past` pixels to the right
+  // of the middle of the tab `other`, with the button still down.
+  const dragTab = async (name, other, past) => {
+    const [fromX, y] = await middleOf(name);
+    const [otherX] = await middleOf(other);
+    await page.mouse.move(fromX, y);
+    await page.mouse.down();
+    await page.mouse.move(otherX + past, y, { steps: 6 });
+  };
+  const onScreen = () => page.locator('.file-tab.on .name').textContent();
+
+  await dragTab('handler.go', 'store.go', 20);
+  const whileDragging = [
+    await page.locator('.file-tab.dragged .name').textContent(),
+    await page.locator('.file-tab.drop-after .name').textContent(),
+    await page.locator('.file-tab.drop-before').count(),
+  ].join();
+  await shot('13a-tab-drag');
+  await page.mouse.up();
+  await tabsAtRest();
+  check(
+    whileDragging === 'handler.go,store.go,0' &&
+      (await tabNames()).join() === 'limiter.go,store.go,handler.go' &&
+      (await onScreen()) === 'limiter.go' &&
+      (await page.locator('.file-tab.dragged').count()) === 0,
+    'a tab can be dragged to the end of the row, and the file on screen stays',
+    `${whileDragging} ${(await tabNames()).join()} ${await onScreen()}`,
+  );
+
+  await dragTab('store.go', 'limiter.go', -20);
+  const lineWasAt = await page
+    .locator('.file-tab.drop-before .name')
+    .textContent();
+  await page.keyboard.press('Escape');
+  const ended = (await page.locator('.file-tab.dragged').count()) === 0;
+  await page.mouse.up();
+  check(
+    lineWasAt === 'limiter.go' &&
+      ended &&
+      (await tabNames()).join() === 'limiter.go,store.go,handler.go',
+    'Escape ends the drag of a tab and leaves the order as it was',
+    `${lineWasAt} ${(await tabNames()).join()}`,
+  );
+
+  // A click still shows a tab after a drag. The tab goes back to its first
+  // place for the checks that follow.
+  await page.mouse.move(700, 500);
+  await dragTab('handler.go', 'limiter.go', -20);
+  await page.mouse.up();
+  await tabsAtRest();
+  await fileTab('handler.go').click();
+  await page.locator('.file-tab.on', { hasText: 'handler.go' }).waitFor();
+  await fileTab('limiter.go').click();
+  await page.locator('.file-tab.on', { hasText: 'limiter.go' }).waitFor();
+  check(
+    (await tabNames()).join() === 'handler.go,limiter.go,store.go',
+    'a tab can be dragged to the start of the row, and a click still shows a tab',
+    (await tabNames()).join(),
+  );
+}
+// The tabs have one width. The window is made so narrow here that the row
+// of tabs is 480 pixels wide, which is less than three tabs at their widest.
+const tabWidths = () =>
+  page
+    .locator('.file-tab')
+    .evaluateAll((tabs) =>
+      tabs.map((tab) => tab.getBoundingClientRect().width),
+    );
 const wideRow = await page
   .locator('.file-tabs')
   .evaluate((tabRow) => tabRow.clientWidth);
@@ -5274,6 +5444,424 @@ check(
   (await tabNames()).join(),
 );
 
+// ---- two files side by side
+// "Split right" in the menu of a tab moves the tab to a second side of the
+// editor area. Each side has its own row of tabs. The toolbar and the keys
+// work on the side that has the focus.
+{
+  const panes = page.locator('.editor-pane');
+  const tabRows = page.locator('.file-tabs');
+  const namesOf = (side) =>
+    tabRows.nth(side).locator('.name').allTextContents();
+  const shownOf = (side) =>
+    tabRows.nth(side).locator('.file-tab.on .name').textContent();
+  // The sides as one text: the tabs of each side with the one on screen in
+  // brackets, and a star at the side that has the focus.
+  const sides = async () => {
+    const texts = [];
+    for (let side = 0; side < (await tabRows.count()); side++) {
+      const on = await shownOf(side);
+      const names = (await namesOf(side)).map((name) =>
+        name === on ? `[${name}]` : name,
+      );
+      const beside = await tabRows
+        .nth(side)
+        .evaluate((el) => el.classList.contains('beside'));
+      texts.push((beside ? '' : '*') + names.join(' '));
+    }
+    return texts.join(' | ');
+  };
+  const sidesAre = (text) =>
+    page
+      .waitForFunction(
+        (wanted) => {
+          const rows = [...document.querySelectorAll('.file-tabs')];
+          const now = rows.map((row) => {
+            const names = [...row.querySelectorAll('.file-tab')].map((tab) => {
+              const name = tab.querySelector('.name').textContent;
+              return tab.classList.contains('on') ? `[${name}]` : name;
+            });
+            const star = row.classList.contains('beside') ? '' : '*';
+            return star + names.join(' ');
+          });
+          return now.join(' | ') === wanted;
+        },
+        text,
+        { timeout: 5000 },
+      )
+      .then(
+        () => true,
+        () => false,
+      );
+  const tabMenu = async (name, label) => {
+    await fileTab(name).click({ button: 'right' });
+    await page.locator('.menu-item', { hasText: label }).click();
+  };
+  const codeIn = (side, line) =>
+    panes.nth(side).locator(`.source-line[data-line="${line}"] .source-text`);
+  const crumb = () => page.locator('.toolbar .crumb').textContent();
+
+  await page.locator('.tab.source-tab').click();
+  await row('handler.go').click();
+  await page.locator('.file-tab.on', { hasText: 'handler.go' }).waitFor();
+  await row('limiter.go').click();
+  await page.locator('.file-tab.on', { hasText: 'limiter.go' }).waitFor();
+  await page.locator('.source-line').first().waitFor();
+  await tabMenu('limiter.go', 'Split right');
+  const splitRight = await sidesAre('store.go [handler.go] | *[limiter.go]');
+  await codeIn(0, 1).waitFor();
+  await codeIn(1, 1).waitFor();
+  await shot('13c-split-right');
+  const boxes = [
+    await panes.nth(0).boundingBox(),
+    await panes.nth(1).boundingBox(),
+  ];
+  const secondRow = await tabRows.nth(1).boundingBox();
+  check(
+    splitRight &&
+      (await panes.count()) === 2 &&
+      boxes[1].x >= boxes[0].x + boxes[0].width - 1 &&
+      Math.abs(boxes[0].width - boxes[1].width) < 2 &&
+      Math.abs(secondRow.x - boxes[1].x) < 2 &&
+      (await crumb()).includes('limiter.go'),
+    'Split right moves the tab to a second side with its own row of tabs, and the toolbar is about that side',
+    `${await sides()} ${JSON.stringify(boxes)} ${secondRow.x} ${await crumb()}`,
+  );
+
+  // A click in the code of the other side gives it the focus and puts the
+  // caret there.
+  const typeAtEnd = async (side, line, text) => {
+    const box = await codeIn(side, line).boundingBox();
+    await page.mouse.click(box.x + box.width + 6, box.y + box.height / 2);
+    await page.keyboard.type(text);
+  };
+  await typeAtEnd(0, 1, ' // left');
+  const leftFocused = await sidesAre('*store.go [handler.go] | [limiter.go]');
+  await typeAtEnd(1, 1, ' // right');
+  const rightFocused = await sidesAre('store.go [handler.go] | *[limiter.go]');
+  const unsavedTabs = () =>
+    page.locator('.file-tab:has(.unsaved) .name').allTextContents();
+  const bothUnsaved = (await unsavedTabs()).join();
+  await page.keyboard.press(`${mod}+s`);
+  await page.waitForFunction(
+    () => document.querySelectorAll('.file-tab .unsaved').length === 1,
+  );
+  check(
+    leftFocused &&
+      rightFocused &&
+      bothUnsaved === 'handler.go,limiter.go' &&
+      (await unsavedTabs()).join() === 'handler.go' &&
+      (await codeIn(0, 1).textContent()).endsWith(' // left') &&
+      (await codeIn(1, 1).textContent()).endsWith(' // right'),
+    'a click in a side gives it the focus, typing changes only its file, and the save key saves only that file',
+    `${leftFocused} ${rightFocused} ${bothUnsaved} ${(await unsavedTabs()).join()}`,
+  );
+
+  // The search opens in the side that has the focus, and its marks and those
+  // of the other side are drawn together.
+  await page.keyboard.press(`${mod}+f`);
+  await page.locator('.source-find').first().waitFor();
+  const searches = await page.locator('.source-find').count();
+  const searchesRight = await panes.nth(1).locator('.source-find').count();
+  await page.getByLabel('Find in this file').fill('total');
+  await panes.nth(1).locator('.find-count', { hasText: /of \d/ }).waitFor();
+  const marksOf = () =>
+    page.evaluate(() => {
+      const sides = [...document.querySelectorAll('.editor-pane')];
+      const marked = [...(CSS.highlights.get('find-match') ?? [])];
+      return sides.map(
+        (side) =>
+          marked.filter((range) => side.contains(range.startContainer)).length,
+      );
+    });
+  const oneSide = await marksOf();
+  await codeIn(0, 3).click();
+  await page.keyboard.press(`${mod}+f`);
+  await panes.nth(0).locator('.source-find').waitFor();
+  await panes.nth(0).getByLabel('Find in this file').fill('func');
+  await panes.nth(0).locator('.find-count', { hasText: /of \d/ }).waitFor();
+  await page.waitForTimeout(100);
+  const bothSides = await marksOf();
+  check(
+    searches === 1 &&
+      searchesRight === 1 &&
+      oneSide[0] === 0 &&
+      oneSide[1] > 0 &&
+      bothSides[0] > 0 &&
+      bothSides[1] === oneSide[1],
+    'the search key opens the search of the focused side only, and the marks of both sides are drawn',
+    `${searches} ${searchesRight} ${oneSide} ${bothSides}`,
+  );
+  await page.keyboard.press('Escape');
+  await page.keyboard.press(`${mod}+z`);
+  for (let at = 0; at < ' // left'.length; at++)
+    if ((await unsavedTabs()).length) await page.keyboard.press(`${mod}+z`);
+
+  // A file that has its tab on the other side is shown there.
+  await row('limiter.go').click();
+  check(
+    await sidesAre('store.go [handler.go] | *[limiter.go]'),
+    'a file that is open on the other side is shown there and not opened twice',
+    await sides(),
+  );
+
+  // A blueprint fills the editor area. A click on a tab of the other side
+  // brings both sides back.
+  await fileTab('handler.go').click();
+  await showKind('Blueprint');
+  await page.locator('.editor-pane iframe').waitFor();
+  const whileBlueprint = [await panes.count(), await tabRows.count()].join();
+  await shot('13d-split-blueprint');
+  await fileTab('limiter.go').click();
+  await codeIn(1, 1).waitFor();
+  check(
+    whileBlueprint === '1,2' &&
+      (await panes.count()) === 2 &&
+      (await codeIn(0, 1).count()) === 1 &&
+      (await sides()) === 'store.go [handler.go] | *[limiter.go]',
+    'a blueprint fills the editor area, and the other side is back when one of its tabs is clicked',
+    `${whileBlueprint} ${await panes.count()} ${await sides()}`,
+  );
+
+  // The divider changes the share of the sides, and the row of tabs of the
+  // right side moves with it.
+  const divider = page.getByRole('separator', {
+    name: 'Resize the two sides of the editor',
+  });
+  const handle = await divider.boundingBox();
+  await page.mouse.move(handle.x + handle.width / 2, handle.y + 200);
+  await page.mouse.down();
+  await page.mouse.move(handle.x - 150, handle.y + 200, { steps: 4 });
+  await page.mouse.up();
+  const narrow = await panes.nth(0).boundingBox();
+  const movedRow = await tabRows.nth(1).boundingBox();
+  check(
+    boxes[0].width - narrow.width > 100 &&
+      Math.abs(movedRow.x - (narrow.x + narrow.width)) < 2,
+    'the divider between the sides can be dragged, and the tabs of the right side stay above it',
+    `${boxes[0].width} -> ${narrow.width}, tabs at ${movedRow.x}`,
+  );
+
+  await tabMenu('handler.go', 'Arrange one above the other');
+  await page.waitForFunction(() =>
+    document.querySelector('.editor-sides').classList.contains('down'),
+  );
+  const [upper, lower] = [
+    await panes.nth(0).boundingBox(),
+    await panes.nth(1).boundingBox(),
+  ];
+  await shot('13e-split-down');
+  check(
+    lower.y >= upper.y + upper.height &&
+      Math.abs(lower.width - upper.width) < 1 &&
+      (await tabRows.count()) === 2,
+    'the two sides can be put one above the other',
+    `${JSON.stringify(upper)} ${JSON.stringify(lower)}`,
+  );
+
+  // Opening the folder again shows both sides as they were.
+  const beforeReopening = await sides();
+  await page.locator('[aria-label="Open folder"]').click();
+  await page.locator('.toolbar [aria-label="Back"][disabled]').waitFor();
+  const asBefore = await sidesAre(beforeReopening);
+  await codeIn(1, 1).waitFor();
+  check(
+    asBefore &&
+      (await page.locator('.editor-sides.down').count()) === 1 &&
+      (await panes.count()) === 2,
+    'opening a folder again shows the split it had, with the same tabs on both sides',
+    `${beforeReopening} -> ${await sides()}`,
+  );
+
+  // A tab that is dragged into the row of the other side moves to that side,
+  // to the place the line shows. `past` is how many pixels to the right of
+  // the middle of the tab `other` the pointer goes.
+  const dragAcross = async (name, other, past) => {
+    const from = await fileTab(name).boundingBox();
+    const onto = await fileTab(other).boundingBox();
+    const [fromX, fromY] = [from.x + from.width / 2, from.y + from.height / 2];
+    await page.mouse.move(fromX, fromY);
+    await page.mouse.down();
+    await page.mouse.move(
+      onto.x + onto.width / 2 + past,
+      onto.y + onto.height / 2,
+      { steps: 6 },
+    );
+  };
+  const lineIn = (side) =>
+    tabRows
+      .nth(side)
+      .locator('.file-tab.drop-before .name, .file-tab.drop-after .name')
+      .allTextContents();
+
+  // One side is above the other here, so the pointer goes down.
+  await dragAcross('handler.go', 'limiter.go', -20);
+  const lineBelow = [await lineIn(0), await lineIn(1)].join('|');
+  await shot('13g-drag-across');
+  await page.keyboard.press('Escape');
+  await page.mouse.up();
+  const afterEscape = await sides();
+  await dragAcross('handler.go', 'limiter.go', -20);
+  await page.mouse.up();
+  const draggedDown = await sidesAre('[store.go] | *[handler.go] limiter.go');
+  await codeIn(1, 1).filter({ hasText: 'package orders' }).waitFor();
+  check(
+    lineBelow === '|limiter.go' &&
+      afterEscape === beforeReopening &&
+      draggedDown,
+    'a tab can be dragged into the row of the side below, to the place the line shows, and Escape leaves it where it was',
+    `${lineBelow} ${afterEscape} ${await sides()}`,
+  );
+
+  await tabMenu('handler.go', 'Arrange side by side');
+  await page.waitForFunction(
+    () => !document.querySelector('.editor-sides').classList.contains('down'),
+  );
+  await dragAcross('handler.go', 'store.go', 20);
+  await page.mouse.up();
+  const draggedLeft = await sidesAre('*store.go [handler.go] | [limiter.go]');
+  // The tab of a folder stays on its side.
+  await row('billing').click({ button: 'right' });
+  await menuCommand('Visualise this folder…').click();
+  await page.getByRole('dialog').waitFor();
+  await page.keyboard.press('Escape');
+  await fileTab('billing/').waitFor();
+  await dragAcross('billing/', 'limiter.go', -20);
+  const lineForFolder = (await lineIn(1)).join();
+  await page.mouse.up();
+  const folderStays = !(await namesOf(1)).includes('billing/');
+  await fileTab('billing/').locator('.file-tab-close').click();
+  await fileTab('handler.go').click();
+  const asBeforeFolder = await sidesAre(
+    '*store.go [handler.go] | [limiter.go]',
+  );
+  check(
+    draggedLeft && lineForFolder === '' && folderStays && asBeforeFolder,
+    'a tab can be dragged to the side on the left, and the tab of a folder stays on its side',
+    `${draggedLeft} "${lineForFolder}" ${folderStays} ${await sides()}`,
+  );
+
+  // The last tab of a side is put where it is dropped, and the split ends.
+  // A tab was closed with the pointer above, so its row keeps its widths until
+  // the pointer has left it.
+  await page.mouse.move(700, 500);
+  await page.waitForFunction(() => !document.querySelector('.file-tab.kept'));
+  await tabsAtRest();
+  await dragAcross('limiter.go', 'handler.go', -20);
+  await page.mouse.up();
+  const lastDropped = await sidesAre('*store.go [limiter.go] handler.go');
+  check(
+    lastDropped && (await panes.count()) === 1,
+    'dragging the last tab of a side to the other side puts it there and ends the split',
+    await sides(),
+  );
+  // The sides as they were before the drags.
+  await fileTab('handler.go').click();
+  await tabMenu('limiter.go', 'Split down');
+  await sidesAre('store.go [handler.go] | *[limiter.go]');
+
+  // A side goes away with its last tab.
+  await tabMenu('handler.go', 'Move to the other side');
+  const moved = await sidesAre('[store.go] | *limiter.go [handler.go]');
+  await fileTab('store.go').locator('.file-tab-close').click();
+  const joined = await sidesAre('*limiter.go [handler.go]');
+  check(
+    moved && joined && (await panes.count()) === 1,
+    'a tab can be moved to the other side, and the split ends when a side has no tab left',
+    `${moved} ${await sides()}`,
+  );
+
+  // Two logs that are written to at the same time are both followed, and a
+  // large file is shown by the reader for large files on either side.
+  await page.evaluate(() => {
+    for (const name of ['left.log', 'right.log'])
+      window.__mockSetFile(`logs-split/${name}`, 'first line\n');
+    window.__mockEditFile('logs-split/left.log');
+  });
+  for (const name of ['left.log', 'right.log']) {
+    await page.keyboard.press(`${mod}+p`);
+    await page.getByPlaceholder('Go to file…').fill(`logs-split/${name}`);
+    await page.locator('.quick-row', { hasText: name }).first().waitFor();
+    await page.keyboard.press('Enter');
+    await page.locator('.file-tab.on', { hasText: name }).waitFor();
+    if ((await page.locator('.tab.source-tab.on').count()) === 0)
+      await page.locator('.tab.source-tab').click();
+    await page
+      .getByRole('button', { name: 'Treat this file as a log' })
+      .click();
+    await page.locator('.log-bar').waitFor();
+  }
+  await tabMenu('right.log', 'Split right');
+  await page.waitForFunction(
+    () => document.querySelectorAll('.editor-pane').length === 2,
+  );
+  await fileTab('left.log').click();
+  await page.waitForFunction(
+    () => document.querySelectorAll('.editor-pane .log-bar').length === 2,
+  );
+  await page.evaluate(() => {
+    for (const name of ['left.log', 'right.log']) {
+      window.__mockSetFile(`logs-split/${name}`, `first line\nmore ${name}\n`);
+      window.__mockEditFile(`logs-split/${name}`);
+    }
+  });
+  const grew = await Promise.all(
+    ['left.log', 'right.log'].map((name, side) =>
+      codeIn(side, 2)
+        .filter({ hasText: `more ${name}` })
+        .waitFor({ timeout: 5000 })
+        .then(
+          () => true,
+          () => false,
+        ),
+    ),
+  );
+  const readers = await panes.evaluateAll((all) =>
+    all.map((one) => one.querySelector('[data-reader]')?.dataset.reader),
+  );
+  await shot('13f-split-logs');
+  const follow = await panes
+    .nth(0)
+    .getByRole('button', { name: 'Follow' })
+    .boundingBox();
+  const leftSide = await panes.nth(0).boundingBox();
+  check(
+    leftSide.width < 400 &&
+      follow.x + follow.width <= leftSide.x + leftSide.width,
+    'every control of the log bar can be reached in a narrow side',
+    `${JSON.stringify(follow)} ${JSON.stringify(leftSide)}`,
+  );
+  check(
+    grew.join() === 'true,true' && readers.join() === 'chunks,chunks',
+    'two logs beside each other both show the lines that are added to them',
+    `${grew} ${readers}`,
+  );
+
+  // Back to one tab for the checks that follow.
+  await tabMenu('left.log', 'Join the two sides');
+  await page.waitForFunction(
+    () => document.querySelectorAll('.file-tabs').length === 1,
+  );
+  for (const name of ['left.log', 'right.log']) {
+    await fileTab(name).click();
+    await page
+      .getByRole('button', { name: 'Treat this file as a log' })
+      .click();
+  }
+  await row('store.go').click();
+  await page.locator('.file-tab.on', { hasText: 'store.go' }).waitFor();
+  await tabMenu('store.go', 'Close the other tabs');
+  await page.evaluate(() => {
+    for (const name of ['left.log', 'right.log'])
+      window.__mockDeleteFile(`logs-split/${name}`);
+  });
+  check(
+    (await sides()) === '*[store.go]',
+    'joining the sides puts every tab in one row',
+    await sides(),
+  );
+}
+
 // ---- the context menu of the tree, and copying a path
 // Chromium lets a test read the clipboard once it has been given leave. The
 // other engines do not, so there the toast is the only evidence.
@@ -5327,7 +5915,7 @@ check(
 await row('billing').click({ button: 'right' });
 check(
   (await menuItems()).join('|') ===
-    'Visualise this folder…|Map this folder…|Run a command…|Copy path|Copy relative path|Delete…',
+    'New file…|Visualise this folder…|Map this folder…|Run a command…|Copy path|Copy relative path|Delete…',
   'the menu of a folder has no Animate command',
   (await menuItems()).join('|'),
 );
@@ -8206,6 +8794,54 @@ check(
   );
   await shot('12i-vim-block');
 
+  // `J` joins the line below to the line of the caret. Code that is selected
+  // is removed with Delete in the normal mode too.
+  await type(['g', 'g', '3', 'j']);
+  await page.keyboard.press('Shift+J');
+  await codeIs(tallyWith([[4, 2, 'type Tally struct { count int']]));
+  await blockAt(4, 19);
+  await type(['u']);
+  await codeIs(TALLY);
+  await page.locator('.source-line[data-line="3"] .source-text').click();
+  await page.keyboard.press(`${mod}+a`);
+  await page.keyboard.press('Delete');
+  await codeIs(['']);
+  const emptied = await unsavedTabs();
+  await type(['u']);
+  await codeIs(TALLY);
+  check(
+    emptied === 1 && (await unsavedTabs()) === 0,
+    'with the Vim keys, J joins the line below, and Delete removes the code that is selected',
+  );
+
+  // Counts, text objects, a search in the line and `.`.
+  await type(['g', 'g', '8', 'j', '3', 'd', 'd']);
+  await codeIs(tallyWith([[9, 3]]));
+  await type(['u']);
+  await codeIs(TALLY);
+  await type(['g', 'g', '7', 'j', 'c', 'i', '(']);
+  await page.locator('.source-field').waitFor();
+  await page.keyboard.type('all []int');
+  await page.keyboard.press('Escape');
+  await codeIs(tallyWith([[8, 1, 'func tallyOf(all []int) Tally {']]));
+  await type(['u']);
+  await codeIs(TALLY);
+  await type(['g', 'g', '4', 'j', '>', '>', 'j', '.']);
+  // The file is indented with tabs, so one level is a tab.
+  await codeIs(tallyWith([[5, 2, '\t\tcount int', '\t}']]));
+  await type(['u', 'u']);
+  await codeIs(TALLY);
+  await type(['L']);
+  await blockAt(14, 0);
+  await type(['H']);
+  await blockAt(1, 0);
+  await type(['7', 'j', '0', 'f', '(', '%']);
+  await blockAt(8, 25);
+  check(
+    (await unsavedTabs()) === 0,
+    'with the Vim keys, counts, text objects, f, %, >>, the dot, H and L work, and u takes the changes back',
+  );
+
   // Typing: `cw` changes a word, and Escape leaves the insert mode. No
   // question is asked.
   await type(['g', 'g', '8', 'j', 'w']);
@@ -8507,31 +9143,231 @@ check(
   await page.waitForFunction(() => String(window.getSelection()) === 'count');
   await page.keyboard.type('total');
   await codeIs(tallyWith([[5, 1, '\ttotal int']]));
-  // A drag from line 8 to line 10 selects code of three lines.
-  const from = await page
-    .locator('.source-line[data-line="8"] .source-text')
-    .boundingBox();
-  await page.mouse.move(from.x + 30, from.y + 10);
-  await page.mouse.down();
-  await page.mouse.move(from.x + 60, from.y + 30, { steps: 4 });
-  await page.mouse.move(from.x + 80, from.y + 50, { steps: 4 });
-  await page.mouse.up();
-  const picked = await page.evaluate(
-    () => String(window.getSelection()).length,
-  );
-  await page.keyboard.press('x');
+  await undoAll();
+  await codeIs(TALLY);
+
+  // Keys that change code of several lines that is selected. The drag goes
+  // from one place in the code to another.
+  const pointAt = (line, column) =>
+    page.evaluate(
+      ([line, column]) => {
+        const holder = document.querySelector(
+          `.source-line[data-line="${line}"] .source-text`,
+        );
+        const walker = document.createTreeWalker(holder, NodeFilter.SHOW_TEXT);
+        let before = 0;
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          if (column < before + node.data.length) {
+            const range = new Range();
+            range.setStart(node, column - before);
+            range.setEnd(node, column - before + 1);
+            const box = range.getBoundingClientRect();
+            return { x: box.left + 1, y: box.top + box.height / 2 };
+          }
+          before += node.data.length;
+        }
+        return null;
+      },
+      [line, column],
+    );
+  const dragCode = async (fromLine, fromColumn, toLine, toColumn) => {
+    const start = await pointAt(fromLine, fromColumn);
+    const end = await pointAt(toLine, toColumn);
+    await page.mouse.move(start.x, start.y);
+    await page.mouse.down();
+    await page.mouse.move(end.x, end.y, { steps: 8 });
+    await page.mouse.up();
+    await page.waitForFunction(() => !window.getSelection().isCollapsed);
+  };
+  // TALLY with `text` in the place of the code from column 5 of line 8 up to
+  // column 5 of line 10.
+  const overLines = (text) => {
+    const now = TALLY[7].slice(0, 5) + text + TALLY[9].slice(5);
+    return tallyWith([[8, 3, ...now.split('\n')]]);
+  };
+  const steps = [];
+  await dragCode(8, 5, 10, 5);
   await page.keyboard.press('Backspace');
-  await page.waitForTimeout(150);
-  const afterKeys = (await code()).join('\n');
+  await codeIs(overLines(''));
+  steps.push('Backspace');
+  await page.keyboard.press(`${mod}+z`);
+  await codeIs(TALLY);
+  await dragCode(8, 5, 10, 5);
+  await page.keyboard.press('Delete');
+  await codeIs(overLines(''));
+  steps.push('Delete');
+  await page.keyboard.press(`${mod}+z`);
+  await codeIs(TALLY);
+  // What is typed over the code and after it is taken back with one undo.
+  await dragCode(8, 5, 10, 5);
+  await page.keyboard.type('new');
+  await codeIs(overLines('new'));
+  steps.push('typing');
+  await page.keyboard.press(`${mod}+z`);
+  await codeIs(TALLY);
+  await dragCode(8, 5, 10, 5);
+  await page.keyboard.press('Enter');
+  await codeIs(overLines('\n'));
+  steps.push('Enter');
+  await page.keyboard.press(`${mod}+z`);
+  await codeIs(TALLY);
   check(
-    picked > 20 && afterKeys === tallyWith([[5, 1, '\ttotal int']]).join('\n'),
-    'a character typed over text that is selected in one line takes its place, and a key changes nothing while code of several lines is selected',
-    `${picked} characters selected`,
+    (await unsavedTabs()) === 0,
+    'Backspace, Delete, a character and Enter change code of several lines that is selected, and one undo brings it back',
+    steps.join(),
+  );
+
+  // Cut puts the code on the clipboard, and paste puts text in its place.
+  await page.evaluate(() => {
+    document.addEventListener('copy', (event) => {
+      const { clipboardData } = event;
+      const set = clipboardData.setData.bind(clipboardData);
+      clipboardData.setData = (kind, text) => {
+        window.__cutText = text;
+        return set(kind, text);
+      };
+    });
+  });
+  await dragCode(8, 5, 10, 5);
+  await page.keyboard.press(`${mod}+x`);
+  await codeIs(overLines(''));
+  const cutText = await page.evaluate(() => window.__cutText);
+  await page.keyboard.press(`${mod}+z`);
+  await codeIs(TALLY);
+  await page.evaluate(() => (window.__mockClipboard = 'one\r\ntwo'));
+  await dragCode(8, 5, 10, 5);
+  await page.keyboard.press(`${mod}+v`);
+  await codeIs(overLines('one\ntwo'));
+  await page.keyboard.press(`${mod}+z`);
+  await codeIs(TALLY);
+  const codeThatWasCut = [TALLY[7].slice(5), TALLY[8], TALLY[9].slice(0, 5)];
+  check(
+    cutText === codeThatWasCut.join('\n') && (await unsavedTabs()) === 0,
+    'selected code can be cut, and pasted text takes the place of selected code',
+    JSON.stringify(cutText),
+  );
+
+  // With all the code selected, the keys change the whole file.
+  await clickAt(3, 4);
+  await page.keyboard.press(`${mod}+a`);
+  await page.keyboard.press('Backspace');
+  await codeIs(['']);
+  await page.keyboard.type('fresh');
+  await codeIs(['fresh']);
+  await page.keyboard.press(`${mod}+a`);
+  await page.keyboard.type('x');
+  await codeIs(['x']);
+  await undoAll();
+  await codeIs(TALLY);
+  check(
+    true,
+    'with all the code selected, Backspace empties the file, a character replaces it, and undo brings it back',
   );
   await page.keyboard.press('Escape');
   await clickAt(5, 99);
-  await undoAll();
-  await codeIs(TALLY);
+
+  // Only the lines in view and a few around them are in the page. Code that is
+  // selected while the view scrolls can begin far outside of them, and the
+  // keys still change all of it.
+  {
+    const LONG = Array.from({ length: 400 }, (_, at) => `x${at + 1} := 0`);
+    await page.evaluate(
+      (text) => window.__mockSetFile('edit/long2.go', text),
+      LONG.join('\n') + '\n',
+    );
+    await page.keyboard.press(`${mod}+KeyP`);
+    await page.locator('.dialog.quick .input').fill('edit/long2');
+    await page.locator('.quick-row', { hasText: 'long2.go' }).first().waitFor();
+    await page.keyboard.press('Enter');
+    const codeAt = (line) =>
+      page.locator(`.source-line[data-line="${line}"] .source-text`);
+    const scrollTo = (line) =>
+      page
+        .locator('.source')
+        .evaluate((view, top) => (view.scrollTop = top), (line - 1) * 20);
+    await codeAt(5).filter({ hasText: LONG[4] }).waitFor();
+    // Drags from the start of line 5 while the wheel scrolls, and releases the
+    // pointer at the start of a line about 200 lines below. Returns that line.
+    const dragFar = async () => {
+      await scrollTo(1);
+      await codeAt(5).waitFor();
+      const start = await codeAt(5).boundingBox();
+      const [x, y] = [start.x + 1, start.y + 10];
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x, y + 60, { steps: 3 });
+      for (let step = 0; step < 10; step++) {
+        await page.mouse.wheel(0, 400);
+        await page.waitForTimeout(30);
+        await page.mouse.move(x, y + 60 + (step % 2));
+      }
+      await page.waitForTimeout(100);
+      const line = await page.evaluate(
+        ([x, y]) =>
+          Number(
+            document.elementFromPoint(x, y).closest('.source-line').dataset
+              .line,
+          ),
+        [x, y + 61],
+      );
+      await page.mouse.up();
+      return line;
+    };
+    const last = await dragFar();
+    await page.keyboard.press('Delete');
+    await codeAt(5)
+      .filter({ hasText: LONG[last - 1] })
+      .waitFor();
+    const lastLeft = 400 - (last - 5);
+    await scrollTo(400);
+    await codeAt(lastLeft).waitFor();
+    const isLastLine = (await codeAt(lastLeft + 1).count()) === 0;
+    await page.keyboard.press(`${mod}+z`);
+    await scrollTo(400);
+    await codeAt(400).waitFor();
+
+    // The code is copied as a whole, and is seen to be selected again when the
+    // user scrolls back to where the selection began.
+    const copiedTo = await dragFar();
+    await page.evaluate(() => (window.__cutText = null));
+    await page.keyboard.press(`${mod}+c`);
+    const copied = await page.evaluate(() => window.__cutText);
+    await scrollTo(1);
+    await codeAt(5).waitFor();
+    await page.waitForFunction(() => {
+      const { anchorNode } = window.getSelection();
+      const row = anchorNode?.parentElement?.closest('.source-line');
+      return row?.dataset.line === '5';
+    });
+    check(
+      last > 150 &&
+        isLastLine &&
+        copied === LONG.slice(4, copiedTo - 1).join('\n') + '\n',
+      'code that is selected while the view scrolls is deleted and copied from where the selection began',
+      `${last} ${isLastLine} ${copiedTo} ${copied?.length}`,
+    );
+
+    // All the code stays selected while the user scrolls.
+    await codeAt(3).click();
+    await page.keyboard.press(`${mod}+a`);
+    await scrollTo(300);
+    await codeAt(300).waitFor();
+    await page.waitForTimeout(100);
+    const inView = await page.evaluate(() => String(window.getSelection()));
+    await page.keyboard.press('Backspace');
+    await codeIs(['']);
+    await page.keyboard.press(`${mod}+z`);
+    await codeAt(1).filter({ hasText: LONG[0] }).waitFor();
+    check(
+      inView.includes('x300 := 0') && (await unsavedTabs()) === 0,
+      'all the code stays selected while the user scrolls, and Backspace removes all of it',
+      `${inView.length}`,
+    );
+    await page.getByRole('button', { name: 'Close long2.go' }).click();
+    await openTally();
+    await codeIs(TALLY);
+    await clickAt(5, 99);
+  }
 
   // What the view shows about a line follows the line. A line is added at
   // the top, so every line of the saved file is one line further down.
@@ -13063,6 +13899,33 @@ check(
 // folder again here, because the in-memory backend always picks that folder.
 // Opening a folder empties the list of places the user has been, so the Back
 // button is disabled once the folder has been opened again.
+// The first tab is dragged to the end before that, because the order the user
+// gave the tabs is remembered as well. There are more tabs here than fit in
+// the row, so the drag rests at the right end of the row until the row has
+// scrolled to its last tab.
+const tabsBeforeDrag = await tabNames();
+{
+  const strip = page.locator('.file-tabs');
+  await strip.evaluate((el) => (el.scrollLeft = 0));
+  const box = await strip.boundingBox();
+  const first = await page.locator('.file-tab').first().boundingBox();
+  const y = first.y + first.height / 2;
+  await page.mouse.move(first.x + first.width / 2, y);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width - 4, y, { steps: 6 });
+  await page.waitForFunction(() => {
+    const el = document.querySelector('.file-tabs');
+    return el.scrollLeft >= el.scrollWidth - el.clientWidth - 1;
+  });
+  await page.mouse.up();
+  await tabsAtRest();
+}
+check(
+  (await tabNames()).join() ===
+    [...tabsBeforeDrag.slice(1), tabsBeforeDrag[0]].join(),
+  'the first tab is at the end of the row after it was dragged there',
+  `${tabsBeforeDrag.join()} -> ${(await tabNames()).join()}`,
+);
 const tabsBeforeReopening = (await tabNames()).join();
 const shownBeforeReopening = await page
   .locator('.file-tab.on .name')
@@ -13236,8 +14099,17 @@ const words = async (locator) =>
   await shot('16-ask-note');
 
   // A second question in the same discussion, which also flags a part.
-  await question.fill('Is there a flag worth raising?');
-  await question.press(`${mod}+Enter`);
+  // Shift with Enter starts a new line and sends nothing. Enter sends.
+  await question.fill('Is there a flag');
+  await question.press('Shift+Enter');
+  await question.pressSequentially('worth raising?');
+  check(
+    (await question.inputValue()) === 'Is there a flag\nworth raising?' &&
+      (await ask.locator('.ask-q').count()) === 1,
+    'Shift with Enter starts a new line in a question and does not send it',
+    await question.inputValue(),
+  );
+  await question.press('Enter');
   await ask.locator('.ask-note.flag').waitFor();
   const second = await page.evaluate(() => window.__mockLastAsk);
   check(

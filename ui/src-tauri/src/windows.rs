@@ -87,10 +87,10 @@ pub struct WindowState {
     /// shows the welcome screen.
     pub workspace: RwLock<Option<Arc<Workspace>>>,
     pub watcher: Mutex<Option<DirWatcher>>,
-    /// The log file the source view follows, by its path inside the
-    /// workspace, and the thread that looks at it. `None` while no file is
-    /// followed (see `file_watch`).
-    pub followed: Mutex<Option<(String, FilePoll)>>,
+    /// The log files the source view follows, each by its path inside the
+    /// workspace with the thread that looks at it. It has two files while
+    /// both sides of a split editor area show a log (see `file_watch`).
+    pub followed: Mutex<Vec<(String, FilePoll)>>,
     /// The commands whose output is written to a file for the log view
     /// (see `logs::log_command_start`). They are stopped when another
     /// folder is opened in the window, when the folder is closed, when the
@@ -131,7 +131,7 @@ impl WindowState {
             order,
             workspace: RwLock::new(None),
             watcher: Mutex::new(None),
-            followed: Mutex::new(None),
+            followed: Mutex::new(Vec::new()),
             commands: Arc::new(Commands::default()),
             terminals: Terminals::default(),
             nav: nav::NavState::default(),
@@ -216,10 +216,10 @@ impl WindowState {
             .watcher
             .lock()
             .expect("the watcher lock is not poisoned") = None;
-        *self
-            .followed
+        self.followed
             .lock()
-            .expect("the followed file lock is not poisoned") = None;
+            .expect("the followed file lock is not poisoned")
+            .clear();
         *self.formatters.lock().expect("the lock is not poisoned") = None;
         *self
             .workspace

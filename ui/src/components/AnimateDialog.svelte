@@ -4,6 +4,7 @@
   import { api, type Suggestion } from '$lib/ipc';
   import { orderOf } from '$lib/companions';
   import { scopeTitle } from '$lib/discuss';
+  import { sendOnEnter } from '$lib/send-key';
   import { app, FILM_SECONDS } from '$lib/state/app.svelte';
   import IgnoreDialog from './IgnoreDialog.svelte';
   import JobEstimate from './JobEstimate.svelte';
@@ -360,7 +361,8 @@
   );
 
   function start() {
-    if (!ask || tooMany) return;
+    const noAgent = !app.activeAgent;
+    if (!ask || tooMany || loading || noAgent) return;
     if (app.settings && length !== app.settings.filmLength)
       app.saveSettings({ ...app.settings, filmLength: length });
     app.startJob({
@@ -372,13 +374,6 @@
       scope: ask.scope,
       thread: ask.thread,
     });
-  }
-
-  function onKey(event: KeyboardEvent) {
-    if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
-      event.preventDefault();
-      start();
-    }
   }
 
   const LENGTHS: [keyof typeof FILM_SECONDS, string][] = [
@@ -506,7 +501,7 @@
           class="input"
           rows="3"
           bind:value={text}
-          onkeydown={onKey}
+          onkeydown={(event) => sendOnEnter(event, start)}
           placeholder="For example: follow one order from Submit to the store, and show what happens when the limit is hit"
         ></textarea>
       </div>

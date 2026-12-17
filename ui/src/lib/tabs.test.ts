@@ -3,12 +3,15 @@ import {
   absolutePath,
   labelsOf,
   sharedColour,
+  sideOf,
   tabsOfSession,
   withArtifactIds,
   withColour,
   withColours,
+  withMoved,
   withOpened,
   withoutClosed,
+  withSide,
   type OpenFile,
 } from './tabs';
 
@@ -202,6 +205,82 @@ describe('sharedColour', () => {
 
   it('is undefined when no tab has one of the paths', () => {
     expect(sharedColour(files, new Set(['gone.go']))).toBeUndefined();
+  });
+});
+
+describe('withMoved', () => {
+  const files = [tab('a.go'), tab('b.go'), tab('c.go'), tab('d.go')];
+
+  it('puts the tab in front of the tab at the index', () => {
+    expect(paths(withMoved(files, 'd.go', 1))).toEqual([
+      'a.go',
+      'd.go',
+      'b.go',
+      'c.go',
+    ]);
+    expect(paths(withMoved(files, 'a.go', 2))).toEqual([
+      'b.go',
+      'a.go',
+      'c.go',
+      'd.go',
+    ]);
+  });
+
+  it('puts the tab at the end for the number of tabs', () => {
+    expect(paths(withMoved(files, 'a.go', 4))).toEqual([
+      'b.go',
+      'c.go',
+      'd.go',
+      'a.go',
+    ]);
+  });
+
+  it('keeps the view, the line and the colour of the tab', () => {
+    const marked: OpenFile = {
+      path: 'x.go',
+      view: 'source',
+      line: 12,
+      colour: 'green',
+    };
+    expect(withMoved([...files, marked], 'x.go', 0)[0]).toEqual(marked);
+  });
+
+  it('changes nothing when the tab would stay where it is', () => {
+    expect(withMoved(files, 'b.go', 1)).toBe(files);
+    expect(withMoved(files, 'b.go', 2)).toBe(files);
+  });
+
+  it('changes nothing for a path that is not open', () => {
+    expect(withMoved(files, 'gone.go', 0)).toBe(files);
+  });
+});
+
+describe('withSide', () => {
+  const beside = (path: string): OpenFile => ({ ...tab(path), side: 1 });
+  const files = [tab('a.go'), beside('x.go'), tab('b.go'), beside('y.go')];
+  const rowOf = (list: OpenFile[], side: 0 | 1) =>
+    paths(list.filter((file) => sideOf(file) === side));
+
+  it('puts the tab in front of the tab at the index of the other side', () => {
+    const moved = withSide(files, 'a.go', 1, 1);
+    expect(rowOf(moved, 1)).toEqual(['x.go', 'a.go', 'y.go']);
+    expect(rowOf(moved, 0)).toEqual(['b.go']);
+    const back = withSide(files, 'y.go', 0, 0);
+    expect(rowOf(back, 0)).toEqual(['y.go', 'a.go', 'b.go']);
+    expect(back.find((file) => file.path === 'y.go')).toEqual(tab('y.go'));
+  });
+
+  it('puts the tab at the end of the side without an index', () => {
+    expect(rowOf(withSide(files, 'a.go', 1), 1)).toEqual([
+      'x.go',
+      'y.go',
+      'a.go',
+    ]);
+    expect(rowOf(withSide(files, 'a.go', 1, 2), 1)).toEqual([
+      'x.go',
+      'y.go',
+      'a.go',
+    ]);
   });
 });
 

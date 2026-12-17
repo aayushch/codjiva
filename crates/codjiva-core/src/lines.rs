@@ -1166,9 +1166,9 @@ pub struct FileMaps {
     last_search: AtomicU64,
     /// Counts the bytes that are read from files with the maps made here.
     read: Arc<AtomicU64>,
-    /// The file whose map is never dropped to make room for another (see
+    /// The files whose maps are never dropped to make room for another (see
     /// [`FileMaps::pin`]).
-    pinned: Mutex<Option<PathBuf>>,
+    pinned: Mutex<Vec<PathBuf>>,
 }
 
 impl Default for FileMaps {
@@ -1195,37 +1195,39 @@ impl FileMaps {
             finds: Mutex::new(Vec::new()),
             last_search: AtomicU64::new(0),
             read: Arc::default(),
-            pinned: Mutex::new(None),
+            pinned: Mutex::new(Vec::new()),
         }
     }
 
-    /// Names the file whose map is kept however many other files are
-    /// mapped after it, or `None` for no such file. The app names the log
-    /// file that is on screen, so that following it never maps it again
-    /// from its start.
-    pub fn pin(&self, path: Option<&Path>) {
-        *self.pinned.lock().expect("the pin lock is not poisoned") =
-            path.map(Path::to_path_buf);
+    /// Names the files whose maps are kept however many other files are
+    /// mapped after them. The app names the log files that are on screen, so
+    /// that following them never maps them again from their start.
+    pub fn pin(&self, paths: Vec<PathBuf>) {
+        *self.pinned.lock().expect("the pin lock is not poisoned") = paths;
+    }
+
+    /// The files that [`FileMaps::pin`] named last.
+    pub fn pinned(&self) -> Vec<PathBuf> {
+        self.pinned
+            .lock()
+            .expect("the pin lock is not poisoned")
+            .clone()
     }
 
     /// Keeps `map` as the map of the file at `path`, in place of the one
     /// that was kept for it. When more than [`KEPT_MAPS`] maps are kept,
     /// the one that was used longest ago is dropped, unless it is the map
-    /// of the pinned file. The results of the searches that were made in
+    /// of a pinned file. The results of the searches that were made in
     /// the file with another stamp are dropped.
     fn keep(&self, path: &Path, map: &Arc<FileMap>) {
-        let pinned = self
-            .pinned
-            .lock()
-            .expect("the pin lock is not poisoned")
-            .clone();
+        let pinned = self.pinned();
         let mut kept = self.kept.lock().expect("the map lock is not poisoned");
         kept.retain(|(of, _)| of != path);
         kept.push((path.to_path_buf(), map.clone()));
         if kept.len() > KEPT_MAPS {
             let oldest = kept
                 .iter()
-                .position(|(of, _)| Some(of) != pinned.as_ref())
+                .position(|(of, _)| !pinned.contains(of))
                 .unwrap_or(0);
             kept.remove(oldest);
         }
@@ -1804,7 +1806,7 @@ mod tests {
         let maps = FileMaps::default();
         let (log, other) = (file("the.log"), file("other.txt"));
         let stamps = [&log, &other].map(|path| maps.of(path).unwrap().stamp());
-        maps.pin(Some(&log));
+        maps.pin(vec![log.clone()]);
         for at in 0..KEPT_MAPS + 2 {
             maps.of(&file(&format!("{at}.txt"))).unwrap();
         }

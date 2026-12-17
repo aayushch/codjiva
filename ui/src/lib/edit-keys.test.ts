@@ -373,6 +373,189 @@ describe('keys that are not a whole command', () => {
   });
 });
 
+describe('J', () => {
+  it('joins the line below with one space and puts the caret there', () => {
+    expect(after('a|b\n\t  cd\nef', 'J')).toBe('ab| cd\nef');
+    expect(after('|ab\ncd\nef', 'J J')).toBe('ab cd| ef');
+  });
+
+  it('leaves the space out where Vim does', () => {
+    expect(after('|ab \ncd', 'J')).toBe('ab |cd');
+    expect(after('|f(a\n  )', 'J')).toBe('f(a|)');
+    expect(after('|\ncd', 'J')).toBe('|cd');
+    expect(after('|ab\n\ncd', 'J')).toBe('a|b\ncd');
+  });
+
+  it('does nothing on the last line, and u takes it back', () => {
+    expect(after('ab\n|cd', 'J')).toBe('ab\n|cd');
+    expect(after('a|b\ncd', 'J u')).toBe('a|b\ncd');
+  });
+});
+
+// What each command leaves was compared with Vim 9.1. In the keys, a space
+// divides two keys and "_" is the space key. Keys behind "Esc" in the same
+// entry are typed before it.
+describe('commands with a count, an operator or a character', () => {
+  const run = (text: string, keys: string, typed = '') => {
+    const editor = editorOf(text);
+    let count = '';
+    for (const key of keys.split(' ')) {
+      const isCount = /^[1-9]$/.test(key) && !editor.pending;
+      if (isCount) count += key;
+      else {
+        editor.key(key === '_' ? ' ' : key, false, count);
+        count = '';
+      }
+    }
+    if (editor.mode === 'insert') {
+      type(editor, typed);
+      editor.escape();
+    }
+    return { editor, text: shown(editor) };
+  };
+
+  it.each([
+    // Counts.
+    ['|a\nb\nc\nd', '3 d d', '|d'],
+    ['a|bcdef', '3 x', 'a|ef'],
+    ['|a b c d e', '2 d 2 w', '|e'],
+    ['|a\nb\nc', '3 J', 'a b| c'],
+    ['a\n|b', '2 d d', 'a\n|b'],
+    // One key.
+    ['ab|cd', 'D', 'a|b'],
+    ['ab|cd', 'X', 'a|cd'],
+    ['a|bcd', '2 r x', 'ax|xd'],
+    ['a|bc', '5 r x', 'a|bc'],
+    ['|aBc', '3 ~', 'Ab|C'],
+    // Operators with motions.
+    ['|one two', 'd e', '| two'],
+    ['one |two', 'd b', '|two'],
+    ['on|e two', 'd 0', '|e two'],
+    ['a\n|b\nc\nd', 'd j', 'a\n|d'],
+    ['a\nb\n|c\nd', 'd k', 'a\n|d'],
+    ['  |a\nb\n\nc', 'd }', '|\nc'],
+    // Finding a character.
+    ['|a, b, c', 'f ,', 'a|, b, c'],
+    ['|a, b, c', '2 f ,', 'a, b|, c'],
+    ['|a, b, c', 't , ;', 'a, |b, c'],
+    ['|a, b, c', 'd t b', '|b, c'],
+    ['a, b, |c', 'F , ;', 'a|, b, c'],
+    ['|a, b, c', 'f , ; ,', 'a|, b, c'],
+    ['|abc', 'f x', '|abc'],
+    // Brackets and empty lines.
+    ['f|(a(b))', '%', 'f(a(b)|)'],
+    ['f(a(b)|)', '%', 'f|(a(b))'],
+    ['x |f(\na)', 'd %', 'x| '],
+    ['|a\nb\n\nc', '}', 'a\nb\n|\nc'],
+    ['a\n\nb\n|c', '{', 'a\n|\nb\nc'],
+    // Words that only white space divides.
+    ['|a.b-c d', 'W', 'a.b-c |d'],
+    ['a.b-c |d', 'B', '|a.b-c d'],
+    ['|a.b-c d', 'E', 'a.b-|c d'],
+    // Text objects.
+    ['x = "o|ne two" + 1', 'd i "', 'x = "|" + 1'],
+    ['|x = "one" + 1', 'd a "', 'x = |+ 1'],
+    ['f(a, |b, c)', 'd i (', 'f(|)'],
+    ['f(a, |b, c)', 'd a b', '|f'],
+    ['f(a[|1], b)', 'd i [', 'f(a[|], b)'],
+    ['if {\n  a|b\n  c\n}', 'd i {', 'if {\n|}'],
+    ['one |two three', 'd a w', 'one |three'],
+    ['  |one', 'd a w', ' | '],
+    // Indentation.
+    ['|a\n\nb', '3 > >', '  |a\n\n  b'],
+    ['  |a\n\tb\nc', '3 < <', '|a\nb\nc'],
+  ])('%j with %s gives %j', (before, keys, after) => {
+    expect(run(before, keys).text).toBe(after);
+  });
+
+  it.each([
+    ['ab|cd', 'C', 'x', 'ab|x'],
+    ['a|bc', 's', 'x', 'a|xc'],
+    ['  o|ne\ntwo', 'S', 'x', '  |x\ntwo'],
+    ['  o|ne\ntwo\nthree', '2 c c', 'x', '  |x\nthree'],
+    ['|one, two', 'c t ,', 'x', '|x, two'],
+    ['|one two three', '2 c w', 'x', '|x three'],
+    ['f("|a b")', 'c i "', 'x', 'f("|x")'],
+    ['if {\n  a|b\n  c\n}', 'c i {', 'x', 'if {\n  |x\n}'],
+    ['|b', '3 i', 'a', 'aa|ab'],
+    ['|a', '2 o', 'b', 'a\nb\n|b'],
+  ])('%j with %s and typing %j gives %j', (before, keys, typed, after) => {
+    const made = run(before, keys, typed);
+    expect(made.text).toBe(after);
+    press(made.editor, 'u');
+    expect(made.editor.buffer.lines.join('\n')).toBe(before.replace('|', ''));
+  });
+
+  it('copies without changing the text', () => {
+    const { editor, text } = run('f(a, |b)\nc', 'y i (');
+    expect(text).toBe('f(|a, b)\nc');
+    expect(editor.register).toEqual({ text: 'a, b', linewise: false });
+    press(editor, 'Y');
+    expect(editor.register).toEqual({ text: 'f(a, b)', linewise: true });
+    expect(run('|a\nb\nc', '2 y y').editor.register?.text).toBe('a\nb');
+    const put = run('|a\nb', '2 y y').editor;
+    press(put, 'p');
+    expect(shown(put)).toBe('a\n|a\nb\nb');
+  });
+
+  it('makes the last change again with a dot', () => {
+    const { editor } = run('|one one one', 'c w', 'two');
+    press(editor, 'w . w .');
+    expect(shown(editor)).toBe('two two tw|o');
+    const lines = run('|a\nb\nc\nd', 'd d').editor;
+    press(lines, '.');
+    expect(shown(lines)).toBe('|c\nd');
+    // A command that found nothing is not repeated.
+    press(lines, 'd f x .');
+    expect(shown(lines)).toBe('|d');
+  });
+});
+
+describe('replacing selected code', () => {
+  const from = { line: 0, col: 1 };
+  const to = { line: 2, col: 1 };
+
+  it('removes the code of several lines as one step', () => {
+    const editor = editorOf('|abc\ndef\nghi', false);
+    editor.replaceRange(from, to, '');
+    expect(shown(editor)).toBe('a|hi');
+    editor.undo();
+    expect(editor.buffer.lines).toEqual(['abc', 'def', 'ghi']);
+    editor.redo();
+    expect(shown(editor)).toBe('a|hi');
+  });
+
+  it('puts text of several lines in its place', () => {
+    const editor = editorOf('|abc\ndef\nghi', false);
+    editor.replaceRange(from, to, 'X\nY');
+    expect(shown(editor)).toBe('aX\nY|hi');
+  });
+
+  it('keeps what is typed over it and after it as one step', () => {
+    const editor = editorOf('|abc\ndef\nghi', false);
+    editor.replaceRange(from, to, 'x', true);
+    type(editor, 'yz');
+    expect(shown(editor)).toBe('axyz|hi');
+    editor.undo();
+    expect(editor.buffer.lines).toEqual(['abc', 'def', 'ghi']);
+  });
+
+  it('brings a file of very many lines back', () => {
+    // More lines than WebKit takes as arguments of one call.
+    const lines = Array.from({ length: 200_000 }, (_, at) => `l${at}`);
+    const editor = new Editor(new EditBuffer(lines.join('\n'), 10), false, {
+      line: 0,
+      col: 0,
+    });
+    const end = { line: lines.length - 1, col: lines.at(-1)!.length };
+    editor.replaceRange({ line: 0, col: 0 }, end, '');
+    expect(editor.buffer.lines).toEqual(['']);
+    editor.undo();
+    expect(editor.buffer.lines.length).toBe(lines.length);
+    expect(editor.buffer.lines.at(-1)).toBe('l199999');
+  });
+});
+
 describe('the keys of the text field', () => {
   it('divides a line on Enter and keeps the indentation', () => {
     const editor = editorOf('  if a:|b', false);

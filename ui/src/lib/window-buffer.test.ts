@@ -254,6 +254,74 @@ describe('WindowBuffer', () => {
     expect(pieces.untouched).toBe(true);
   });
 
+  it('replaces text over any number of lines without reading them', () => {
+    const { buffer, editor, pieces, saved } = open(numbered(5000), 10, false);
+    const before = written(pieces, saved);
+    // The lines in the middle are not in memory.
+    for (let line = 1000; line < 4000; line++) saved.missing.add(line);
+    const first = saved.lines[9];
+    const last = saved.lines[4499];
+    const caret = buffer.replaceText(
+      editor.pos,
+      { line: 9, col: 2 },
+      { line: 4499, col: 3 },
+      'new\nend',
+      false,
+    );
+    expect(caret && caret.line + buffer.first).toBe(10);
+    expect(pieces.count).toBe(5000 - 4491 + 2);
+    saved.missing.clear();
+    const now = written(pieces, saved).split('\n');
+    expect(now.slice(9, 11)).toEqual([
+      first.slice(0, 2) + 'new',
+      'end' + last.slice(3),
+    ]);
+    editor.place(caret!);
+    editor.undo();
+    expect(written(pieces, saved)).toBe(before);
+    expect(buffer.dirty).toBe(false);
+  });
+
+  it('removes the whole text and brings it back', () => {
+    const { buffer, editor, pieces, saved } = open(numbered(5000), 0, false);
+    const before = written(pieces, saved);
+    saved.missing.add(5000);
+    const end = { line: 4999, col: Infinity };
+    const start = { line: 0, col: 0 };
+    expect(buffer.replaceText(editor.pos, start, end, '', false)).toEqual(
+      start,
+    );
+    expect(pieces.count).toBe(1);
+    expect(buffer.lines).toEqual(['']);
+    saved.missing.clear();
+    editor.undo();
+    expect(written(pieces, saved)).toBe(before);
+  });
+
+  it('keeps what is typed over selected code as one step', () => {
+    const { buffer, editor, pieces, saved } = open(numbered(100), 5, false);
+    const before = written(pieces, saved);
+    const from = { line: 5, col: 0 };
+    const to = { line: 8, col: 1 };
+    editor.place(buffer.replaceText(editor.pos, from, to, 'x', true)!);
+    const { col } = editor.pos;
+    const line = buffer.lines[editor.pos.line];
+    editor.setLine(line.slice(0, col) + 'y' + line.slice(col), col + 1);
+    expect(written(pieces, saved).split('\n')[5]).toMatch(/^xy/);
+    editor.undo();
+    expect(written(pieces, saved)).toBe(before);
+  });
+
+  it('does not replace a part of a line that cannot be changed', () => {
+    const { buffer, editor, pieces, saved } = open(numbered(100), 5, false);
+    saved.cut.add(9);
+    const from = { line: 5, col: 0 };
+    const to = { line: 8, col: 1 };
+    expect(buffer.replaceText(editor.pos, from, to, '', false)).toBeNull();
+    expect(buffer.refused).toBe(true);
+    expect(pieces.untouched).toBe(true);
+  });
+
   it('holds pasted text of many lines as pieces', () => {
     const { buffer, editor, pieces, saved } = open(numbered(1000), 500, false);
     const pasted = Array.from({ length: 20_000 }, (_, at) => `p${at}`);

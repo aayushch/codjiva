@@ -1,5 +1,6 @@
 <script lang="ts">
   import { api, type ArtifactPorts, type Join } from '$lib/ipc';
+  import { sendOnEnter } from '$lib/send-key';
   import { app, FILM_SECONDS } from '$lib/state/app.svelte';
   import JobEstimate from './JobEstimate.svelte';
 
@@ -161,7 +162,8 @@
   );
 
   function start() {
-    if (!chosen.length) return;
+    const noAgent = !app.activeAgent;
+    if (!chosen.length || noAgent) return;
     app.startJob(
       {
         kind: 'compose',
@@ -292,6 +294,7 @@
           class="input"
           rows="2"
           bind:value={text}
+          onkeydown={(event) => sendOnEnter(event, start)}
           placeholder="For example: follow one order from the handler to the file on disk"
         ></textarea>
       </div>

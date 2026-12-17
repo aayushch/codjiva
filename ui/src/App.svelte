@@ -1,8 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { isStepped, showsFilm } from '$lib/artifacts';
-  import { api, inDesktopApp } from '$lib/ipc';
-  import { fileKey, largeFiles } from '$lib/large-files.svelte';
+  import { inDesktopApp } from '$lib/ipc';
   import { applyTheme, onSystemThemeChange } from '$lib/theme';
   import { marginColumnOf, tabSizeOf } from '$lib/whitespace';
   import {
@@ -16,6 +14,8 @@
   import { search } from '$lib/state/search.svelte';
   import { discuss } from '$lib/state/discuss.svelte';
   import { updater } from '$lib/state/updater.svelte';
+  import type { Pane } from '$lib/state/pane.svelte';
+  import type { Side } from '$lib/tabs';
   import {
     app,
     DOCK_HEIGHT,
@@ -40,10 +40,9 @@
   import LogMergeDialog from './components/LogMergeDialog.svelte';
   import ContextMenu from './components/ContextMenu.svelte';
   import InspectPopover from './components/InspectPopover.svelte';
-  import EditorEmpty from './components/EditorEmpty.svelte';
+  import EditorPane from './components/EditorPane.svelte';
   import FileTabs from './components/FileTabs.svelte';
   import FileTree from './components/FileTree.svelte';
-  import FilmPlayer from './components/FilmPlayer.svelte';
   import GitignorePrompt from './components/GitignorePrompt.svelte';
   import Icon from './components/Icon.svelte';
   import Inspector from './components/Inspector.svelte';
@@ -56,18 +55,14 @@
   import SearchPanel from './components/SearchPanel.svelte';
   import Settings from './components/Settings.svelte';
   import SourcePanel from './components/SourcePanel.svelte';
-  import LargeSourceView from './components/LargeSourceView.svelte';
-  import SourceView from './components/SourceView.svelte';
   import Splitter from './components/Splitter.svelte';
   import TitleBar from './components/TitleBar.svelte';
   import TrailDialog from './components/TrailDialog.svelte';
   import TrailPanel from './components/TrailPanel.svelte';
   import Toasts from './components/Toasts.svelte';
   import Toolbar from './components/Toolbar.svelte';
-  import DiffView from './components/DiffView.svelte';
-  import PreviewView from './components/PreviewView.svelte';
+  import NewFileDialog from './components/NewFileDialog.svelte';
   import PromptDialog from './components/PromptDialog.svelte';
-  import VisualFrame from './components/VisualFrame.svelte';
   import Welcome from './components/Welcome.svelte';
 
   $effect(() => {
@@ -187,9 +182,8 @@
     if (!branches.branchQuery.trim()) return '';
     return `${matchingBranches(branches.list, branches.branchQuery).length}`;
   });
-  const showArtifact = $derived(app.artifactShown);
   const hasInspector = $derived(
-    (showArtifact || app.sourceShown) && !app.theater,
+    (app.artifactShown || app.sourceShown) && !app.theater,
   );
   const showInspector = $derived(hasInspector && app.inspectorOpen);
   let windowWidth = $state(window.innerWidth);
@@ -217,14 +211,17 @@
     void app.workspace?.root;
     discuss.reload();
   });
-  // `app.sourceRefresh` changes when a file on screen changed on disk. That
-  // file is the selected file, or the file a change tab on screen compares
-  // with. `discuss.filesChanged` reads the discussions again if one of
-  // them is about a part of such a file.
+  // `sourceRefresh` of a side changes when its file changed on disk. That
+  // file is the selected file of the side, or the file a change tab on screen
+  // compares with. `discuss.filesChanged` reads the discussions again if one
+  // of them is about a part of such a file.
   $effect(() => {
-    void app.sourceRefresh;
+    void app.panes.map((pane) => pane.sourceRefresh);
     untrack(() =>
-      discuss.filesChanged([app.selected, app.selectedChange?.file.new?.path]),
+      discuss.filesChanged([
+        ...app.panes.map((pane) => pane.selected),
+        app.selectedChange?.file.new?.path,
+      ]),
     );
   });
 
@@ -293,6 +290,32 @@
   // so that it keeps its width when the inspector appears or goes away. The
   // welcome screen has none.
   const showToolbar = $derived(!!app.workspace);
+  // The sides of the editor area: one, or two while it is split.
+  const shownSides = $derived.by(() => {
+    const [first, second] = app.panes;
+    const one: { pane: Pane; side: Side }[] = [{ pane: first, side: 0 }];
+    if (!app.split) return one;
+    return [...one, { pane: second, side: 1 as const }];
+  });
+  // How much of the editor area a side takes, as a share of 100. One side
+  // alone takes all of it.
+  function growOf(side: Side): number {
+    if (!app.splitShown) return 1;
+    if (side === 0) return app.splitShare;
+    return 100 - app.splitShare;
+  }
+  let sides: HTMLDivElement | undefined = $state();
+  // The share of the first side when a drag of the divider began.
+  let shareAtDragStart = 0;
+  // `moved` is how far right or down the pointer is from where the drag of
+  // the divider began.
+  function dragSides(moved: number) {
+    if (!sides) return;
+    let room = sides.clientWidth;
+    if (app.split === 'down') room = sides.clientHeight - FILE_TABS_HEIGHT;
+    if (room > 0) app.setSplitShare(shareAtDragStart + (moved / room) * 100);
+  }
+
   // The row of file tabs is above the toolbar while a workspace is open and
   // at least one file, folder or pipeline has a tab. Full screen hides it.
   const showFileTabs = $derived(
@@ -872,7 +895,14 @@
     </div>
   {/if}
 
-  {#if showFileTabs}<FileTabs />{/if}
+  {#if showFileTabs}
+    <!-- The tabs of the side on the right are beside those of the side on
+         the left. Their row begins where that side begins. -->
+    <div class="tab-row" style:--split-share={app.splitShare / 100}>
+      <FileTabs side={0} />
+      {#if app.split === 'right'}<FileTabs side={1} />{/if}
+    </div>
+  {/if}
   {#if showToolbar}<Toolbar />{/if}
 
   <main class="main">
@@ -881,84 +911,38 @@
            when it last stopped, so the welcome screen waits for that. -->
       {#if !app.starting}<Welcome />{/if}
     {:else}
-      {#if !app.selected}
-        <div class="canvas">
-          <div class="empty">
-            <div class="card">
-              <div class="path">
-                Select a file in the explorer to see what Codjiva can draw from
-                it.
-              </div>
-            </div>
-          </div>
-        </div>
-      {:else if app.selectedChange}
-        {#key app.selectedChange.key}
-          <DiffView
-            relPath={app.selectedChange.file.path}
-            refresh={app.sourceRefresh}
-            entry={app.selectedChange}
-          />
-        {/key}
-      {:else if app.tab === 'source' && !app.selectedPipelineId && !app.spotlight}
-        {#if app.diffing}
-          <DiffView relPath={app.selected} refresh={app.sourceRefresh} />
-        {:else if app.rendered}
-          <PreviewView
-            relPath={app.selected}
-            kind={app.rendered}
-            refresh={app.sourceRefresh}
-          />
-        {:else if app.isLog(app.selected) || largeFiles.has(fileKey(app.workspace?.root ?? '', app.selected))}
-          <LargeSourceView
-            relPath={app.selected}
-            line={app.sourceLine}
-            span={app.sourceSpan}
-            top={app.resumeSourceAt}
-            reveal={app.sourceReveal}
-            refresh={app.sourceRefresh}
-            log={app.isLog(app.selected)}
-          />
-        {:else}
-          <SourceView
-            relPath={app.selected}
-            line={app.sourceLine}
-            span={app.sourceSpan}
-            top={app.resumeSourceAt}
-            reveal={app.sourceReveal}
-            refresh={app.sourceRefresh}
-          />
-        {/if}
-      {:else if showArtifact && app.currentArtifact}
-        {#key `${app.currentArtifact.id}/${app.shownVersion}`}
-          {#if showsFilm(app.currentArtifact)}
-            <FilmPlayer
-              src={api.artifactUrl(
-                `artifact/${app.currentArtifact.id}/${app.shownVersion}`,
-              ) + '?embed=1'}
-              title={app.currentArtifact.title}
-              artifactId={app.currentArtifact.id}
-              feedback
-            />
-          {:else}
-            <VisualFrame
-              src={api.artifactUrl(
-                `artifact/${app.currentArtifact.id}/${app.shownVersion}`,
-              ) + '?embed=1'}
-              title={app.currentArtifact.title}
-              steps={isStepped(app.currentArtifact.kind)}
-              fullScreen
-              artifactId={app.currentArtifact.id}
-              onselect={(nodeId) => (app.selectedNode = nodeId)}
-              onnote={(_id, open) => {
-                if (open) app.inspectorTab = 'ask';
-              }}
-            />
+      <!-- The sides of the editor area. While the focused side shows
+           something that fills the editor area, the other side is not
+           rendered, but the row of tabs above the lower side stays, so that
+           its tabs can be reached. -->
+      <div
+        class="editor-sides"
+        class:split={app.splitShown}
+        class:down={app.split === 'down'}
+        bind:this={sides}
+      >
+        {#each shownSides as { pane, side } (pane)}
+          {#if side === 1 && app.split === 'down'}
+            <FileTabs side={1} />
           {/if}
-        {/key}
-      {:else}
-        <div class="canvas"><EditorEmpty /></div>
-      {/if}
+          {#if side === 1 && app.splitShown}
+            <div class="sides-edge" class:level={app.split === 'down'}>
+              <Splitter
+                axis={app.split === 'down' ? 'y' : 'x'}
+                label="Resize the two sides of the editor"
+                onstart={() => (shareAtDragStart = app.splitShare)}
+                ondrag={dragSides}
+                onend={() => app.splitResized()}
+              />
+            </div>
+          {/if}
+          {#if !app.split || app.splitShown || pane === app.pane}
+            <div class="editor-side" style:flex-grow={growOf(side)}>
+              <EditorPane {pane} {side} />
+            </div>
+          {/if}
+        {/each}
+      </div>
     {/if}
   </main>
 
@@ -1009,6 +993,7 @@
 {#if app.dialog === 'animate'}<AnimateDialog />{/if}
 {#if app.dialog === 'outline'}<OutlineDialog />{/if}
 {#if app.dialog === 'compose'}<ComposeDialog />{/if}
+{#if app.dialog === 'newfile'}<NewFileDialog />{/if}
 {#if app.dialog === 'prompt'}<PromptDialog />{/if}
 {#if app.logDialog?.kind === 'command'}
   <LogCommandDialog

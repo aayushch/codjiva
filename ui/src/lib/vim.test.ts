@@ -102,4 +102,21 @@ describe('vimKey', () => {
       line: 1234567,
     });
   });
+
+  it('gives the digits in front of a key of the editor on to it', () => {
+    const first = vimKey(NO_KEYS, '3');
+    expect(vimKey(first.pending, 'd')).toEqual({
+      pending: NO_KEYS,
+      command: null,
+      used: false,
+      count: '3',
+    });
+  });
+
+  it('goes to the first, the middle and the last line in view', () => {
+    const at = (key: string) => vimKey(NO_KEYS, key).command;
+    expect(at('H')).toEqual({ kind: 'inView', at: 'top' });
+    expect(at('M')).toEqual({ kind: 'inView', at: 'middle' });
+    expect(at('L')).toEqual({ kind: 'inView', at: 'bottom' });
+  });
 });

@@ -31,6 +31,7 @@ mod windows;
 use codjiva_core::edit::{self, LineBreak, Piece, Saved};
 use codjiva_core::error::{AppError, Result};
 use codjiva_core::lines::{ChunkMatches, FileChunk, FindSummary, LinesInfo};
+use codjiva_core::log_kept::LOGS_ON_SCREEN;
 use codjiva_core::names;
 use codjiva_core::poll::{FilePoll, Seen, POLL_EVERY};
 use codjiva_core::relocate::{self, Relocated};
@@ -181,9 +182,10 @@ async fn workspace_open(
                 windows::tell(&emitter, &label, logs::WATCHES_CHANGED, found);
             }
         });
-        *win.followed
+        win.followed
             .lock()
-            .expect("the followed file lock is not poisoned") = None;
+            .expect("the followed files lock is not poisoned")
+            .clear();
         *win.watcher
             .lock()
             .expect("the watcher lock is not poisoned") = Some(watcher);
@@ -216,9 +218,10 @@ async fn workspace_close(window: WebviewWindow) -> Result<()> {
         *win.watcher
             .lock()
             .expect("the watcher lock is not poisoned") = None;
-        *win.followed
+        win.followed
             .lock()
-            .expect("the followed file lock is not poisoned") = None;
+            .expect("the followed files lock is not poisoned")
+            .clear();
         *win.workspace
             .write()
             .expect("the workspace lock is not poisoned") = None;
@@ -449,14 +452,17 @@ struct FileChanged {
     gone: bool,
 }
 
-/// With `on` true, starts to follow the log file at `rel_path`, in place
-/// of the file that was followed before. With `on` false, stops following
-/// that file, and does nothing when another file is followed.
+/// With `on` true, starts to follow the log file at `rel_path`. With `on`
+/// false, stops following it, and does nothing when it is not followed.
 ///
-/// The app looks at the size of the followed file and at the time of its
-/// last change every `POLL_EVERY`, and sends the event `file-changed` when
-/// either is another one. The interface then asks `file_follow` what
-/// happened to the file.
+/// At most `LOGS_ON_SCREEN` files are followed, one for each side of a split
+/// editor area. When another one is added, the file that was added first is
+/// no longer followed.
+///
+/// The app looks at the size of a followed file and at the time of its last
+/// change every `POLL_EVERY`, and sends the event `file-changed` when either
+/// is another one. The interface then asks `file_follow` what happened to the
+/// file.
 #[tauri::command]
 async fn file_watch(
     rel_path: String,
@@ -468,28 +474,28 @@ async fn file_watch(
         let mut followed = win
             .followed
             .lock()
-            .expect("the followed file lock is not poisoned");
-        if !on {
-            if followed.as_ref().is_some_and(|(of, _)| *of == rel_path) {
-                *followed = None;
-                workspace.pin_lines(None)?;
+            .expect("the followed files lock is not poisoned");
+        followed.retain(|(of, _)| *of != rel_path);
+        if on {
+            let path = workspace.resolve(&rel_path)?;
+            let named = rel_path.clone();
+            let emitter = app.clone();
+            let label = win.label.clone();
+            let poll = FilePoll::start(path, POLL_EVERY, move |seen| {
+                let changed = FileChanged {
+                    rel_path: named.clone(),
+                    gone: seen == Seen::Gone,
+                };
+                windows::tell(&emitter, &label, "file-changed", changed);
+            });
+            followed.push((rel_path, poll));
+            if followed.len() > LOGS_ON_SCREEN {
+                followed.remove(0);
             }
-            return Ok(());
         }
-        workspace.pin_lines(Some(&rel_path))?;
-        let path = workspace.resolve(&rel_path)?;
-        let named = rel_path.clone();
-        let emitter = app.clone();
-        let label = win.label.clone();
-        let poll = FilePoll::start(path, POLL_EVERY, move |seen| {
-            let changed = FileChanged {
-                rel_path: named.clone(),
-                gone: seen == Seen::Gone,
-            };
-            windows::tell(&emitter, &label, "file-changed", changed);
-        });
-        *followed = Some((rel_path, poll));
-        Ok(())
+        let on_screen: Vec<&str> =
+            followed.iter().map(|(of, _)| of.as_str()).collect();
+        workspace.pin_lines(&on_screen)
     })
     .await
 }
@@ -835,6 +841,20 @@ async fn reveal(rel_path: String, window: WebviewWindow) -> Result<()> {
     .await
 }
 
+/// Makes an empty file called `name` in the folder `dir` of the workspace, on
+/// a thread of its own, and returns its path. `dir` is empty for the
+/// workspace folder itself. Nothing is overwritten (see
+/// `Workspace::create_file`).
+#[tauri::command]
+async fn file_create(
+    dir: String,
+    name: String,
+    window: WebviewWindow,
+) -> Result<String> {
+    off_thread(window, move |workspace| workspace.create_file(&dir, &name))
+        .await
+}
+
 /// What `entry_move` answers with.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1044,6 +1064,7 @@ pub fn run() {
             settings_set,
             open_external,
             reveal,
+            file_create,
             entry_move,
             entry_trash,
             jobs::agents_detect,

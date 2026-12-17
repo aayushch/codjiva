@@ -135,16 +135,30 @@ export class LargeEdit {
   //   - The text cannot be changed now (`open`).
   //   - The lines around that line are not in memory. They are asked
   //     for, and a later key finds them.
-  editorAt(index: number, col: number): Editor<WindowBuffer> | null {
+  // `reach` is how many lines above and below that line the key needs.
+  editorAt(index: number, col: number, reach = 0): Editor<WindowBuffer> | null {
     if (!this.open) return null;
-    if (!this.buffer.ensure(index)) {
-      void this.want(...this.buffer.range(index));
+    if (!this.buffer.ensure(index, reach)) {
+      void this.want(...this.buffer.range(index, reach));
       return null;
     }
     const line = index - this.buffer.first;
     const at = this.editor.pos;
     if (at.line !== line || at.col !== col) this.editor.place({ line, col });
     return this.editor;
+  }
+
+  // Puts `text` in the place of the text from `from` up to `to`, which are
+  // places in the whole text (see `WindowBuffer.replaceText`). Returns false
+  // when nothing was changed.
+  replaceText(from: Pos, to: Pos, text: string, typed: boolean): boolean {
+    if (!this.open) return false;
+    const { buffer, editor } = this;
+    const caret = buffer.replaceText(editor.pos, from, to, text, typed);
+    if (!caret) return false;
+    editor.place(caret);
+    this.sync();
+    return true;
   }
 
   // Where the caret of the editor is in the whole text. After an undo or a

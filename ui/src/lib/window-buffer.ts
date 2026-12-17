@@ -68,7 +68,7 @@ const NOT_TEXT = '�';
 
 // One change: at the index `at` of the whole text, the lines of the pieces
 // `before` were replaced with the lines of the pieces `after`. `was` is
-// the text the replaced lines had.
+// the text the replaced lines had. It is empty for a change of `replaceText`.
 type Change = {
   at: number;
   before: Piece[];
@@ -140,20 +140,46 @@ export class WindowBuffer implements LineBuffer {
     return this.text;
   }
 
+  // True when the window holds the whole text.
+  get hasAll(): boolean {
+    return this.text.length === this.pieces.count;
+  }
+
   // The indexes in the whole text of the first line a window around the
-  // line with the index `index` holds, and of the line after its last.
-  range(index: number): [number, number] {
+  // line with the index `index` holds, and of the line after its last. `reach`
+  // is how many lines above and below that line a key needs at least.
+  range(index: number, reach = 0): [number, number] {
+    const radius = Math.max(WINDOW_RADIUS, reach);
     return [
-      Math.max(0, index - WINDOW_RADIUS),
-      Math.min(this.pieces.count, index + WINDOW_RADIUS + 1),
+      Math.max(0, index - radius),
+      Math.min(this.pieces.count, index + radius + 1),
     ];
+  }
+
+  // The line at position `i` of `piece`: its text, its line break, and
+  // whether it cannot be changed (see `locked`). Null while the line is not
+  // in memory.
+  private read(
+    piece: Piece,
+    i: number,
+  ): { text: string; eol: Eol; locked: boolean } | null {
+    if (piece.kind === 'text')
+      return { text: piece.text[i], eol: piece.eols[i], locked: false };
+    const saved = piece.first + i;
+    const line = this.saved.textOf(saved + 1);
+    const ending = this.saved.endingOf(saved);
+    if (line === undefined || ending == null) return null;
+    const locked = this.saved.isCut(saved + 1) || line.includes(NOT_TEXT);
+    if (ending === 'crlf')
+      return { text: line.slice(0, -1), eol: '\r\n', locked };
+    return { text: line, eol: ending === 'lf' ? '\n' : this.eol, locked };
   }
 
   // Makes the window around the line with the index `index`. Returns
   // false, and leaves the window as it is, when a line it needs is not in
   // memory.
-  private make(index: number): boolean {
-    const [first, last] = this.range(index);
+  private make(index: number, reach = 0): boolean {
+    const [first, last] = this.range(index, reach);
     const text: string[] = [];
     const eols: Eol[] = [];
     const locked: boolean[] = [];
@@ -161,22 +187,11 @@ export class WindowBuffer implements LineBuffer {
       const from = Math.max(first, start) - start;
       const to = Math.min(last, start + piece.count) - start;
       for (let i = from; i < to; i++) {
-        if (piece.kind === 'text') {
-          text.push(piece.text[i]);
-          eols.push(piece.eols[i]);
-          locked.push(false);
-          continue;
-        }
-        const saved = piece.first + i;
-        const line = this.saved.textOf(saved + 1);
-        const ending = this.saved.endingOf(saved);
-        if (line === undefined || ending == null) return false;
-        const windows = ending === 'crlf';
-        text.push(windows ? line.slice(0, -1) : line);
-        if (windows) eols.push('\r\n');
-        else if (ending === 'lf') eols.push('\n');
-        else eols.push(this.eol);
-        locked.push(this.saved.isCut(saved + 1) || line.includes(NOT_TEXT));
+        const line = this.read(piece, i);
+        if (!line) return false;
+        text.push(line.text);
+        eols.push(line.eol);
+        locked.push(line.locked);
       }
     }
     this.text = text;
@@ -194,18 +209,19 @@ export class WindowBuffer implements LineBuffer {
   // window that has become long is made again as well.
   // Returns false when the window is not right and could not be made,
   // because a line it needs is not in memory. `first` can be another
-  // number afterwards.
-  ensure(index: number): boolean {
+  // number afterwards. `reach` is how many lines above and below that line the
+  // key needs, when that is more than WINDOW_MARGIN.
+  ensure(index: number, reach = 0): boolean {
     const end = this.first + this.text.length;
-    const roomAbove = this.first === 0 || index - this.first >= WINDOW_MARGIN;
-    const roomBelow =
-      end >= this.pieces.count || end - 1 - index >= WINDOW_MARGIN;
+    const margin = Math.max(WINDOW_MARGIN, reach);
+    const roomAbove = this.first === 0 || index - this.first >= margin;
+    const roomBelow = end >= this.pieces.count || end - 1 - index >= margin;
     // Lines that are typed or pasted make the window longer. It is made
     // again once it holds twice the lines it is made with.
     const small = this.text.length <= 2 * (2 * WINDOW_RADIUS + 1);
     const inside = index >= this.first && index < end;
     if (this.ready && inside && roomAbove && roomBelow && small) return true;
-    return this.make(index);
+    return this.make(index, reach);
   }
 
   // True when the line with the index `index` of the whole text is in the
@@ -328,10 +344,93 @@ export class WindowBuffer implements LineBuffer {
       this.onChange?.(only.at, lines, lines);
       return;
     }
-    step.after = this.whole(after);
+    this.close(step, this.whole(after));
+  }
+
+  // Keeps `step` as the step that is undone next. `after` is where the caret
+  // is after it, as a place in the whole text.
+  private close(step: Step, after: Pos) {
+    step.after = after;
     this.done.push(step);
     this.undone = [];
     if (this.done.length > this.stepsKept) this.dropped = this.done.shift()!.id;
+  }
+
+  // Puts `text` in the place of the text from `from` up to `to`, for a key
+  // that changes selected code. The selection can reach over any number of
+  // lines, for example over the whole file, so the two places are places in
+  // the whole text and the change is made in the pieces. Only the first and
+  // the last of the replaced lines are read, for the parts of them that stay.
+  // A `to.col` of infinity stands for the end of the last line, which is then
+  // not read.
+  //
+  // `at` is where the caret is now, as a place of the window. With `typed`
+  // true, what is typed afterwards belongs to the same step of undo.
+  //
+  // Returns where the caret goes, as `undo` does. Returns null when nothing
+  // was changed, because a line whose part stays is not in memory, or cannot
+  // be changed. `refused` is true in the second case.
+  replaceText(
+    at: Pos,
+    from: Pos,
+    to: Pos,
+    text: string,
+    typed: boolean,
+  ): Pos | null {
+    const lineAt = (index: number) => {
+      const found = this.pieces.at(index);
+      return found && this.read(found.piece, found.within);
+    };
+    const first = lineAt(from.line);
+    const last = lineAt(to.line);
+    const keepsHead = from.col > 0;
+    const keepsTail = Number.isFinite(to.col);
+    if ((keepsHead && !first) || (keepsTail && !last)) return null;
+    const cannotChange =
+      (keepsHead && first?.locked) || (keepsTail && last?.locked);
+    if (cannotChange) {
+      this.refused = true;
+      return null;
+    }
+    const head = keepsHead ? first!.text.slice(0, from.col) : '';
+    const tail = keepsTail ? last!.text.slice(to.col) : '';
+    const lines = text.split(/\r?\n/);
+    lines[0] = head + lines[0];
+    const end = lines.length - 1;
+    const caret = { line: from.line + end, col: lines[end].length };
+    lines[end] += tail;
+
+    // The first new line takes the place of the first replaced line. Its line
+    // break is also that of the new lines after it, and the last new line has
+    // the line break of the last replaced line.
+    const eol = first?.eol ?? this.eol;
+    const eols = lines.map((_, i) => (i === end ? (last?.eol ?? eol) : eol));
+    const origin = this.pieces.savedLine(from.line + 1) ?? 0;
+    const origins = lines.map((_, i) => (i === 0 ? origin : 0));
+    const after: Piece[] = [];
+    for (let i = 0; i < lines.length; i += PIECE_LINES)
+      after.push(
+        textPiece(
+          lines.slice(i, i + PIECE_LINES),
+          eols.slice(i, i + PIECE_LINES),
+          origins.slice(i, i + PIECE_LINES),
+        ),
+      );
+
+    this.finish(at);
+    this.start(at);
+    const step = this.open!;
+    const count = to.line - from.line + 1;
+    const before = this.pieces.splice(from.line, count, after);
+    // The text of the replaced lines is not kept in `was`, because most of
+    // them may not be in memory. `before` brings them back.
+    step.changes.push({ at: from.line, before, after, was: [] });
+    if (!typed) {
+      this.open = null;
+      this.close(step, caret);
+    }
+    this.onChange?.(from.line, count, lines.length);
+    return this.moved(caret);
   }
 
   // True when the lines `change` left have the text of the lines it

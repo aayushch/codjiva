@@ -8,6 +8,7 @@
   } from '$lib/discuss';
   import type { AskAbout, VisualNode } from '$lib/ipc';
   import { kindWord, showsFilm } from '$lib/artifacts';
+  import { sendOnEnter } from '$lib/send-key';
   import { formatTime } from '$lib/tree';
   import { app } from '$lib/state/app.svelte';
   import { discuss } from '$lib/state/discuss.svelte';
@@ -144,16 +145,10 @@
 
   function send() {
     const text = discuss.drafts[key] ?? '';
-    if (!text.trim() || pending || busy) return;
+    const noAgent = !app.activeAgent;
+    if (!text.trim() || discuss.pending || busy || noAgent) return;
     discuss.ask(target, text, about);
     onasked();
-  }
-
-  function onKey(event: KeyboardEvent) {
-    if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
-      event.preventDefault();
-      send();
-    }
   }
 
   // What a note is on, for the user: the name of its part, or the moment of
@@ -407,7 +402,7 @@
       rows="2"
       bind:this={box}
       bind:value={discuss.drafts[key]}
-      onkeydown={onKey}
+      onkeydown={(event) => sendOnEnter(event, send)}
       aria-label="Question"
       placeholder={artifact
         ? isFilm

@@ -382,11 +382,11 @@ class Lsp {
   // that a view which asked about a file asks again.
   private count = $state(0);
   private listening = false;
-  // What `show` was last called with, while that file is on screen. A
-  // file can be shown before the servers are known. It is opened when
-  // they are (see `relink`).
-  private screen: { path: string; source: LspSource; tail: boolean } | null =
-    null;
+  // What `show` was last called with for each file that is on screen, by the
+  // path of the file. Two files are on screen while the editor area is
+  // split. A file can be shown before the servers are known. It is opened
+  // when they are (see `relink`).
+  private screen = new Map<string, { source: LspSource; tail: boolean }>();
 
   // Starts listening to the core. Called once, when the app starts.
   async init() {
@@ -401,7 +401,7 @@ class Lsp {
   async reset(open: boolean) {
     for (const doc of this.docs.values()) doc.link = 'refused';
     this.docs.clear();
-    this.screen = null;
+    this.screen.clear();
     this.count++;
     this.servers = [];
     if (!open) return;
@@ -443,9 +443,8 @@ class Lsp {
   // A file the core refused is not asked for again, so that a refusal
   // does not lead to the same question forever.
   private relink() {
-    const screen = this.screen;
-    if (screen && !this.docs.has(screen.path))
-      this.show(screen.path, screen.source, screen.tail);
+    for (const [path, { source, tail }] of [...this.screen])
+      if (!this.docs.has(path)) this.show(path, source, tail);
     for (const doc of this.docs.values()) {
       const server = this.servers.find((one) => one.family === doc.family);
       if (!server || doc.link === 'opening' || doc.link === 'refused') continue;
@@ -468,7 +467,7 @@ class Lsp {
   //   - A file a server knows with the lines of another `source` gets
   //     the whole text of this one.
   show(path: string, source: LspSource, tail: boolean) {
-    this.screen = { path, source, tail };
+    this.screen.set(path, { source, tail });
     let doc = this.docs.get(path);
     if (!doc) {
       const server = this.serverOf(path);
@@ -493,7 +492,7 @@ class Lsp {
   // keeps the file, so that what it says about other files fits the text
   // the user will see again.
   hide(path: string, unsaved: boolean) {
-    if (this.screen?.path === path) this.screen = null;
+    this.screen.delete(path);
     const doc = this.docs.get(path);
     if (!doc) return;
     doc.onScreen = false;

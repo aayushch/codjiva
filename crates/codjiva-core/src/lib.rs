@@ -23,6 +23,7 @@ pub mod jobs;
 pub mod lang;
 pub mod lines;
 pub mod log_info;
+pub mod log_kept;
 pub mod log_watch;
 pub mod logs;
 pub mod lsp;

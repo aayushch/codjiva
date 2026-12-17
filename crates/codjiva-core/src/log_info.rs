@@ -225,13 +225,21 @@ struct KeptFields {
     tallies: Vec<Tally>,
 }
 
-/// What the info panel of the log view keeps in the core.
+/// What the info panel of the log view keeps in the core for a file (see
+/// `log_kept.rs`).
 #[derive(Default)]
 pub struct InfoState {
     fields: Mutex<Option<KeptFields>>,
     /// The number of the reading that was started last (see
     /// `Workspace::log_fields`).
     ticket: AtomicU64,
+}
+
+impl InfoState {
+    /// Stops the reading that is running.
+    pub(crate) fn stop(&self) {
+        self.ticket.store(u64::MAX, Ordering::SeqCst);
+    }
 }
 
 fn no_record() -> AppError {
@@ -350,9 +358,10 @@ impl Workspace {
         ticket: u64,
     ) -> Result<LogFields> {
         let path = self.resolve(rel)?;
-        self.info.ticket.fetch_max(ticket, Ordering::SeqCst);
+        let state = self.log_kept(&path);
+        state.info.ticket.fetch_max(ticket, Ordering::SeqCst);
         let map = self.map_for(&path, stamp)?;
-        let mut kept = self.info.fields.lock().expect("the lock is whole");
+        let mut kept = state.info.fields.lock().expect("the lock is whole");
         let same = kept.as_ref().is_some_and(|kept| {
             kept.path == path
                 && kept.stamp == map.stamp()
@@ -371,7 +380,7 @@ impl Workspace {
             });
         }
         let fields = kept.as_mut().expect("the fields were just kept");
-        let superseded = || self.info.ticket.load(Ordering::SeqCst) > ticket;
+        let superseded = || state.info.ticket.load(Ordering::SeqCst) > ticket;
         let to = map.whole_lines();
         let counted = count_lines(
             &map,

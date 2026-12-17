@@ -1,12 +1,13 @@
-//! Moving a file or a folder of the workspace into another folder of the
-//! workspace, and naming the file or folder that is to go to the trash of
-//! the operating system.
+//! Making a new file in a folder of the workspace, moving a file or a folder
+//! of the workspace into another folder of the workspace, and naming the
+//! file or folder that is to go to the trash of the operating system.
 //!
 //! The paths these functions take are paths inside the workspace, written
 //! with forward slashes. A slash at the end of a path, which the interface
 //! writes after the path of a folder, is ignored.
 
 use std::fs;
+use std::io::ErrorKind;
 use std::path::PathBuf;
 
 use crate::error::{AppError, Result};
@@ -17,7 +18,57 @@ fn trimmed(rel: &str) -> &str {
     rel.trim_end_matches('/')
 }
 
+/// True when `name` can be the name of one file. A name that contains a
+/// separator of the operating system would be a path. On Windows a colon
+/// names a hidden part of another file (an alternate data stream), so a name
+/// with a colon would not make the file the user asked for.
+fn is_file_name(name: &str) -> bool {
+    let is_folder = name.is_empty() || name == "." || name == "..";
+    let is_path = name.chars().any(std::path::is_separator);
+    let names_a_stream = cfg!(windows) && name.contains(':');
+    !is_folder && !is_path && !names_a_stream
+}
+
 impl Workspace {
+    /// Makes an empty file called `name` in the folder `dir` and returns its
+    /// path. An empty `dir` is the workspace folder itself.
+    ///
+    /// Nothing is overwritten.
+    ///   - When `dir` already has a file or folder of that name, this fails
+    ///     with the code `exists`.
+    ///   - When `name` is not the name of one file, for example because it
+    ///     contains a slash, this fails with the code `bad_name`.
+    ///   - When there is no folder `dir`, this fails with the code
+    ///     `not_found`.
+    pub fn create_file(&self, dir: &str, name: &str) -> Result<String> {
+        let dir = trimmed(dir);
+        if !is_file_name(name) {
+            return Err(AppError::new(
+                "bad_name",
+                format!("“{name}” cannot be the name of a file."),
+            ));
+        }
+        let folder = self.resolve(dir)?;
+        let created = match dir {
+            "" => name.to_string(),
+            dir => format!("{dir}/{name}"),
+        };
+        // `create_new` fails when the name is taken, also by a symbolic link
+        // whose target is gone.
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(folder.join(name))
+            .map_err(|e| match e.kind() {
+                ErrorKind::AlreadyExists => AppError::new(
+                    "exists",
+                    format!("{created} already exists."),
+                ),
+                _ => AppError::io("create that file", e),
+            })?;
+        Ok(created)
+    }
+
     /// Moves the file or folder `rel` into the folder `to_dir` and returns
     /// the path it has afterwards. An empty `to_dir` is the workspace
     /// folder itself. A folder is moved with everything in it.
@@ -113,6 +164,53 @@ mod tests {
         fs::write(dir.path().join("notes.md"), "notes\n").unwrap();
         let ws = Workspace::open(dir.path()).unwrap();
         (dir, ws)
+    }
+
+    #[test]
+    fn a_new_file_is_empty_and_is_made_in_the_folder() {
+        let (dir, ws) = workspace();
+        assert_eq!(
+            ws.create_file("src/orders/", "store.go").unwrap(),
+            "src/orders/store.go"
+        );
+        assert_eq!(
+            fs::read(dir.path().join("src/orders/store.go")).unwrap(),
+            b""
+        );
+        assert_eq!(ws.create_file("", "go.mod").unwrap(), "go.mod");
+        assert!(dir.path().join("go.mod").is_file());
+    }
+
+    #[test]
+    fn a_new_file_does_not_replace_what_has_its_name() {
+        let (dir, ws) = workspace();
+        let refused = ws.create_file("", "notes.md").unwrap_err();
+        assert_eq!(refused.code, "exists");
+        assert_eq!(
+            fs::read_to_string(dir.path().join("notes.md")).unwrap(),
+            "notes\n"
+        );
+        assert_eq!(ws.create_file("", "docs").unwrap_err().code, "exists");
+    }
+
+    #[test]
+    fn a_new_file_needs_a_name_and_a_folder_inside_the_workspace() {
+        let (_dir, ws) = workspace();
+        for name in ["", ".", "..", "a/b.go", "../b.go"] {
+            assert_eq!(
+                ws.create_file("docs", name).unwrap_err().code,
+                "bad_name",
+                "{name}"
+            );
+        }
+        assert_eq!(
+            ws.create_file("../elsewhere", "a.go").unwrap_err().code,
+            "outside_workspace"
+        );
+        assert_eq!(
+            ws.create_file("gone", "a.go").unwrap_err().code,
+            "not_found"
+        );
     }
 
     #[test]

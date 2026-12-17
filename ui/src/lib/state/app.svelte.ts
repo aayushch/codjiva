@@ -1,6 +1,7 @@
 // The interface's state: what is open, what is selected and which panels are
 // showing. One instance, `app`, is shared by every component.
 
+import { tick } from 'svelte';
 import {
   api,
   type AgentInfo,
@@ -32,6 +33,7 @@ import {
   type Relocated,
   type ChangeLines,
   type Scope,
+  type SessionSplit,
   type Settings,
   type SyntaxInfo,
   type TreeEntry,
@@ -84,6 +86,7 @@ import { edits, type EditFile } from './edits.svelte';
 import { formats } from './format.svelte';
 import { lsp } from './lsp.svelte';
 import type { LargeEdit } from './large-edit.svelte';
+import { Pane } from './pane.svelte';
 import { search } from './search.svelte';
 import { terminals } from './terminals.svelte';
 import { watches } from './watches.svelte';
@@ -96,13 +99,19 @@ import {
 } from '$lib/jobs';
 import {
   absolutePath,
+  hasSourceView,
+  sideOf,
   tabsOfSession,
   withArtifactIds,
   withColour,
   withColours,
+  withMoved,
   withOpened,
   withoutClosed,
+  withoutSides,
+  withSide,
   type OpenFile,
+  type Side,
   type TabColour,
 } from '$lib/tabs';
 import {
@@ -117,6 +126,9 @@ import {
 // What the editor area can show for a file or a folder: its visual, its
 // film, its step-through, one of the four views, or its source.
 export type ViewTab = 'visual' | 'film' | 'steps' | ViewName | 'source';
+// Where the second side of a split editor area is: to the right of the first
+// one, or below it.
+export type SplitWay = 'right' | 'down';
 export type Dialog =
   | null
   | 'quickopen'
@@ -128,6 +140,7 @@ export type Dialog =
   | 'animate'
   | 'outline'
   | 'compose'
+  | 'newfile'
   | 'prompt';
 // A question with a few answers, which PromptDialog.svelte shows (see
 // `AppState.choose`). `id` of the answer the user picked is what `choose`
@@ -253,6 +266,10 @@ export const DOCK_HEIGHT_FILM = 272 + DOCK_TABS_HEIGHT;
 // always left for the editor area above it.
 export const DOCK_MIN = 120;
 export const EDITOR_MIN = 160;
+// The least share each side of a split editor area has, in percent. A side
+// then keeps room for its line numbers and some code in a window of the usual
+// width.
+const SPLIT_LEAST = 20;
 
 // What the instructions dialog is asking about: which kind of job, which
 // file, and the text to start from.
@@ -393,54 +410,107 @@ class AppState {
   expanded = $state<Record<string, boolean>>({});
   rows = $derived(flattenTree(this.children, this.expanded));
 
-  // The selected file's path, and what is known about it once it has been read.
-  // A folder can be selected too, to make a visual of the whole folder. Its
-  // path ends with a slash, and what is known about it is in `folderInfo`
-  // instead.
-  selected = $state<string | null>(null);
-  fileInfo = $state<FileInfo | null>(null);
-  folderInfo = $state<FolderInfo | null>(null);
+  // The sides of the editor area. It has one side until the user splits it
+  // with the context menu of a file tab, and two from then on.
+  //
+  //   - `split` says where the second side is, or is null while there is
+  //     one side.
+  //   - `panes` holds what each side shows (see pane.svelte.ts). The second
+  //     one is empty while there is one side.
+  //   - `focusedSide` is the side the user works in. The toolbar, the panel
+  //     on the right and every command are about the file of that side. A
+  //     click in a side or on one of its tabs gives it the focus.
+  //   - `splitShare` is the share of the first side, in percent.
+  //
+  // Every file tab belongs to one side (`OpenFile.side`), so a file is never
+  // on both. When a side has lost its last tab, the split ends.
+  //
+  // Only the text of files, and their preview, can be beside each other.
+  // While the focused side shows anything else, such as a blueprint, a film,
+  // the changes of a file or a folder, it fills the editor area
+  // (`splitShown` is false). The other side is back on screen when the
+  // focused side shows text again or when the other side gets the focus.
+  split = $state<SplitWay | null>(null);
+  panes = $state.raw<[Pane, Pane]>([new Pane(), new Pane()]);
+  focusedSide = $state<Side>(0);
+  splitShare = $state(50);
+  get pane(): Pane {
+    return this.panes[this.focusedSide];
+  }
+  splitShown = $derived(!!this.split && this.showsText(this.pane));
+
+  // True while the side `pane` shows the text of a file or its preview.
+  showsText(pane: Pane): boolean {
+    const path = pane.selected;
+    if (!path || pane.tab !== 'source' || !hasSourceView(path)) return false;
+    if (pane === this.pane && this.spotlight) return false;
+    const showsChanges = this.gitRepo && !!this.diffs[path] && !isPicture(path);
+    return !showsChanges;
+  }
+
+  // What the focused side shows and where the user is in it. The fields are
+  // described in pane.svelte.ts.
+  get selected() {
+    return this.pane.selected;
+  }
+  set selected(path: string | null) {
+    this.pane.selected = path;
+  }
+  get fileInfo() {
+    return this.pane.fileInfo;
+  }
+  set fileInfo(info: FileInfo | null) {
+    this.pane.fileInfo = info;
+  }
+  get folderInfo() {
+    return this.pane.folderInfo;
+  }
+  set folderInfo(info: FolderInfo | null) {
+    this.pane.folderInfo = info;
+  }
+  get tab() {
+    return this.pane.tab;
+  }
+  set tab(tab: ViewTab) {
+    this.pane.tab = tab;
+  }
+  get sourceLine() {
+    return this.pane.sourceLine;
+  }
+  set sourceLine(line: number | null) {
+    this.pane.sourceLine = line;
+  }
+  get sourceSpan() {
+    return this.pane.sourceSpan;
+  }
+  set sourceSpan(span: NavSpan | null) {
+    this.pane.sourceSpan = span;
+  }
+  get sourceReveal() {
+    return this.pane.sourceReveal;
+  }
+  set sourceReveal(count: number) {
+    this.pane.sourceReveal = count;
+  }
+  get sourceTop() {
+    return this.pane.sourceTop;
+  }
+  get sourceFocus() {
+    return this.pane.sourceFocus;
+  }
+  get sourceRefresh() {
+    return this.pane.sourceRefresh;
+  }
+  set sourceRefresh(count: number) {
+    this.pane.sourceRefresh = count;
+  }
+  get resumeSourceAt() {
+    return this.pane.resumeSourceAt;
+  }
+  set resumeSourceAt(line: number | null) {
+    this.pane.resumeSourceAt = line;
+  }
   selectedIsFolder = $derived(!!this.selected?.endsWith('/'));
-  tab = $state<ViewTab>('visual');
-  // The line the source viewer scrolls to and highlights, when a code reference
-  // was followed. The highlight is drawn only while `jumpShown` is true. The
-  // line itself is kept after the highlight is gone, because a file tab,
-  // Back and Forward, and the key that goes to the next bookmark use it as
-  // the place the user is at in the file.
-  sourceLine = $state<number | null>(null);
-  // The characters of `sourceLine` that the source viewer marks, when what was
-  // followed leads to a name and not only to a line.
-  sourceSpan = $state<NavSpan | null>(null);
-  // How many times the source viewer has been asked to show `sourceLine`. The
-  // viewer scrolls to the line whenever this number changes, so that going to
-  // the same line twice scrolls there twice.
-  sourceReveal = $state(0);
-  // The number `sourceReveal` had when the user last clicked in the code or
-  // pressed a key there (`forgetJump`). It is -1 before the first time.
-  private sourceSeen = $state(-1);
-  // True while the source viewer draws the highlight of `sourceLine` and
-  // the mark on `sourceSpan`: from a jump to a line until the user clicks
-  // in the code or presses a key there. The highlight shows where the jump
-  // arrived, and the user has seen that by then.
-  jumpShown = $derived(
-    this.sourceLine != null && this.sourceReveal !== this.sourceSeen,
-  );
-  // The first line in view in the source viewer, which the viewer keeps up to
-  // date. It is not shown anywhere, so it is a plain number.
-  sourceTop = 1;
-  // The line of the file the user is at in the source viewer, which the
-  // viewer keeps up to date: the line that was clicked or jumped to last
-  // while it is in view, and otherwise the line a third of the way down the
-  // view. The outline of the file marks the definition this line is in
-  // (OutlinePanel.svelte).
-  sourceFocus = $state(1);
-  // How many times the file in the source viewer has changed on disk while
-  // it was selected. The viewer reads the file again when this changes.
-  sourceRefresh = $state(0);
-  // The first line the source viewer shows when its file is ready. Back and
-  // Forward set it so that a file is scrolled as the user left it. With null
-  // the viewer goes to `sourceLine`, or to the top of the file.
-  resumeSourceAt = $state<number | null>(null);
 
   // The name selected in the source view, or null. `selectSymbol` sets it.
   symbol = $state<NavSymbol | null>(null);
@@ -457,7 +527,8 @@ class AppState {
   // The file tabs above the toolbar, from left to right. Every file, folder
   // and pipeline the user selects gets a tab, and keeps it until the user
   // closes it. The tab of what is on screen is the one whose `path` equals
-  // `selected`.
+  // `selected`. While the editor area is split, the list holds the tabs of
+  // both sides.
   openFiles = $state<OpenFile[]>([]);
 
   // The context menu on screen, or null. `openMenu` shows one and `closeMenu`
@@ -1119,11 +1190,11 @@ class AppState {
         this.artifacts.some((a) => a.id === id),
       );
       // The file tab of a pipeline that no longer exists is removed, unless
-      // that pipeline is on screen.
+      // a side of the editor area shows that pipeline.
       this.openFiles = this.openFiles.filter(
         (file) =>
           !file.path.startsWith(PIPELINE_PREFIX) ||
-          file.path === this.selected ||
+          this.panes.some((pane) => pane.selected === file.path) ||
           this.artifacts.some(
             (a) => a.id === file.path.slice(PIPELINE_PREFIX.length),
           ),
@@ -1393,6 +1464,11 @@ class AppState {
           .snapshot(this.openFiles)
           .filter((file) => !isChangeTab(file.path)),
         selected: selected && isChangeTab(selected) ? null : selected,
+        split: this.split && {
+          way: this.split,
+          share: this.splitShare,
+          beside: this.panes[this.otherSide].selected,
+        },
         bookmarks: $state.snapshot(this.bookmarks),
         pins: $state.snapshot(this.pins),
         pinnedThreads: $state.snapshot(this.pinnedThreads),
@@ -1414,11 +1490,17 @@ class AppState {
   //   - A file in `previews` is shown in the way `previewKindOf` says.
   rendered = $derived.by((): PreviewKind | null => {
     const path = this.selected;
-    if (this.tab !== 'source' || !path || this.selectedPipelineId) return null;
-    if (path.endsWith('/') || this.spotlight || isChangeTab(path)) return null;
+    if (this.tab !== 'source' || !path || this.spotlight) return null;
+    return this.previewOf(path);
+  });
+
+  // What the Source view of the file at `path` shows in place of its text,
+  // or null when it shows the text.
+  previewOf(path: string): PreviewKind | null {
+    if (!hasSourceView(path)) return null;
     if (isPicture(path)) return 'image';
     return this.previews[path] ? previewKindOf(path) : null;
-  });
+  }
 
   // Shows the file at `path` rendered, in the Source view.
   async openPreview(path: string) {
@@ -1590,6 +1672,7 @@ class AppState {
   // be in the workspace.
   async openChange(entry: ChangeTab) {
     await this.move(async () => {
+      this.toSideOf(entry.key);
       this.leaveScope();
       this.clearSymbol();
       changes.tabs[entry.key] = entry;
@@ -1841,15 +1924,6 @@ class AppState {
     this.unmarkLine(path, lines);
   }
 
-  // Removes the highlight of the line the last jump led to, and the mark
-  // on the name in that line (see `jumpShown`). The source view calls this
-  // when the user clicks in the code or presses a key there. `sourceLine`
-  // and `sourceSpan` stay as they are, and the next jump is highlighted
-  // again, because it raises `sourceReveal`.
-  forgetJump() {
-    this.sourceSeen = this.sourceReveal;
-  }
-
   // Going to a bookmark or to a pinned line highlights its line in the source
   // view, as every jump to a line does (`sourceLine`). When the bookmark or the
   // pin is removed, that highlight is removed with it. `lines` are the lines of
@@ -1878,10 +1952,12 @@ class AppState {
   private async restoreSession() {
     let remembered: OpenFile[];
     let selected: string | null;
+    let split: SessionSplit | null;
     try {
       const session = await api.workspaceSessionGet();
       remembered = tabsOfSession(session.openFiles);
       selected = session.selected;
+      split = session.split ?? null;
       this.bookmarks = session.bookmarks ?? {};
       this.pins = session.pins ?? {};
       this.pinnedThreads = session.pinnedThreads ?? [];
@@ -1897,8 +1973,16 @@ class AppState {
     for (const file of remembered)
       if (await this.tabExists(file.path)) files.push(file);
     if (!files.length) return;
-    this.openFiles = files;
     const shown = files.find((file) => file.path === selected) ?? files[0];
+    const beside = files.filter((file) => sideOf(file) !== sideOf(shown));
+    if (split && beside.length) {
+      this.openFiles = files;
+      this.split = split.way === 'down' ? 'down' : 'right';
+      this.setSplitShare(split.share);
+      this.focusedSide = sideOf(shown);
+      const other = beside.find((file) => file.path === split.beside);
+      this.fillSide(this.panes[this.otherSide], (other ?? beside[0]).path);
+    } else this.openFiles = withoutSides(files);
     await this.showOpenFile(shown.path);
   }
 
@@ -1925,39 +2009,254 @@ class AppState {
   //     Blueprint, Film or Source, and the line of the source view.
   private noteOpenFile() {
     if (!this.selected) return;
-    this.openFiles = withOpened(
-      this.openFiles,
-      {
-        path: this.selected,
-        view: this.tab,
-        line: this.tab === 'source' ? this.sourceLine : null,
-      },
-      this.cameFrom,
-    );
+    const entry: OpenFile = {
+      path: this.selected,
+      view: this.tab,
+      line: this.tab === 'source' ? this.sourceLine : null,
+    };
+    if (this.focusedSide === 1) entry.side = 1;
+    this.openFiles = withOpened(this.openFiles, entry, this.cameFrom);
   }
 
   // Shows what the file tab with the given path stands for, in the view the
-  // tab was last looked at in. Does nothing for a path that has no tab, and
-  // for the tab that is already on screen.
+  // tab was last looked at in. The side of the tab gets the focus. Does
+  // nothing for a path that has no tab, and for the tab that is already on
+  // screen on the focused side.
   async showOpenFile(path: string) {
     const file = this.openFiles.find((one) => one.path === path);
-    if (!file || path === this.selected) return;
+    if (!file) return;
+    const side = this.split ? sideOf(file) : 0;
+    const onItsSide = path === this.panes[side].selected;
+    if (onItsSide && side === this.focusedSide) return;
     await this.move(async () => {
-      if (isChangeTab(path)) {
-        if (changes.tabs[path]) await this.openChange(changes.tabs[path]);
-      } else if (path.startsWith(PIPELINE_PREFIX))
-        await this.selectPipeline(path.slice(PIPELINE_PREFIX.length));
-      else if (path.endsWith('/')) {
-        await this.selectFolder(path);
-        if (file.view === 'map') await this.setTab('map');
-      } else {
-        await this.selectFileAgain(
-          path,
-          file.view === 'source' && file.line != null ? file.line : undefined,
-        );
+      // The other side shows the text of this file already, so the file is
+      // not read again.
+      if (onItsSide && hasSourceView(path)) {
+        this.toSideOf(path);
+        await this.sideFocused();
         if (this.tab !== file.view) await this.setTab(file.view);
-      }
+      } else await this.showTab(file);
     });
+  }
+
+  // The work of `showOpenFile` for a tab that its side does not show yet.
+  private async showTab({ path, view, line }: OpenFile) {
+    if (isChangeTab(path)) {
+      if (changes.tabs[path]) await this.openChange(changes.tabs[path]);
+    } else if (path.startsWith(PIPELINE_PREFIX))
+      await this.selectPipeline(path.slice(PIPELINE_PREFIX.length));
+    else if (path.endsWith('/')) {
+      await this.selectFolder(path);
+      if (view === 'map') await this.setTab('map');
+    } else {
+      await this.selectFileAgain(
+        path,
+        view === 'source' && line != null ? line : undefined,
+      );
+      if (this.tab !== view) await this.setTab(view);
+    }
+  }
+
+  // The side of a split editor area that does not have the focus.
+  private get otherSide(): Side {
+    return this.focusedSide === 0 ? 1 : 0;
+  }
+
+  // Leaves the editor area with one empty side.
+  private resetSides() {
+    this.split = null;
+    this.panes = [new Pane(), new Pane()];
+    this.focusedSide = 0;
+  }
+
+  // Gives the focus to the side that has the tab of `path`. Returns true when
+  // another side has the focus afterwards. Nothing happens while the editor
+  // area is not split, and for a path without a tab, which is opened on the
+  // focused side.
+  private toSideOf(path: string): boolean {
+    const file = this.openFiles.find((one) => one.path === path);
+    if (!this.split || !file || sideOf(file) === this.focusedSide) return false;
+    this.leaveSide();
+    this.focusedSide = sideOf(file);
+    return true;
+  }
+
+  // Makes the focused side show the text of its file, because the other side
+  // is about to get the focus and only text can be beside it. A side with a
+  // folder, a pipeline or a change keeps it. EditorPane.svelte shows a note
+  // in its place.
+  private leaveSide() {
+    const { pane } = this;
+    const path = pane.selected;
+    this.spotlight = null;
+    if (!path || !hasSourceView(path)) return;
+    if (this.diffs[path]) {
+      delete this.diffs[path];
+      pane.resumeSourceAt = this.textPlaces.get(path) ?? null;
+      this.textPlaces.delete(path);
+    }
+    pane.tab = 'source';
+  }
+
+  // Gives the side `side` of a split editor area the focus.
+  async focusSide(side: Side) {
+    if (!this.split || side === this.focusedSide) return;
+    await this.move(async () => {
+      this.leaveSide();
+      this.focusedSide = side;
+      await this.sideFocused();
+    });
+  }
+
+  // Loads what the toolbar and the panel on the right show about the file of
+  // the side that has just got the focus.
+  private async sideFocused() {
+    const path = this.selected;
+    const file = this.openFiles.find((one) => one.path === path);
+    if (!path || !file) return;
+    if (!hasSourceView(path)) return this.showTab(file);
+    const open = this.scope?.path ?? this.talkFile;
+    if (open && open !== path) this.leaveScope();
+    this.pickedVersion = null;
+    this.detail = null;
+    void this.loadSuggestion(path);
+    await this.loadDetail();
+    await this.syncWatched();
+  }
+
+  // Makes `pane`, which does not have the focus, show the text of the file
+  // with the tab of `path`.
+  private fillSide(pane: Pane, path: string) {
+    const file = this.openFiles.find((one) => one.path === path);
+    pane.selected = path;
+    pane.tab = 'source';
+    pane.fileInfo = null;
+    pane.folderInfo = null;
+    pane.resumeSourceAt = null;
+    pane.sourceSpan = null;
+    pane.sourceLine = file?.view === 'source' ? file.line : null;
+    pane.sourceReveal++;
+    pane.forgetJump();
+    if (!hasSourceView(path)) return;
+    api
+      .fileInfo(path)
+      .then((info) => {
+        if (pane.selected === path) pane.fileInfo = info;
+      })
+      .catch(() => {
+        // The source view says why the file cannot be read.
+      });
+  }
+
+  // Splits the editor area and moves the file tab with the given path to the
+  // new second side, which gets the focus. `way` says where that side is.
+  // Nothing happens for the only tab, and for a tab without a source view.
+  async splitOpenFile(path: string, way: SplitWay) {
+    if (this.split || this.openFiles.length < 2) return;
+    if (!hasSourceView(path)) return;
+    this.split = way;
+    await this.toOtherSide(path);
+  }
+
+  // Moves the file tab with the given path to the other side of the split
+  // editor area and shows its text there. That side gets the focus. The text
+  // stays scrolled as it was. When the tab was the only one of its side, the
+  // split ends.
+  //
+  // `at` is the index, in the row of the other side, of the tab it is put in
+  // front of. Without `at` it is put at the end of that row.
+  async toOtherSide(path: string, at?: number) {
+    const file = this.openFiles.find((one) => one.path === path);
+    if (!this.split || !file || !hasSourceView(path)) return;
+    const from = sideOf(file);
+    const to: Side = from === 0 ? 1 : 0;
+    const row = this.openFiles.filter((one) => sideOf(one) === from);
+    if (row.length < 2) {
+      if (at != null) this.openFiles = withSide(this.openFiles, path, to, at);
+      return this.joinSides(from);
+    }
+    await this.move(async () => {
+      const pane = this.panes[from];
+      const wasShown = pane.selected === path;
+      const showedText = this.showsText(pane);
+      if (this.focusedSide === from) this.leaveSide();
+      const { next } = withoutClosed(this.openFiles, path);
+      const text = row.find((one) => one !== file && hasSourceView(one.path));
+      let line = file.view === 'source' ? file.line : null;
+      let top: number | null = null;
+      if (wasShown) {
+        line = pane.sourceLine;
+        // `sourceTop` is about this file only when its text was on screen,
+        // and not, for example, its blueprint.
+        top = showedText ? pane.sourceTop : pane.resumeSourceAt;
+        // The side goes on with the tab beside the moved one, or with the
+        // first tab that has a text when that one has none.
+        let shown = next;
+        if (next && !hasSourceView(next.path)) shown = text ?? next;
+        if (shown) this.fillSide(pane, shown.path);
+      }
+      this.openFiles = withSide(this.openFiles, path, to, at);
+      // The view that showed the file lets go of it before the other side
+      // shows it. Otherwise the language server would be told last that the
+      // file is no longer on screen.
+      await tick();
+      if (this.focusedSide !== to) this.leaveSide();
+      this.focusedSide = to;
+      this.tab = 'source';
+      this.resumeSourceAt = top;
+      await this.showFile(path, line ?? undefined);
+      this.pane.forgetJump();
+    });
+  }
+
+  // Ends the split of the editor area. The tabs of both sides are in one row
+  // again, and the file of the side `stays` stays on screen.
+  async joinSides(stays: Side = this.focusedSide) {
+    if (!this.split) return;
+    const hadFocus = stays === this.focusedSide;
+    this.openFiles = withoutSides(this.openFiles);
+    this.panes = [this.panes[stays], new Pane()];
+    this.focusedSide = 0;
+    this.split = null;
+    if (!hadFocus) await this.move(() => this.sideFocused());
+    this.saveSession();
+  }
+
+  // Brings the sides in line with the file tabs after several tabs were
+  // closed at once.
+  //   - When a side has no tab left, the split ends.
+  //   - When the side without the focus showed a file whose tab was closed,
+  //     it shows its first tab.
+  private async settleSides() {
+    if (!this.split) return;
+    const rowOf = (side: Side) =>
+      this.openFiles.filter((file) => sideOf(file) === side);
+    if (!rowOf(0).length) return this.joinSides(1);
+    if (!rowOf(1).length) return this.joinSides(0);
+    const row = rowOf(this.otherSide);
+    const pane = this.panes[this.otherSide];
+    if (!row.some((file) => file.path === pane.selected))
+      this.fillSide(pane, row[0].path);
+  }
+
+  // Changes the share of the first side of a split editor area, in percent,
+  // between `SPLIT_LEAST` and what leaves the second side as much.
+  setSplitShare(share: number) {
+    this.splitShare = Math.min(100 - SPLIT_LEAST, Math.max(SPLIT_LEAST, share));
+  }
+
+  // Keeps how the editor area is split for the next time the folder is
+  // opened. The divider calls it when a drag of it has ended.
+  splitResized() {
+    this.saveSession();
+  }
+
+  // Puts the second side of a split editor area to the right of the first
+  // one, or below it.
+  turnSplit(way: SplitWay) {
+    if (!this.split) return;
+    this.split = way;
+    this.saveSession();
   }
 
   // Closes the file tab with the given path.
@@ -1967,6 +2266,10 @@ class AppState {
   // or the tab to its left if it was the last in the row. When it was the
   // only tab, nothing is selected afterwards.
   //
+  // In a split editor area the other tab is one of the same side, and the
+  // focus stays where it is. When it was the only tab of its side, the split
+  // ends.
+  //
   // A file with changes that are not saved is closed only after the user
   // was asked about them (see `settleUnsaved`). With `force` true the tab
   // is closed without the question, and those changes are dropped.
@@ -1974,13 +2277,31 @@ class AppState {
     if (!force && !(await this.settleUnsaved([path]))) return;
     edits.close(path);
     const { files, next } = withoutClosed(this.openFiles, path);
+    const other = this.panes[this.otherSide];
+    const wasBeside = !!this.split && path === other.selected;
     const wasShown = path === this.selected;
     this.openFiles = files;
-    if (wasShown && next) await this.showOpenFile(next.path);
-    else {
-      if (wasShown) this.clearSelection();
-      this.saveSession();
-    }
+    if (wasBeside && next) this.fillSide(other, next.path);
+    if (wasBeside && !next) return this.joinSides();
+    if (wasShown && next) return this.showOpenFile(next.path);
+    if (wasShown && this.split) return this.joinSides(this.otherSide);
+    if (wasShown) this.clearSelection();
+    this.saveSession();
+  }
+
+  // Moves the file tab with the given path to another place in its row. `to`
+  // is the index in that row of the tab it is put in front of, or the number
+  // of tabs in the row to put it at the end. What is on screen stays the
+  // same. The order is kept for the next time the folder is opened.
+  moveOpenFile(path: string, to: number) {
+    const moved = this.openFiles.find((file) => file.path === path);
+    if (!moved) return;
+    const row = this.openFiles.filter((file) => sideOf(file) === sideOf(moved));
+    const next = row[to];
+    let index = this.openFiles.length;
+    if (next) index = this.openFiles.indexOf(next);
+    this.openFiles = withMoved(this.openFiles, path, index);
+    this.saveSession();
   }
 
   // Gives the file tab with the given path the colour `colour`. With
@@ -1998,6 +2319,28 @@ class AppState {
   colourOpenFiles(paths: string[], colour: TabColour | null) {
     this.openFiles = withColours(this.openFiles, new Set(paths), colour);
     this.saveSession();
+  }
+
+  // The folder that the dialog for a new file makes the file in, as a path
+  // with a slash at its end. NewFileDialog.svelte shows that dialog while
+  // `dialog` is "newfile".
+  newFileIn = $state('');
+
+  // Asks the user for the name of a new file in the folder `dir`. `dir` is
+  // the path of the folder with a slash at its end.
+  askNewFile(dir: string) {
+    this.newFileIn = dir;
+    this.dialog = 'newfile';
+  }
+
+  // Makes an empty file called `name` in the folder `dir`, closes the dialog
+  // and shows the file in the source view. When the file cannot be made, the
+  // error is thrown and the dialog stays open.
+  async createFile(dir: string, name: string) {
+    const path = await api.fileCreate(dir, name);
+    this.dialog = null;
+    await this.loadDir(dir.replace(/\/$/, '')).catch(() => {});
+    await this.selectFile(path, 1);
   }
 
   // What the operating system calls the place deleted files go to.
@@ -2126,6 +2469,8 @@ class AppState {
     const rename = (old: string) => movedPath(old, from, moved);
     const shown = this.selected;
     const wasOnScreen = shown != null && isAt(shown, from);
+    const other = this.panes[this.otherSide];
+    const beside = other.selected;
     tabs.forEach((open) => edits.close(open));
     this.pathChanged(from, moved);
     if (answered.problem)
@@ -2139,6 +2484,7 @@ class AppState {
       if (isAt(known, from)) delete this.children[known];
     for (const open of Object.keys(this.expanded))
       if (isAt(open, from)) delete this.expanded[open];
+    if (beside && isAt(beside, from)) this.fillSide(other, rename(beside));
     if (wasOnScreen) {
       // The path that was selected no longer exists, so the tab of the
       // moved file is shown as a tab that was not on screen.
@@ -2186,7 +2532,9 @@ class AppState {
       path: withArtifactIds(file.path, done.ids),
     }));
     const before = this.selected;
-    if (before) this.selected = withArtifactIds(before, done.ids);
+    for (const pane of this.panes)
+      if (pane.selected)
+        pane.selected = withArtifactIds(pane.selected, done.ids);
     this.composeSelection = this.composeSelection.map(renamed);
     if (this.spotlight) this.spotlight = renamed(this.spotlight);
     if (this.scopeArtifactId)
@@ -2272,17 +2620,19 @@ class AppState {
   }
 
   // Closes every file tab except the one with the given path, and shows that
-  // one.
+  // one. In a split editor area the tabs of the other side stay open.
   async closeOtherFiles(path: string) {
-    const kept = this.openFiles.filter((file) => file.path === path);
-    if (!kept.length) return;
+    const kept = this.openFiles.find((file) => file.path === path);
+    if (!kept) return;
     const others = this.openFiles
-      .map((file) => file.path)
-      .filter((other) => other !== path);
+      .filter((file) => file !== kept && sideOf(file) === sideOf(kept))
+      .map((file) => file.path);
     if (!(await this.settleUnsaved(others))) return;
     others.forEach((other) => edits.close(other));
     await this.showOpenFile(path);
-    this.openFiles = this.openFiles.filter((file) => file.path === path);
+    this.openFiles = this.openFiles.filter(
+      (file) => !others.includes(file.path),
+    );
     this.saveSession();
   }
 
@@ -2309,11 +2659,14 @@ class AppState {
     const left = this.openFiles.filter((file) => stays.has(file.path));
     const shownIsClosing = this.selected != null && !stays.has(this.selected);
     if (shownIsClosing) {
-      const next = left.find((file) => file.path === preferred) ?? left[0];
+      const row = left.filter((file) => sideOf(file) === this.focusedSide);
+      const next =
+        left.find((file) => file.path === preferred) ?? row[0] ?? left[0];
       if (next) await this.showOpenFile(next.path);
       else this.clearSelection();
     }
     this.openFiles = this.openFiles.filter((file) => stays.has(file.path));
+    await this.settleSides();
     this.saveSession();
   }
 
@@ -2659,6 +3012,7 @@ class AppState {
     this.leavePlace();
     this.cameFrom = this.selected;
     this.placeIndex = index;
+    this.toSideOf(place.selected);
     // `moves` is raised without `move`, so that the selections below record no
     // new place.
     this.moves++;
@@ -2723,6 +3077,7 @@ class AppState {
   // explains several files and belongs to none of them.
   async selectPipeline(id: string) {
     await this.move(async () => {
+      this.toSideOf(PIPELINE_PREFIX + id);
       this.leaveScope();
       this.selected = PIPELINE_PREFIX + id;
       this.tab = 'visual';
@@ -3366,6 +3721,7 @@ class AppState {
       void watches.load();
       this.children = {};
       this.expanded = {};
+      this.resetSides();
       this.selected = null;
       this.fileInfo = null;
       this.openFiles = [];
@@ -3429,6 +3785,7 @@ class AppState {
     void formats.reset(false);
     this.dockTab = 'jobs';
     this.workspace = null;
+    this.resetSides();
     this.selected = null;
     this.fileInfo = null;
     this.openFiles = [];
@@ -4418,6 +4775,12 @@ class AppState {
 
   // The work of `selectFile` for a path that is a file.
   private async showFile(relPath: string, line?: number, span?: NavSpan) {
+    // A file that has its tab on the other side of a split is shown there.
+    const changedSide = this.toSideOf(relPath);
+    const { pane } = this;
+    // The view goes to the line that was asked for, and not to the place
+    // that side was scrolled to when it was last on screen.
+    if (changedSide && line != null) pane.resumeSourceAt = null;
     // A line is a line of the text of the file, so the file shows its text
     // again when it was showing its changes.
     if (line != null) delete this.diffs[relPath];
@@ -4432,6 +4795,7 @@ class AppState {
       this.sourceSpan = span ?? null;
       this.tab = 'source';
       this.sourceReveal++;
+      if (changedSide) await this.sideFocused();
       return;
     }
     try {
@@ -4488,8 +4852,11 @@ class AppState {
       // The answers to two calls can arrive in either order. An answer
       // about a file that is no longer the selected one is dropped, and the
       // call that selected the other file does the rest.
-      if (this.selected !== relPath) return;
-      this.fileInfo = info;
+      if (pane.selected !== relPath) return;
+      pane.fileInfo = info;
+      // The other side got the focus meanwhile. What is loaded below is
+      // about the focused side.
+      if (this.pane !== pane) return;
       void this.loadSuggestion(relPath);
       await this.loadDetail();
       await this.syncWatched();
@@ -4508,6 +4875,7 @@ class AppState {
   private async showFolder(relDir: string) {
     const dir = relDir.replace(/\/+$/, '');
     try {
+      this.toSideOf(dir + '/');
       for (const parent of ancestorsOf(dir)) {
         if (!this.children[parent]) await this.loadDir(parent);
         this.expanded[parent] = true;
@@ -4610,13 +4978,14 @@ class AppState {
       const onDisk = this.selectedChange?.file.new;
       if (onDisk?.commit === null && paths.has(onDisk.path))
         this.sourceRefresh++;
-      const selected = this.selected;
-      if (selected && paths.has(selected)) {
-        const info = await api.fileInfo(selected);
-        if (this.selected !== selected) return;
-        this.fileInfo = info;
-        this.sourceRefresh++;
-        void this.loadSuggestion(selected);
+      for (const pane of this.panes) {
+        const { selected } = pane;
+        if (!selected || !paths.has(selected)) continue;
+        const info = await api.fileInfo(selected).catch(() => null);
+        if (!info || pane.selected !== selected) continue;
+        pane.fileInfo = info;
+        pane.sourceRefresh++;
+        if (pane === this.pane) void this.loadSuggestion(selected);
       }
     } catch {
       // A folder that was deleted while it was being re-read is not worth

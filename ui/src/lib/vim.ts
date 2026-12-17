@@ -23,6 +23,8 @@
 //     bookmark.
 //   - `zt`, `zz` and `zb` scroll the view so that the line of the cursor is
 //     at its top, in its middle or at its bottom.
+//   - `H`, `M` and `L` go to the first line in view, to the one in the middle
+//     and to the last one.
 
 // The keys typed so far that are not a whole command yet.
 //   - `count` holds the digits typed in front of a command, as text. It is
@@ -44,17 +46,21 @@ export type VimCommand =
   | { kind: 'findNext'; forward: boolean }
   | { kind: 'toggleBookmark' }
   | { kind: 'bookmark'; forward: boolean }
-  | { kind: 'scroll'; to: 'top' | 'middle' | 'bottom' };
+  | { kind: 'scroll'; to: 'top' | 'middle' | 'bottom' }
+  | { kind: 'inView'; at: 'top' | 'middle' | 'bottom' };
 
 // What one key does.
 //   - `pending` is the state to keep for the next key.
 //   - `command` is the command the key completed, or null.
 //   - `used` is true when the key was a Vim key. The component then keeps
 //     the key from every other handler of the app.
+//   - `count` is the digits typed in front of a key that is no command of this
+//     file. The component gives them to the editor with that key, as for `3dd`.
 export type VimStep = {
   pending: VimPending;
   command: VimCommand | null;
   used: boolean;
+  count?: string;
 };
 
 // The most digits a count can have. Further digits are ignored.
@@ -157,7 +163,14 @@ export function vimKey(
       return done({ kind: 'findNext', forward: true });
     case 'N':
       return done({ kind: 'findNext', forward: false });
+    case 'H':
+      return done({ kind: 'inView', at: 'top' });
+    case 'M':
+      return done({ kind: 'inView', at: 'middle' });
+    case 'L':
+      return done({ kind: 'inView', at: 'bottom' });
   }
   // Any other key, such as `i`, is no command of this file.
-  return dropped(false);
+  if (!pending.count) return dropped(false);
+  return { ...dropped(false), count: pending.count };
 }

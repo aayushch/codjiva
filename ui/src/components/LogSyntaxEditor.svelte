@@ -8,6 +8,7 @@
     type SyntaxSample,
   } from '$lib/ipc';
   import { paintLook } from '$lib/line-paint';
+  import { sendOnEnter } from '$lib/send-key';
   import { app } from '$lib/state/app.svelte';
   import { formatBytes } from '$lib/tree';
 
@@ -204,10 +205,9 @@
   }
   onDestroy(stopAgent);
 
-  // Enter with Command or Control in the box sends it to the agent.
-  function onRequestKey(event: KeyboardEvent) {
-    if (event.key !== 'Enter' || !(event.metaKey || event.ctrlKey)) return;
-    event.preventDefault();
+  // Sends the text of the box to the agent, when Enter is pressed in it.
+  // The agent needs an open workspace.
+  function sendRequest() {
     if (app.workspace) void askAgent();
   }
 
@@ -298,7 +298,7 @@
             placeholder="What should change? For example: colour the request ids."
             readonly={!!askId}
             bind:value={request}
-            onkeydown={onRequestKey}></textarea>
+            onkeydown={(event) => sendOnEnter(event, sendRequest)}></textarea>
           {#if logPath}
             <label class="syntax-with-log">
               <input

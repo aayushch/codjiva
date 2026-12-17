@@ -20,6 +20,7 @@
 // inside it has the next colour. See `lineToHtml`.
 
 import type { GrammarState, HighlighterCore, ThemedToken } from 'shiki/core';
+import { replaceItems } from './replace-items';
 
 // Files above these sizes are shown as plain text: colouring them would freeze
 // the window.
@@ -668,11 +669,12 @@ export class LineColours {
       // for it. The last added line takes it as what it left before, so
       // that no line below is coloured again when it leaves the same.
       const left = at + removed > 0 ? file.ends[at + removed - 1] : null;
-      file.lines.splice(at, removed, ...added);
-      file.ends.splice(
+      replaceItems(file.lines, at, removed, added);
+      replaceItems(
+        file.ends,
         at,
         removed,
-        ...added.map((_, i) => (i === added.length - 1 ? left : null)),
+        added.map((_, i) => (i === added.length - 1 ? left : null)),
       );
       // A line below the change has a new position. A line that was
       // removed is no longer to do.

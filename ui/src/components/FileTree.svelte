@@ -199,6 +199,9 @@
 
   // The commands of the context menu of a row.
   //
+  // The first command of a folder, New file, asks for a name and makes an
+  // empty file in that folder (`app.askNewFile`).
+  //
   // A file has Visualise, Animate and Step through. A folder has Visualise
   // only, because a film and a step-through follow one file. When the file or
   // folder has an artifact of that kind already, the command says "again"
@@ -226,19 +229,23 @@
       );
     const making = (kind: ArtifactKind) =>
       app.isBusy(targetOfArtifact({ kind, subject: [path] }));
-    const items: MenuItem[] = [
-      {
-        label: isDir
-          ? has('visual')
-            ? 'Visualise this folder again…'
-            : 'Visualise this folder…'
-          : has('visual')
-            ? 'Visualise again…'
-            : 'Visualise…',
-        disabled: noAgent || making('visual'),
-        action: () => app.visualise(path),
-      },
-    ];
+    const items: MenuItem[] = [];
+    if (isDir)
+      items.push(
+        { label: 'New file…', action: () => app.askNewFile(path) },
+        'separator',
+      );
+    items.push({
+      label: isDir
+        ? has('visual')
+          ? 'Visualise this folder again…'
+          : 'Visualise this folder…'
+        : has('visual')
+          ? 'Visualise again…'
+          : 'Visualise…',
+      disabled: noAgent || making('visual'),
+      action: () => app.visualise(path),
+    });
     if (!isDir)
       items.push(
         {

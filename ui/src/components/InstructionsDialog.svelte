@@ -1,6 +1,7 @@
 <script lang="ts">
   import { VIEWS } from '$lib/artifacts';
   import { scopeTitle } from '$lib/discuss';
+  import { sendOnEnter } from '$lib/send-key';
   import { app } from '$lib/state/app.svelte';
   import { nameOf } from '$lib/tree';
   import JobEstimate from './JobEstimate.svelte';
@@ -92,7 +93,8 @@
   }
 
   function start() {
-    if (!ask) return;
+    const noAgent = !app.activeAgent;
+    if (!ask || noAgent) return;
     app.startJob({
       kind: ask.kind,
       view: ask.view,
@@ -101,13 +103,6 @@
       scope: ask.scope,
       thread: ask.thread,
     });
-  }
-
-  function onKey(event: KeyboardEvent) {
-    if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
-      event.preventDefault();
-      start();
-    }
   }
 
   const focus = (el: HTMLTextAreaElement) => {
@@ -181,7 +176,7 @@
           class="input"
           rows="4"
           bind:value={text}
-          onkeydown={onKey}
+          onkeydown={(event) => sendOnEnter(event, start)}
           use:focus
           placeholder={view
             ? 'For example: ' + CHIPS[0]
