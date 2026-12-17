@@ -1911,7 +1911,9 @@
   // Works out `block`, the place of the caret in the normal mode of the
   // Vim keys: the character at `col` of the line of the line cursor, or
   // the last character of a shorter line. An empty line has the block at
-  // the start of the line.
+  // the start of the line. On a tab, the block is at the start of the tab and
+  // one character wide. A block as wide as the tab would look like selected
+  // text.
   $effect(() => {
     void [pageRows, fontSize, app.showWhitespace, app.showLineEndings];
     void [cursor, col];
@@ -1934,9 +1936,12 @@
           endColumn: inPage + widthAt(text, at),
         })?.getBoundingClientRect()
       : null;
-    block = box?.width
-      ? { left: box.left - origin, width: box.width }
-      : { left: holder.getBoundingClientRect().left - origin, width: 0 };
+    if (!box?.width) {
+      block = { left: holder.getBoundingClientRect().left - origin, width: 0 };
+      return;
+    }
+    const onTab = text[at] === '\t';
+    block = { left: box.left - origin, width: onTab ? 0 : box.width };
   }
 
   // Gives the text field the keyboard focus when nothing else should

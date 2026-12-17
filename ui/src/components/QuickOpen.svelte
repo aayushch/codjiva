@@ -163,7 +163,8 @@
   }
 
   // Where the pointer was at the last `mousemove` event the list got, in
-  // pixels of the screen, or null before the first one.
+  // pixels from the top left corner of the window's page area, or null
+  // before the first one.
   let pointer: { x: number; y: number } | null = null;
   // Makes the row at `index` the chosen row when the user moves the pointer
   // over it. A browser also sends `mousemove` when the list scrolls under a
@@ -175,8 +176,8 @@
   //     compare with.
   function onMove(event: MouseEvent, index: number) {
     const before = pointer;
-    if (before?.x === event.screenX && before.y === event.screenY) return;
-    pointer = { x: event.screenX, y: event.screenY };
+    if (before?.x === event.clientX && before.y === event.clientY) return;
+    pointer = { x: event.clientX, y: event.clientY };
     if (before) cursor = index;
   }
 

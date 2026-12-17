@@ -3075,8 +3075,9 @@
   // Works out `block`, the place of the caret in the normal mode of the
   // Vim keys: the character at `col` of the line of the line cursor, or
   // the last character of a shorter line. An empty line has the block at
-  // the start of the line. The block is drawn only while its line is in
-  // the page.
+  // the start of the line. On a tab, the block is at the start of the tab and
+  // one character wide. A block as wide as the tab would look like selected
+  // text. The block is drawn only while its line is in the page.
   $effect(() => {
     void [shownLines, fontSize, app.showWhitespace, app.showLineEndings];
     void [cursor, col];
@@ -3100,7 +3101,8 @@
         endColumn: at + widthAt(text, at),
       })?.getBoundingClientRect();
     if (box?.width) {
-      block = { left: box.left - origin, width: box.width };
+      const onTab = text[at] === '\t';
+      block = { left: box.left - origin, width: onTab ? 0 : box.width };
       return;
     }
     block = { left: holder.getBoundingClientRect().left - origin, width: 0 };

@@ -119,17 +119,17 @@
   }
 
   // Where the pointer was at the last `mousemove` event the list got, in
-  // pixels of the screen, or null before the first one. A browser also
-  // sends `mousemove` when the list scrolls under a pointer that is still,
-  // and when the dialog appears under the pointer. Those events must not
-  // move the chosen row away from the row the keyboard chose, so an event
-  // at the same position as the one before it is ignored, and so is the
-  // first event.
+  // pixels from the top left corner of the window's page area, or null
+  // before the first one. A browser also sends `mousemove` when the list
+  // scrolls under a pointer that is still, and when the dialog appears
+  // under the pointer. Those events must not move the chosen row away from
+  // the row the keyboard chose, so an event at the same position as the one
+  // before it is ignored, and so is the first event.
   let pointer: { x: number; y: number } | null = null;
   function onMove(event: MouseEvent, index: number) {
     const before = pointer;
-    if (before?.x === event.screenX && before.y === event.screenY) return;
-    pointer = { x: event.screenX, y: event.screenY };
+    if (before?.x === event.clientX && before.y === event.clientY) return;
+    pointer = { x: event.clientX, y: event.clientY };
     if (before) cursor = index;
   }
 

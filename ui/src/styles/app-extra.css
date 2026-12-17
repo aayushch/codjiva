@@ -1729,7 +1729,7 @@ button.log-command:hover {
    on the character the caret is on. It is see-through, so the character
    stays readable, and the pointer goes through it to the code. Without a
    width of its own it is one character wide, which is its width on an
-   empty line. */
+   empty line and on a tab. */
 .vim-block {
   position: absolute;
   width: 1ch;
