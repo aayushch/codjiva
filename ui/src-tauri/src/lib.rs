@@ -99,6 +99,23 @@ struct WorkspaceInfo {
     store: StoreStatus,
 }
 
+/// The title of a window in which the folder called `folder` is open.
+///
+/// On macOS it is the name of the folder alone. The window does not draw its
+/// title there (`hiddenTitle` in tauri.conf.json), so the title is only shown
+/// in lists of the windows of this app: the menu of the app's icon in the
+/// Dock, the Window menu and Mission Control. All their entries are windows
+/// of Codjiva.
+///
+/// On Windows and Linux the title also names the app, because the taskbar and
+/// the window switcher list the windows of every app together.
+fn window_title(folder: &str) -> String {
+    if cfg!(target_os = "macos") {
+        return folder.to_string();
+    }
+    format!("{folder} — {}", names::APP_NAME)
+}
+
 #[tauri::command]
 fn app_info() -> AppInfo {
     AppInfo {
@@ -195,8 +212,7 @@ async fn workspace_open(
             name: ws.name().to_string(),
             store: store::status(&ws)?,
         };
-        let _ =
-            titled.set_title(&format!("{} — {}", ws.name(), names::APP_NAME));
+        let _ = titled.set_title(&window_title(ws.name()));
         *win.workspace
             .write()
             .expect("the workspace lock is not poisoned") = Some(ws);

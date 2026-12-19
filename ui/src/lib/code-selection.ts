@@ -236,12 +236,13 @@ export class HeldSelection {
       return;
     }
     this.ends = { anchor, focus };
-    if (this.isPressed) this.correctAnchor(rows, selection, read);
+    if (keepsAnchor) this.correctAnchor(rows, selection, read);
   }
 
-  // Puts the anchor of the browser back at the place of the press, when the
-  // browser has it at another place of the same page. `read` is where the
-  // browser has it.
+  // Puts the anchor of the browser where it belongs in the page, when the
+  // browser has it somewhere else: at the place of the press, or at the edge of
+  // the lines in the page when that place is not in the page. `read` is where
+  // the browser has it.
   private correctAnchor(
     rows: HTMLElement,
     selection: Selection,
@@ -249,12 +250,13 @@ export class HeldSelection {
   ) {
     const anchor = this.ends?.anchor;
     const { focusNode, focusOffset } = selection;
-    if (!anchor || !read || !focusNode || selection.isCollapsed) return;
-    const { line, col } = anchor.place;
-    const isRight = read.place.line === line && read.place.col === col;
-    const point = isRight ? null : pointAt(rows, this.lines, anchor.place);
-    if (!point) return;
-    anchor.node = point.node;
+    if (!anchor || !focusNode || selection.isCollapsed) return;
+    const point = this.pointFor(rows, anchor.place);
+    const now = point && placeIn(rows, this.lines, point.node, point.offset);
+    if (!point || !now) return;
+    const isRight = read?.place.line === now.line && read.place.col === now.col;
+    if (isRight) return;
+    anchor.node = point.isEdge ? null : point.node;
     selection.setBaseAndExtent(
       point.node,
       point.offset,

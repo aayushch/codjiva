@@ -53,17 +53,24 @@ impl Workspace {
             "" => name.to_string(),
             dir => format!("{dir}/{name}"),
         };
-        // `create_new` fails when the name is taken, also by a symbolic link
-        // whose target is gone.
+        let taken =
+            || AppError::new("exists", format!("{created} already exists."));
+        let path = folder.join(name);
+        // The name is looked for first, because the operating systems do not
+        // agree on the error for a name that a folder has. Windows reports
+        // that access is denied. A symbolic link whose target is gone counts
+        // as an entry too.
+        if fs::symlink_metadata(&path).is_ok() {
+            return Err(taken());
+        }
+        // `create_new` fails when something took the name between the look
+        // above and this call, so nothing is overwritten then either.
         fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(folder.join(name))
+            .open(&path)
             .map_err(|e| match e.kind() {
-                ErrorKind::AlreadyExists => AppError::new(
-                    "exists",
-                    format!("{created} already exists."),
-                ),
+                ErrorKind::AlreadyExists => taken(),
                 _ => AppError::io("create that file", e),
             })?;
         Ok(created)

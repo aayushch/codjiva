@@ -2214,8 +2214,17 @@
     if (!made) return;
     if (made.stamp == null) return sayLocked();
     tellEditor(made.editor);
+    tellIndent(made);
     run(made.editor, made);
     followEditor(made);
+  }
+
+  // Tells the editor of `made` how the file is indented: one level of its
+  // indentation, and whether a line that ends with a colon opens a block, as
+  // in Python.
+  function tellIndent(made: EditFile) {
+    made.editor.indent = { text: tabStep(made), width: indentWidth() };
+    made.editor.colonOpensBlock = shown?.highlighter === 'python';
   }
 
   // A key that changes the text and that the text field does not handle
@@ -2671,7 +2680,7 @@
     keepCursorInView();
     tellEditor(made.editor);
     const { editor } = made;
-    editor.indent = { text: tabStep(made), width: indentWidth() };
+    tellIndent(made);
     const result = editor.key(event.key, event.ctrlKey, typedCount);
     if (!result.used) return;
     use();

@@ -3438,9 +3438,18 @@
     const made = startEdit();
     const editor = made?.editorAt(cursor - 1, col);
     if (!made || !editor) return false;
+    tellIndent(editor);
     run(editor);
     followEditor(made);
     return true;
+  }
+
+  // Tells `editor` how the file is indented: one level of indentation, and
+  // whether a line that ends with a colon opens a block, as in Python.
+  function tellIndent(editor: Editor<WindowBuffer>) {
+    const width = tabSizeOf(app.settings?.tabSize);
+    editor.indent = { text: tabStep(), width };
+    editor.colonOpensBlock = file?.info.highlighter === 'python';
   }
 
   // Puts the caret on line `number` at column `column`, for a key that
@@ -3943,8 +3952,7 @@
     // The file is being saved, or the lines around the caret are not in
     // memory yet: the key does nothing, and no other handler gets it.
     if (!editor) return use();
-    const width = tabSizeOf(app.settings?.tabSize);
-    editor.indent = { text: tabStep(), width };
+    tellIndent(editor);
     const result = editor.key(event.key, event.ctrlKey, typedCount);
     if (!result.used) return;
     use();

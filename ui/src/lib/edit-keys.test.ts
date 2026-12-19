@@ -511,6 +511,81 @@ describe('commands with a count, an operator or a character', () => {
   });
 });
 
+describe('the indentation of a new line', () => {
+  // An editor without the Vim keys for a file that is indented with tabs.
+  const typing = (text: string, python = false) => {
+    const editor = editorOf(text, false);
+    editor.indent = { text: '\t', width: 4 };
+    editor.colonOpensBlock = python;
+    return editor;
+  };
+  const entered = (text: string, python = false) => {
+    const editor = typing(text, python);
+    editor.newline();
+    return shown(editor);
+  };
+
+  it('keeps the indentation of the line', () => {
+    expect(entered('\ta := 1|')).toBe('\ta := 1\n\t|');
+    expect(entered('\ta :=| 1')).toBe('\ta :=\n\t| 1');
+  });
+
+  it('is one level more after a bracket that opens a block', () => {
+    expect(entered('\tif x {|')).toBe('\tif x {\n\t\t|');
+    expect(entered('call(|')).toBe('call(\n\t|');
+    expect(entered('list = [  |')).toBe('list = [  \n\t|');
+    expect(entered('f(|a, b)')).toBe('f(\n\t|a, b)');
+  });
+
+  it('gives the closing bracket a line of its own', () => {
+    expect(entered('\tif x {|}')).toBe('\tif x {\n\t\t|\n\t}');
+    expect(entered('f(| )')).toBe('f(\n\t|\n)');
+    // Another bracket than the one that closes it stays on the new line.
+    expect(entered('f(|]')).toBe('f(\n\t|]');
+  });
+
+  it('is one level more after a colon only where a colon opens a block', () => {
+    expect(entered('  if x:|', true)).toBe('  if x:\n  \t|');
+    expect(entered('  case x:|')).toBe('  case x:\n  |');
+  });
+
+  it('takes it all back with one undo', () => {
+    const editor = typing('if x {|}');
+    editor.newline();
+    editor.undo();
+    expect(shown(editor)).toBe('if x {|}');
+  });
+
+  it('moves a closing bracket to where its block began', () => {
+    const editor = typing('\tif x {|');
+    editor.newline();
+    type(editor, '}');
+    expect(shown(editor)).toBe('\tif x {\n\t}|');
+    // A bracket that is not the first character of its line stays.
+    const inLine = typing('f(a\n\t\tb|');
+    type(inLine, ')');
+    expect(shown(inLine)).toBe('f(a\n\t\tb)|');
+    // So does one without a bracket that opens it.
+    const alone = typing('a\n\t\t|');
+    type(alone, '}');
+    expect(shown(alone)).toBe('a\n\t\t}|');
+  });
+
+  it('indents a line opened with o and O inside a block', () => {
+    const below = editorOf('\tif x |{\n\t}');
+    below.indent = { text: '\t', width: 4 };
+    press(below, 'o');
+    expect(shown(below)).toBe('\tif x {\n\t\t|\n\t}');
+    const above = editorOf('\tif x {\n\t|}');
+    above.indent = { text: '\t', width: 4 };
+    press(above, 'O');
+    expect(shown(above)).toBe('\tif x {\n\t\t|\n\t}');
+    const plain = editorOf('\ta |= 1');
+    press(plain, 'o');
+    expect(shown(plain)).toBe('\ta = 1\n\t|');
+  });
+});
+
 describe('replacing selected code', () => {
   const from = { line: 0, col: 1 };
   const to = { line: 2, col: 1 };

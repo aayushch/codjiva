@@ -9266,6 +9266,24 @@ check(
   await page.keyboard.press('Escape');
   await clickAt(5, 99);
 
+  // Enter after a line that opens a block starts the new line one level
+  // deeper, and a closing bracket typed at the start of a line goes back to
+  // where the block began. The file is indented with tabs.
+  await clickAt(10, 99);
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('x++');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('if x > 0 {');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('}');
+  await codeIs(tallyWith([[11, 0, '\t\tx++', '\t\tif x > 0 {', '\t\t}']]));
+  await undoAll();
+  await codeIs(TALLY);
+  check(
+    (await unsavedTabs()) === 0,
+    'Enter indents the new line one level more inside a block, and a closing bracket goes back to where the block began',
+  );
+
   // Only the lines in view and a few around them are in the page. Code that is
   // selected while the view scrolls can begin far outside of them, and the
   // keys still change all of it.
@@ -9286,8 +9304,9 @@ check(
         .locator('.source')
         .evaluate((view, top) => (view.scrollTop = top), (line - 1) * 20);
     await codeAt(5).filter({ hasText: LONG[4] }).waitFor();
-    // Drags from the start of line 5 while the wheel scrolls, and releases the
-    // pointer at the start of a line about 200 lines below. Returns that line.
+    // Drags from the start of line 5, scrolls the view while the button is
+    // down, and releases the pointer at the start of a line about 200 lines
+    // below. Returns that line.
     const dragFar = async () => {
       await scrollTo(1);
       await codeAt(5).waitFor();
@@ -9296,11 +9315,14 @@ check(
       await page.mouse.move(x, y);
       await page.mouse.down();
       await page.mouse.move(x, y + 60, { steps: 3 });
-      for (let step = 0; step < 10; step++) {
-        await page.mouse.wheel(0, 400);
-        await page.waitForTimeout(30);
-        await page.mouse.move(x, y + 60 + (step % 2));
-      }
+      // The view is scrolled as a whole, because how far one turn of the wheel
+      // scrolls during a drag differs between the engines. The pointer then
+      // moves, so that the end of the selection follows it.
+      await page.locator('.source').evaluate((view) => (view.scrollTop = 4000));
+      await page.waitForFunction(
+        () => document.querySelector('.source').scrollTop === 4000,
+      );
+      await page.mouse.move(x, y + 66, { steps: 3 });
       await page.waitForTimeout(100);
       const line = await page.evaluate(
         ([x, y]) =>
@@ -9308,7 +9330,7 @@ check(
             document.elementFromPoint(x, y).closest('.source-line').dataset
               .line,
           ),
-        [x, y + 61],
+        [x, y + 66],
       );
       await page.mouse.up();
       return line;

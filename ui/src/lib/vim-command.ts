@@ -158,7 +158,7 @@ const CLOSING = ')]}>';
 
 // The bracket that belongs to the one at `pos`, or null when there is none in
 // `lines`. The brackets in between are counted.
-function matching(lines: readonly string[], pos: Pos): Pos | null {
+export function matching(lines: readonly string[], pos: Pos): Pos | null {
   const bracket = lines[pos.line][pos.col];
   const opens = OPENING.indexOf(bracket);
   const isForward = opens >= 0;

@@ -21,6 +21,11 @@
 // `insertText` for pasted text. `replaceRange` is for every key that changes
 // selected code.
 //
+// Indentation. A new line starts with the white space of the line it comes
+// from, and is indented one level more inside a block (see `newline`). A
+// closing bracket that is typed at the start of a line goes back to the
+// indentation of the line that opened its block (see `setLine`).
+//
 // The commands of the normal mode. `{number}` in front of most of them repeats
 // them, as in `3dd`.
 //   - `h` `j` `k` `l` and the arrow keys move by one character or line.
@@ -74,6 +79,7 @@ import {
   changesText,
   type CharacterSearch,
   joinedLines,
+  matching,
   motionTarget,
   readCommand,
   type Span,
@@ -107,6 +113,11 @@ let yanked: { text: string; linewise: boolean } | null = null;
 // it.
 let lastChange: { command: VimEdit; typed: string | null } | null = null;
 
+// The brackets that open a block, and the ones that close it, in the same
+// order.
+const OPENERS = '([{';
+const CLOSERS = ')]}';
+
 // The arrow keys, as the letters that move the same way.
 const ARROWS: Record<string, string> = {
   ArrowLeft: 'h',
@@ -137,6 +148,9 @@ export class Editor<Buffer extends LineBuffer = EditBuffer> {
   // how many spaces are removed from a line that is indented with spaces. The
   // component sets it.
   indent = { text: '  ', width: 2 };
+  // True for a file in which a line that ends with a colon opens a block, as
+  // in Python. The component sets it.
+  colonOpensBlock = false;
   // The last `f`, `F`, `t` or `T`, for `;` and `,`.
   private search: CharacterSearch | null = null;
   // True once the command that runs has changed the text or started typing.
@@ -226,10 +240,14 @@ export class Editor<Buffer extends LineBuffer = EditBuffer> {
   // collects the changes is closed in front of the first white space
   // that is typed after other characters. With the Vim keys, everything
   // typed until Escape is one step.
+  //
+  // A closing bracket that was typed as the first character of its line is
+  // moved to where its block began (see `outdented`).
   setLine(text: string, col: number) {
     const old = this.text;
+    const typedOne = text.length === old.length + 1;
     const typedSpace =
-      text.length === old.length + 1 &&
+      typedOne &&
       col > 1 &&
       kindOf(text[col - 1]) === 0 &&
       kindOf(text[col - 2]) !== 0;
@@ -237,19 +255,60 @@ export class Editor<Buffer extends LineBuffer = EditBuffer> {
     this.buffer.start(this.pos);
     this.setText(text);
     this.place({ line: this.pos.line, col });
+    if (typedOne) this.outdent();
+  }
+
+  // After a closing bracket was typed as the first character of its line: gives
+  // the line the indentation of the line with the bracket that opens the block,
+  // when that is less than it has. Without such a bracket the line stays as it
+  // is.
+  private outdent() {
+    const { line, col } = this.pos;
+    const text = this.text;
+    const first = firstNonBlank(text);
+    const typedCloser = col === first + 1 && CLOSERS.includes(text[first]);
+    if (!typedCloser) return;
+    const open = matching(this.lines, { line, col: first });
+    if (!open || open.line === line) return;
+    const indent = indentOf(this.lines[open.line]);
+    if (indent.length >= first) return;
+    this.setText(indent + text.slice(first));
+    this.place({ line, col: indent.length + 1 });
+  }
+
+  // True when a line that ends with `text` opens a block: its last character
+  // that is not white space is an opening bracket, or a colon in a file where a
+  // colon opens a block. A comment at the end of the line is not looked for.
+  private opensBlock(text: string): boolean {
+    const last = text.trimEnd().slice(-1);
+    if (!last) return false;
+    return OPENERS.includes(last) || (last === ':' && this.colonOpensBlock);
   }
 
   // Enter: the line is divided at the caret. The new line starts with
   // the white space the line of the caret starts with.
+  //   - After a line that opens a block (`opensBlock`), the new line is
+  //     indented one level more.
+  //   - Between a bracket and the bracket that closes it, as in `{|}`, the
+  //     closing bracket also gets a line of its own, with the indentation of
+  //     the first line. The caret is on the line between the two.
   newline() {
     this.buffer.start(this.pos);
     const { line, col } = this.pos;
+    const before = this.text.slice(0, col);
+    const after = this.text.slice(col);
     const indent = indentOf(this.text).slice(0, col);
-    this.buffer.replace(line, 1, [
-      this.text.slice(0, col),
-      indent + this.text.slice(col),
-    ]);
-    this.place({ line: line + 1, col: indent.length });
+    let inner = indent;
+    if (this.opensBlock(before)) inner += this.indent.text;
+    const rest = after.trimStart();
+    const opener = before.trimEnd().slice(-1);
+    const closesIt =
+      inner !== indent &&
+      rest !== '' &&
+      rest[0] === CLOSERS[OPENERS.indexOf(opener)];
+    if (closesIt) this.buffer.replace(line, 1, [before, inner, indent + rest]);
+    else this.buffer.replace(line, 1, [before, inner + after]);
+    this.place({ line: line + 1, col: inner.length });
     if (!this.vim) this.buffer.finish(this.pos);
   }
 
@@ -767,10 +826,19 @@ export class Editor<Buffer extends LineBuffer = EditBuffer> {
 
   // `o` and `O`: puts a new line in at position `at` and starts typing
   // in it. The new line starts with the white space the line of the
-  // caret starts with.
+  // caret starts with. It is indented one level more inside a block:
+  //   - below a line that opens a block (`opensBlock`),
+  //   - above a line that starts with a closing bracket.
   private openLine(at: number) {
     this.buffer.start(this.pos);
-    const indent = indentOf(this.text);
+    const text = this.text;
+    const isBelow = at > this.pos.line;
+    const first = text[firstNonBlank(text)] ?? '';
+    const isInside = isBelow
+      ? this.opensBlock(text)
+      : first !== '' && CLOSERS.includes(first);
+    let indent = indentOf(text);
+    if (isInside) indent += this.indent.text;
     this.buffer.replace(at, 0, [indent]);
     this.mode = 'insert';
     this.place({ line: at, col: indent.length });
