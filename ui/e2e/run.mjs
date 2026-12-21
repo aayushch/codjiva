@@ -10486,6 +10486,14 @@ check(
     await page.keyboard.press('Enter');
     await page.locator('.file-tab.on', { hasText: 'shape.py' }).waitFor();
     await page.locator('.source-line[data-line="1"]').waitFor();
+    // The file is shown as plain text first, and its colours are added a
+    // moment later. Adding them replaces the content of each line. A
+    // selection made before that would end at the start of line 4, so the
+    // test waits until line 4 has its colours.
+    await page
+      .locator('.source-line[data-line="4"] .source-text [class*="tk-"]')
+      .first()
+      .waitFor();
     await clickAt(1, 99);
     await selectLines(3, 4);
     await formatKeys();
