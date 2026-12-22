@@ -13,7 +13,9 @@
     rowsOf,
     type DiffRow,
   } from '$lib/diff';
+  import { findInDiff, partsFound, type DiffMatch } from '$lib/diff-find';
   import { changeLinesLabel } from '$lib/discuss';
+  import { findCount, findPattern } from '$lib/find';
   import type { ChangeLines } from '$lib/ipc';
   import { selectBarPlace, type BarPlace } from '$lib/select-bar';
   import { discuss } from '$lib/state/discuss.svelte';
@@ -32,9 +34,11 @@
     app,
     CODE_FONT_DEFAULT,
     codeFontSize,
+    type DiffPlace,
     type MenuItem,
   } from '$lib/state/app.svelte';
   import { diffs } from '$lib/state/diffs.svelte';
+  import FindBar from './FindBar.svelte';
   import Icon from './Icon.svelte';
 
   // Shows two versions of a file as the lines that were removed and the
@@ -162,6 +166,19 @@
   // buttons for the next and the previous change do. In two columns the
   // strip is at the right edge of the right column.
   //
+  // Finding text. Command with F (Control with F outside macOS) opens a bar
+  // in the top right corner of the code (FindBar.svelte). While the Vim keys
+  // are on, the key `/` opens it too. Both versions are searched, also the
+  // lines that are folded away (`findInDiff` in $lib/diff-find). Every place
+  // the text stands is marked, and one of them is marked more strongly. Each
+  // place has a tick in a lane left of the ticks of the changes.
+  //   - Enter and the down button go to the next place, and Shift with Enter
+  //     and the up button to the one before. Command with G does the same
+  //     from the code. A place on a line that is folded away opens its fold.
+  //   - After `/`, Enter leaves the box. The keys `n` and `N` then go to the
+  //     next place and to the one before.
+  //   - Escape closes the bar and removes the marks.
+  //
   // Rows are `lineHeight` pixels tall, and only the rows in view, plus at
   // least `OVERSCAN` above and below, are in the page (see `first` and
   // `last`). In two columns each column
@@ -254,7 +271,18 @@
         diff = found;
         diffOf = wanted;
         problem = null;
-        if (other) startAtFirstChange();
+        if (!other) return;
+        const resume = app.resumeDiffAt;
+        app.resumeDiffAt = null;
+        // The tab was opened to show one of its lines. The effect that
+        // handles `app.diffReveal` scrolls to it.
+        const ask = app.diffReveal;
+        if (ask && ask.n !== revealed && isForThisTab(ask.tab)) {
+          opened = new Set();
+          return;
+        }
+        if (resume?.sides === wanted) void startAt(resume);
+        else void startAtFirstChange();
       })
       .catch((error) => {
         if (cancelled) return;
@@ -538,6 +566,47 @@
     await tick();
     scrollTo(starts.length ? topFor(starts[0]) : 0);
   }
+  // Scrolls to where the user was in these two versions before (see
+  // `DiffPlace` in lib/state/app.svelte.ts). The folds the user had opened
+  // are opened first. If the line is folded away in the layout the view has
+  // now, the view starts at the first change.
+  async function startAt(place: DiffPlace) {
+    opened = new Set(place.opened);
+    await tick();
+    const at = rowOfLine(place.fromNew, place.line);
+    if (at < 0) return startAtFirstChange();
+    scrollTo(Math.max(0, at * lineHeight + place.offset));
+    if (place.lefts.length !== panes.length) return;
+    panes.forEach((pane, index) => {
+      if (pane) pane.scrollLeft = place.lefts[index];
+    });
+  }
+  // Where the user is now, for the Back button, or null while the versions
+  // are being read and when no line of code is in the list of rows.
+  function placeNow(): DiffPlace | null {
+    if (!sides || !shownSides || !mover) return null;
+    const top = mover.scrollTop;
+    let at = Math.floor(top / lineHeight);
+    while (rows[at]?.kind === 'fold') at++;
+    const row = rows[at];
+    if (row?.kind !== 'line') return null;
+    const line = row.next ?? row.old;
+    if (line == null) return null;
+    return {
+      sides,
+      line,
+      fromNew: row.next != null,
+      offset: top - at * lineHeight,
+      lefts: panes.map((pane) => pane?.scrollLeft ?? 0),
+      opened: [...opened],
+    };
+  }
+  $effect(() => {
+    app.readDiffPlace = placeNow;
+    return () => {
+      if (app.readDiffPlace === placeNow) app.readDiffPlace = null;
+    };
+  });
   // The columns are made again when the layout changes between one column
   // and two, and another element scrolls up and down when `asOne` changes.
   // The view then starts at the top, so it is scrolled back to where it
@@ -618,7 +687,239 @@
     goToRow(at);
   }
 
+  // ---- Finding text
+
+  // `finding` is true while the bar is open, `findQuery` is the text in its
+  // box and `findCase` is true when capital letters are told from small ones.
+  let finding = $state(false);
+  let findQuery = $state('');
+  let findCase = $state(false);
+  let findInput: HTMLInputElement | undefined = $state();
+  // True when the bar was last opened with the Vim key `/`. Enter in the box
+  // then leaves the box.
+  let findByVim = false;
+  // True while there is text on screen that can be searched.
+  const searchable = $derived(
+    !!shownSides && !!diff && !diff.binary && !diff.tooLarge,
+  );
+  // The lines of the two versions. Both lists are empty while the bar is
+  // closed.
+  const oldLines = $derived(finding && diff ? linesOf(diff.oldText) : []);
+  const newLines = $derived(finding && diff ? linesOf(diff.newText) : []);
+  // Every place the text stands in the two versions. The core gives at most
+  // 2 MB of text for each version, so this reads a bounded amount.
+  const matches = $derived.by(() => {
+    if (!finding || !findQuery || !searchable) return [];
+    return findInDiff(
+      blocks,
+      oldLines,
+      newLines,
+      findQuery,
+      findCase,
+      app.diffSplit,
+    );
+  });
+  // Which of `matches` is shown, or -1 when there are none.
+  let findIndex = $state(-1);
+  const currentMatch = $derived(matches[findIndex] ?? null);
+  // The pattern the lines in the page are marked with, or null while nothing
+  // is searched for.
+  const findMarks = $derived.by(() => {
+    if (!finding || !findQuery) return null;
+    return findPattern(findQuery, findCase);
+  });
+
+  // For each line of the two versions, the position in `rows` of the row that
+  // shows it. The index in each list is the number of the line. A line that is
+  // folded away has the position of the row of its fold. Both lists are empty
+  // while the bar is closed.
+  const rowsByLine = $derived.by(() => {
+    const old: number[] = [];
+    const next: number[] = [];
+    if (!finding) return { old, next };
+    rows.forEach((row, at) => {
+      if (row.kind === 'line') {
+        if (row.old != null) old[row.old] = at;
+        if (row.next != null) next[row.next] = at;
+        return;
+      }
+      const block = blocks[row.block];
+      if (block?.kind !== 'same') return;
+      for (let i = 0; i < block.lines; i++) {
+        old[block.old + i] ??= at;
+        next[block.next + i] ??= at;
+      }
+    });
+    return { old, next };
+  });
+  const rowOfMatch = (match: DiffMatch) =>
+    (match.fromNew ? rowsByLine.next : rowsByLine.old)[match.line] ?? 0;
+  // The ticks of the places that were found. Places whose ticks would be at
+  // the same height share one tick, which goes to the first of them.
+  const findTicks = $derived.by(() => {
+    const byTop = new Map<number, { index: number; top: number }>();
+    const scale = height / Math.max(1, rows.length);
+    matches.forEach((match, index) => {
+      const middle = (rowOfMatch(match) + 0.5) * scale;
+      const top = Math.max(0, Math.round(middle) - 1);
+      if (!byTop.has(top)) byTop.set(top, { index, top });
+    });
+    return [...byTop.values()];
+  });
+
+  // Opens the bar, or goes back to its box when it is open. Text that is
+  // selected on one line is put into the box. `byVim` is true when the Vim
+  // key `/` opened the bar.
+  function openFind(byVim: boolean) {
+    findByVim = byVim;
+    const selected = window.getSelection()?.toString() ?? '';
+    if (selected && !selected.includes('\n')) findQuery = selected;
+    finding = true;
+    void tick().then(() => {
+      findInput?.focus();
+      findInput?.select();
+    });
+  }
+
+  // The position in `matches` of the place to show when a search starts.
+  //   - It is the first place from the first row in view on that is not
+  //     folded away.
+  //   - If there is none, it is the first place of the list that is not
+  //     folded away.
+  //   - If every place is folded away, it is the first place of the list.
+  // It is -1 when there are no places.
+  function firstToShow(found: DiffMatch[]): number {
+    const top = Math.floor((mover?.scrollTop ?? 0) / lineHeight);
+    let firstShown = -1;
+    for (let index = 0; index < found.length; index++) {
+      const at = rowOfMatch(found[index]);
+      if (rows[at]?.kind !== 'line') continue;
+      if (at >= top) return index;
+      if (firstShown < 0) firstShown = index;
+    }
+    if (firstShown >= 0) return firstShown;
+    return found.length ? 0 : -1;
+  }
+
+  // Scrolls to the place at position `index` of `matches`. A place that is
+  // folded away is shown first, with the other lines of its fold. A row that
+  // is in view already stays where it is. The column is scrolled sideways
+  // when the place is beyond its left or right edge.
+  async function showMatch(index: number) {
+    findIndex = index;
+    const match = matches[index];
+    if (!match) return;
+    const at = await unfoldedRow(match.fromNew, match.line);
+    if (at < 0 || !mover) return;
+    const top = at * lineHeight;
+    const firstWhole = mover.scrollTop + 2 * lineHeight;
+    const lastWhole = mover.scrollTop + mover.clientHeight - 2 * lineHeight;
+    if (top < firstWhole || top > lastWhole) scrollTo(topFor(at));
+    await tick();
+    scrollToMark();
+  }
+
+  // Scrolls a column sideways when the place that is marked most strongly is
+  // beyond its left or right edge.
+  function scrollToMark() {
+    const mark = codeArea?.querySelector('.diff-find.current');
+    const pane = mark?.closest('.diff-pane');
+    if (!mark || !pane) return;
+    const box = mark.getBoundingClientRect();
+    const frame = pane.getBoundingClientRect();
+    if (box.left < frame.left + 60 || box.right > frame.right - 40)
+      pane.scrollLeft += box.left - frame.left - frame.width / 3;
+  }
+
+  // Goes to the next place, or with `forward` false to the one before. After
+  // the last place comes the first, and before the first the last.
+  function findNext(forward: boolean) {
+    const total = matches.length;
+    if (!total) return;
+    const step = forward ? 1 : -1;
+    void showMatch((findIndex + step + total) % total);
+  }
+
+  // The text and the "Aa" button `findIndex` was last worked out for, or null
+  // while the bar is closed, and the place that was shown then.
+  let findShown: string | null = null;
+  let matchShown: DiffMatch | null = null;
+  // Works out which place is shown when the places change.
+  //   - After the text in the box or the "Aa" button changed, the view goes to
+  //     the place `firstToShow` gives.
+  //   - Otherwise the versions or the layout changed. The place that was shown
+  //     stays the current one when it is still there, and the view does not
+  //     scroll.
+  $effect(() => {
+    const found = matches;
+    const asked = finding ? JSON.stringify([findQuery, findCase]) : null;
+    untrack(() => {
+      const newSearch = asked !== findShown;
+      findShown = asked;
+      if (newSearch) {
+        void showMatch(firstToShow(found));
+        return;
+      }
+      const before = matchShown;
+      const same = found.findIndex(
+        (match) =>
+          match.fromNew === before?.fromNew &&
+          match.line === before.line &&
+          match.start === before.start,
+      );
+      findIndex = same >= 0 ? same : firstToShow(found);
+    });
+  });
+  $effect(() => {
+    if (currentMatch) matchShown = currentMatch;
+  });
+
+  // The keys of the box of the search.
+  function onFindKey(event: KeyboardEvent) {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      finding = false;
+      return;
+    }
+    if (event.key !== 'Enter') return;
+    event.preventDefault();
+    if (findByVim && app.settings?.vimKeys) findInput?.blur();
+    else findNext(!event.shiftKey);
+  }
+
+  // Handles the keys that open the search and go through its places. Returns
+  // true when `event` was one of them. `typing` is true when the key was
+  // pressed in a text field.
+  function handledFindKey(event: KeyboardEvent, typing: boolean): boolean {
+    if (!searchable || event.altKey) return false;
+    const key = event.key.toLowerCase();
+    // Command and Control both count, as for the search of the source view.
+    if (event.metaKey || event.ctrlKey) {
+      if (key === 'f' && !event.shiftKey) {
+        openFind(false);
+        return true;
+      }
+      if (key !== 'g' || !finding) return false;
+      findNext(!event.shiftKey);
+      return true;
+    }
+    if (typing || !app.settings?.vimKeys) return false;
+    if (event.key === '/') {
+      openFind(true);
+      return true;
+    }
+    if (key !== 'n' || !findQuery) return false;
+    // With the bar closed, the key opens it again, and the effect above goes
+    // to the first place from the view on.
+    if (finding) findNext(event.key === 'n');
+    else finding = true;
+    return true;
+  }
+
   // The keys of the view.
+  //   - The keys of the search are handled first (`handledFindKey`), and
+  //     Escape closes the search when it is open.
   //   - Escape removes the bar of the selected lines, and leaves no name
   //     selected when the name was selected in this view.
   //   - F7 goes to the next change, and Shift with F7 to the previous one.
@@ -631,11 +932,20 @@
       'input, textarea, [contenteditable]',
     );
     if (event.key === 'Escape') {
+      if (finding && !typing && !app.menu && !app.dialog) {
+        finding = false;
+        return;
+      }
       picked = null;
+      pointed = null;
       if (version && !typing && !app.menu && !app.dialog) app.clearSymbol();
       return;
     }
     if (app.dialog) return;
+    if (handledFindKey(event, !!typing)) {
+      event.preventDefault();
+      return;
+    }
     if (event.key === 'F7') {
       event.preventDefault();
       goToChange(!event.shiftKey);
@@ -679,10 +989,12 @@
   // line is empty, has a single space, so that it keeps its height and is
   // part of copied text.
   //
-  // Two kinds of parts of the code are wrapped in a <span> first.
+  // Three kinds of parts of the code are wrapped in a <span> first.
   //   - On a changed row, the parts that differ between the two versions
   //     have the class `diff-word`, while `app.diffWords` is on.
   //   - The uses of the selected name have the class `diff-use`.
+  //   - The places the search found have the class `diff-find`, and the one
+  //     the search is at has the class `current` as well.
   function htmlOf(row: DiffRow & { kind: 'line' }, column: Column) {
     const fromNew = showsNew(row, column);
     const line = fromNew ? row.next : row.old;
@@ -694,10 +1006,32 @@
     }
     const uses = usesOn(fromNew, line);
     if (uses) html = markColumns(html, uses, 'diff-use');
+    if (findMarks) html = withFound(html, fromNew, line, findMarks);
+    else if (pointed?.fromNew === fromNew && pointed.line === line)
+      html = markColumns(html, [pointed], 'diff-find current');
     const ending = app.showLineEndings
       ? ((fromNew ? newEnds : oldEnds)[line - 1] ?? null)
       : null;
     return markLine(html, app.showWhitespace, ending);
+  }
+
+  // The HTML `html` of line `line` of the new version (`fromNew` true) or of
+  // the old version, with the places that `pattern` matches wrapped.
+  function withFound(
+    html: string,
+    fromNew: boolean,
+    line: number,
+    pattern: RegExp,
+  ): string {
+    const text = (fromNew ? newLines : oldLines)[line - 1] ?? '';
+    const found = partsFound(text, pattern);
+    if (!found.length) return html;
+    const current = currentMatch;
+    const holdsCurrent = current?.fromNew === fromNew && current.line === line;
+    if (!holdsCurrent) return markColumns(html, found, 'diff-find');
+    const others = found.filter((part) => part.start !== current.start);
+    const marked = markColumns(html, others, 'diff-find');
+    return markColumns(marked, [current], 'diff-find current');
   }
 
   // True when the code a row has in a column is a line of the new
@@ -928,16 +1262,48 @@
   // on screen here. `revealed` is the number of the last request that was
   // handled. It starts at the number of the request that was there before
   // this view came on screen, which is not for this view.
-  let revealed = untrack(() => app.diffReveal?.n ?? 0);
+  //
+  // A request can be for one change tab only (`tab` of `app.diffReveal`): the
+  // user chose a line in the results of the search in the changed lines, and
+  // the tab is opened to show it. The request is then there before this view
+  // is, so `revealed` starts one below its number.
+  const isForThisTab = (tab: string | null) =>
+    tab != null && tab === entry?.key;
+  let revealed = untrack(() => {
+    const ask = app.diffReveal;
+    if (!ask) return 0;
+    return isForThisTab(ask.tab) ? ask.n - 1 : ask.n;
+  });
+  // The characters that are marked since such a request, or null. The mark
+  // goes away with a press in the code, with Escape, and when other versions
+  // are shown.
+  let pointed = $state<DiffMatch | null>(null);
+  async function reveal(fromNew: boolean, line: number) {
+    await showLine(fromNew, line);
+    await tick();
+    if (pointed) scrollToMark();
+  }
   $effect(() => {
     const ask = app.diffReveal;
     const shown = shownSides;
     if (!ask || ask.n === revealed || !shown) return;
+    if (ask.tab != null && !isForThisTab(ask.tab)) return;
     const inNew = sameSide(shown.new, ask.version);
     const inOld = sameSide(shown.old, ask.version);
     if (!inNew && !inOld) return;
     revealed = ask.n;
-    untrack(() => void showLine(inNew, ask.line));
+    untrack(() => {
+      pointed = null;
+      if (ask.mark)
+        pointed = {
+          fromNew: inNew,
+          line: ask.line,
+          start: ask.column,
+          end: ask.endColumn,
+        };
+      if (ask.tab != null) app.diffReveal = { ...ask, tab: null };
+      void reveal(inNew, ask.line);
+    });
   });
 
   // The position in `rows` of the row that shows line `line` of the new
@@ -950,22 +1316,29 @@
     });
   }
 
+  // The position in `rows` of the row that shows line `line` of the new
+  // version (`fromNew` true) or of the old version. If the line is folded
+  // away, its fold is opened first. The answer is -1 when neither version
+  // has the line.
+  async function unfoldedRow(fromNew: boolean, line: number): Promise<number> {
+    const at = rowOfLine(fromNew, line);
+    if (at >= 0) return at;
+    const block = blocks.findIndex((one) => {
+      if (one.kind !== 'same') return false;
+      const from = fromNew ? one.next : one.old;
+      return line >= from && line < from + one.lines;
+    });
+    if (block < 0) return -1;
+    opened = new Set([...opened, block]);
+    await tick();
+    return rowOfLine(fromNew, line);
+  }
+
   // Scrolls to line `line` of the new version (`fromNew` true) or of the
   // old version, and highlights its row for a moment. A line that is
   // folded away is shown first, with the other lines of its fold.
   async function showLine(fromNew: boolean, line: number) {
-    let at = rowOfLine(fromNew, line);
-    if (at < 0) {
-      const block = blocks.findIndex((one) => {
-        if (one.kind !== 'same') return false;
-        const from = fromNew ? one.next : one.old;
-        return line >= from && line < from + one.lines;
-      });
-      if (block < 0) return;
-      opened = new Set([...opened, block]);
-      await tick();
-      at = rowOfLine(fromNew, line);
-    }
+    const at = await unfoldedRow(fromNew, line);
     if (at < 0) return;
     scrollTo(topFor(at));
     clearTimeout(flashTimer);
@@ -1051,6 +1424,7 @@
   $effect(() => {
     void sides;
     app.changeLines = null;
+    pointed = null;
   });
 
   // What the left part of the bar says, or null while there is nothing to
@@ -1344,6 +1718,7 @@
           selecting = event.button === 0;
           if (event.button !== 0) return;
           picked = null;
+          pointed = null;
           pressedAt = { x: event.clientX, y: event.clientY };
         }}
         oncontextmenu={onMenu}
@@ -1420,6 +1795,40 @@
             </div>
           {/each}
         </div>
+        {#if finding}
+          <div class="diff-find-holder">
+            <FindBar
+              bind:query={findQuery}
+              bind:matchCase={findCase}
+              bind:input={findInput}
+              label="Find in this diff"
+              count={findCount(findIndex, matches.length)}
+              canStep={matches.length > 0}
+              onnext={findNext}
+              onkey={onFindKey}
+              onclose={() => (finding = false)}
+            />
+          </div>
+        {/if}
+        {#if findTicks.length}
+          <!-- The ticks of the places the search found. A press on one does
+               not move the keyboard focus, so that Enter in the box of the
+               search still goes to the next place. -->
+          <div class="diff-ticks">
+            {#each findTicks as tick (tick.top)}
+              <button
+                class="diff-tick found"
+                style:top="{tick.top}px"
+                aria-label="Go to match {tick.index + 1}"
+                onmousedown={(event) => {
+                  event.stopPropagation();
+                  event.preventDefault();
+                }}
+                onclick={() => showMatch(tick.index)}
+              ></button>
+            {/each}
+          </div>
+        {/if}
         {#if ticks.length}
           <!-- The strip lies over the right edge of the columns and does not
                scroll with them. A press on a tick does not start a text

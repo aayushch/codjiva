@@ -4,6 +4,7 @@
 
 use crate::windows;
 use codjiva_core::error::{AppError, Result};
+use codjiva_core::git_change_search::{self, ChangeHits, ChangeTarget};
 use codjiva_core::git_changes::{self, ChangeSet, Log};
 use codjiva_core::git_diff::{self, FileDiff, FileHistory, Side};
 use tauri::WebviewWindow;
@@ -89,6 +90,26 @@ pub async fn git_uncommitted_changes(
     tauri::async_runtime::spawn_blocking(move || {
         let workspace = windows::of(&window)?.workspace()?;
         Ok(git_changes::uncommitted(&workspace))
+    })
+    .await
+    .map_err(stopped)?
+}
+
+/// The places where `text` stands in the lines `target` added or removed.
+/// One such search runs at a time in a window: a new call stops the one that
+/// is running, which then answers with only a part of its places. A call
+/// with an empty `text` only stops the running search.
+#[tauri::command]
+pub async fn git_change_search(
+    target: ChangeTarget,
+    text: String,
+    window: WebviewWindow,
+) -> Result<ChangeHits> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let win = windows::of(&window)?;
+        let workspace = win.workspace()?;
+        let cancel = win.nav.next_change_search();
+        git_change_search::search(&workspace, &target, &text, &cancel)
     })
     .await
     .map_err(stopped)?

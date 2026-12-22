@@ -31,6 +31,7 @@
 // not here because it first asks about the changes that are not saved.
 
 import { api, type GitBranch, type GitComparison } from '$lib/ipc';
+import { FileSearch } from './file-search.svelte';
 
 class BranchesState {
   // The branches of the repository, in the order git_branches.rs gives
@@ -54,16 +55,15 @@ class BranchesState {
 
   // True while the search box of the Branches tab is open. The box takes
   // the place of the tabs in the head of the sidebar, and holds
-  // `branchQuery` for the list of branches and `fileQuery` for the list of
+  // `branchQuery` for the list of branches and `fileSearch` for the list of
   // the files that differ.
   searching = $state(false);
   // The words the list of branches is cut down to, or an empty text. A
   // branch stays in the list when its name or the name of the author of
   // its newest commit holds every word.
   branchQuery = $state('');
-  // The words the list of the files that differ is cut down to, or an
-  // empty text. A file stays in the list when its path holds every word.
-  fileQuery = $state('');
+  // The search in the list of the files that differ.
+  fileSearch = new FileSearch();
 
   // The full name of the branch the user selected to compare another
   // branch with, or null.
@@ -171,7 +171,7 @@ class BranchesState {
     if (!sameOrder && !swapped) {
       this.set = null;
       this.closed = {};
-      this.fileQuery = '';
+      this.fileSearch.clear();
     }
     return this.loadCompared();
   }
@@ -240,7 +240,7 @@ class BranchesState {
   toggleSearch() {
     this.searching = !this.searching;
     if (this.searching) return;
-    if (this.compared) this.fileQuery = '';
+    if (this.compared) this.fileSearch.clear();
     else this.branchQuery = '';
   }
 
@@ -253,7 +253,7 @@ class BranchesState {
     this.top = 0;
     this.searching = false;
     this.branchQuery = '';
-    this.fileQuery = '';
+    this.fileSearch.reset();
     this.picked = null;
     this.closed = {};
     this.switching = null;

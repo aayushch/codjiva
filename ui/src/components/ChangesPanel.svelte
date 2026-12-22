@@ -1,13 +1,8 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import { agoOf, dateOf } from '$lib/blame';
-  import {
-    changeKey,
-    changeTabOf,
-    matchingFiles,
-    shortHash,
-  } from '$lib/changes';
-  import type { GitChangedFile } from '$lib/ipc';
+  import { changeKey, changeTabOf, shortHash } from '$lib/changes';
+  import type { ChangeHit, ChangeTarget, GitChangedFile } from '$lib/ipc';
   import { app } from '$lib/state/app.svelte';
   import { changes } from '$lib/state/changes.svelte';
   import { diffs } from '$lib/state/diffs.svelte';
@@ -48,11 +43,30 @@
   // git reports other changed files (`app.gitEntries`).
 
   // While the search box in the head of the sidebar is open
-  // (`changes.searching`, see App.svelte), the list holds only the files
-  // whose path has every word of `changes.fileQuery`.
-  const query = $derived(changes.searching ? changes.fileQuery : '');
+  // (`changes.searching`, see App.svelte), the list holds only what
+  // `changes.fileSearch` finds: the files whose path has the words of the box,
+  // or the files that hold its text in a changed line.
+  const search = changes.fileSearch;
   const set = $derived(changes.set);
-  const files = $derived(set ? matchingFiles(set.files, query) : []);
+  const files = $derived.by(() => {
+    if (!set) return [];
+    return changes.searching ? search.filesOf(set.files) : set.files;
+  });
+  // The change on screen as the search for text names it, or null while the
+  // list of its files is not there.
+  const target = $derived.by((): ChangeTarget | null => {
+    if (!set) return null;
+    if (set.commit) return { kind: 'commit', commit: set.commit };
+    return { kind: 'uncommitted' };
+  });
+  // `set` is another object whenever the list was read again. The changed
+  // lines can then be other ones, so they are searched again.
+  $effect(() => {
+    void [set, search.query, search.mode];
+    const wanted = changes.searching ? target : null;
+    untrack(() => search.want(wanted));
+  });
+  $effect(() => () => search.stop());
 
   // The list git gave when the changes that are not committed were last
   // read for this panel. `changes.show` has read them when the panel
@@ -99,6 +113,11 @@
     if (set) void app.openChange(changeTabOf(set, file));
   }
 
+  // Opens the change tab of `file` at a place that the search found.
+  function openAt(file: GitChangedFile, hit: ChangeHit) {
+    if (set) void app.openChangeAt(changeTabOf(set, file), hit);
+  }
+
   const count = $derived(set?.files.length ?? 0);
   const now = () => Math.floor(Date.now() / 1000);
 
@@ -110,7 +129,7 @@
     // The change has files, and the words of the search box may leave none.
     if (count > 0) {
       if (files.length > 0) return '';
-      return 'No file has these words.';
+      return search.emptyNote;
     }
     if (set?.commit) return 'This commit changed no file.';
     return 'No uncommitted changes.';
@@ -138,12 +157,14 @@
 
 <ChangedFileTree
   {files}
+  hits={search.hits}
   closed={changes.closed}
   label="Changed files"
   {note}
   {isShown}
   ontoggle={(path) => changes.toggle(path)}
   onopen={open}
+  onhit={openAt}
   onleave={() => changes.hide()}
 />
 {#if set && changes.loaded && !changes.problem}

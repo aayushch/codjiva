@@ -19,7 +19,7 @@ pub const HISTORY_LIMIT: usize = 500;
 
 /// The largest text, in bytes, that is compared. A larger version is
 /// reported as too large and is not sent to the interface.
-const TEXT_LIMIT: usize = 2_000_000;
+pub(crate) const TEXT_LIMIT: usize = 2_000_000;
 
 /// One version of a file.
 ///   - With `commit`, it is the file as that commit has it. `commit` is the
@@ -251,7 +251,7 @@ pub fn file_history(ws: &Workspace, rel_path: &str) -> Option<FileHistory> {
 /// is a line such as `@@ -12,2 +14 @@`. The numbers after `-` are the first
 /// line and the count of lines of the old version, and the numbers after
 /// `+` are the same for the new version. A count that is left out is 1.
-fn parse_hunks(output: &str) -> Vec<Hunk> {
+pub(crate) fn parse_hunks(output: &str) -> Vec<Hunk> {
     let range = |text: &str| -> Option<(u32, u32)> {
         let (start, lines) = text.split_once(',').unwrap_or((text, "1"));
         Some((start.parse().ok()?, lines.parse().ok()?))

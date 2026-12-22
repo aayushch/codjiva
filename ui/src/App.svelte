@@ -3,13 +3,10 @@
   import { inDesktopApp } from '$lib/ipc';
   import { applyTheme, onSystemThemeChange } from '$lib/theme';
   import { marginColumnOf, tabSizeOf } from '$lib/whitespace';
-  import {
-    matchingBranches,
-    matchingCommits,
-    matchingFiles,
-  } from '$lib/changes';
+  import { matchingBranches, matchingCommits } from '$lib/changes';
   import { searchSeed } from '$lib/search';
   import { branches } from '$lib/state/branches.svelte';
+  import type { FileSearch } from '$lib/state/file-search.svelte';
   import { changes, type SideTab } from '$lib/state/changes.svelte';
   import { search } from '$lib/state/search.svelte';
   import { discuss } from '$lib/state/discuss.svelte';
@@ -158,26 +155,40 @@
   // while the box is empty.
   const searchCount = $derived.by(() => {
     if (changes.listed) {
-      if (!changes.fileQuery.trim()) return '';
-      const files = changes.set?.files ?? [];
-      return `${matchingFiles(files, changes.fileQuery).length}`;
+      return changes.fileSearch.countOf(changes.set?.files ?? []);
     }
     if (!changes.commitQuery.trim()) return '';
     return `${matchingCommits(changes.commits, changes.commitQuery).length}`;
   });
+  // What the button that opens the search box above a list of changed files
+  // says. The box finds files by their name, or text in the changed lines.
+  const FIND_CHANGED = 'Find files or changed text';
+  // The name of that box for a screen reader, and the hint in it while it is
+  // empty.
+  function fileSearchLabel(search: FileSearch): string {
+    if (search.mode === 'text') return 'Find text in the changed lines';
+    return 'Find files by their name';
+  }
+  function fileSearchHint(search: FileSearch): string {
+    if (search.mode === 'text') return 'Text in changed lines';
+    return 'Part of a path';
+  }
+  // What the button that opens the search box of the Commits tab says.
+  const commitSearchLabel = $derived.by(() => {
+    if (changes.listed) return FIND_CHANGED;
+    return 'Find in the commits';
+  });
   // What the button that opens the search box of the Branches tab says. It
   // names the list that is on screen in that tab.
   const branchSearchLabel = $derived.by(() => {
-    if (branches.compared) return 'Find in the files that differ';
+    if (branches.compared) return FIND_CHANGED;
     return 'Find in the branches';
   });
   // The same for the list of the Branches tab that is on screen: the files
   // that differ between two branches, or the branches.
   const branchSearchCount = $derived.by(() => {
     if (branches.compared) {
-      if (!branches.fileQuery.trim()) return '';
-      const files = branches.set?.files ?? [];
-      return `${matchingFiles(files, branches.fileQuery).length}`;
+      return branches.fileSearch.countOf(branches.set?.files ?? []);
     }
     if (!branches.branchQuery.trim()) return '';
     return `${matchingBranches(branches.list, branches.branchQuery).length}`;
@@ -690,9 +701,10 @@
         {#if branchesOpen && branches.searching}
           {#if branches.compared}
             <SideSearch
-              bind:value={branches.fileQuery}
-              label="Find in the files that differ"
-              placeholder="Part of a path"
+              bind:value={branches.fileSearch.query}
+              bind:mode={branches.fileSearch.mode}
+              label={fileSearchLabel(branches.fileSearch)}
+              placeholder={fileSearchHint(branches.fileSearch)}
               count={branchSearchCount}
               onclose={() => branches.toggleSearch()}
             />
@@ -715,9 +727,10 @@
         {:else if commitsOpen && changes.searching}
           {#if changes.listed}
             <SideSearch
-              bind:value={changes.fileQuery}
-              label="Find in the files of this change"
-              placeholder="Part of a path"
+              bind:value={changes.fileSearch.query}
+              bind:mode={changes.fileSearch.mode}
+              label={fileSearchLabel(changes.fileSearch)}
+              placeholder={fileSearchHint(changes.fileSearch)}
               count={searchCount}
               onclose={() => changes.toggleSearch()}
             />
@@ -795,12 +808,8 @@
           {#if commitsOpen}
             <button
               class="tb-btn tip-end"
-              data-tip={changes.listed
-                ? 'Find in the files of this change'
-                : 'Find in the commits'}
-              aria-label={changes.listed
-                ? 'Find in the files of this change'
-                : 'Find in the commits'}
+              data-tip={commitSearchLabel}
+              aria-label={commitSearchLabel}
               onclick={() => changes.toggleSearch()}
               ><Icon name="search" /></button
             >

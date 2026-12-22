@@ -31,7 +31,7 @@ use std::sync::{Arc, Mutex};
 use tauri::ipc::Channel;
 use tauri::WebviewWindow;
 
-/// What the navigation commands share: two switches, each of which stops a
+/// What the navigation commands share: three switches, each of which stops a
 /// search that is running.
 ///   - `search` stops the search for references. Only one such search runs
 ///     at a time, because the interface shows the references of one name.
@@ -39,7 +39,10 @@ use tauri::WebviewWindow;
 ///     workspace. Only one such search runs at a time, because the
 ///     interface shows the results of one query.
 ///
-/// The two kinds of search do not stop each other.
+///   - `change_search` stops the search for text in the lines a change added
+///     or removed. The sidebar shows the results of one such search.
+///
+/// The three kinds of search do not stop each other.
 ///
 /// `version` is the last version of a file in a commit that a name was
 /// looked up in, with its text read and parsed. A click on a name in the
@@ -50,6 +53,7 @@ use tauri::WebviewWindow;
 pub struct NavState {
     search: Mutex<Arc<AtomicBool>>,
     text_search: Mutex<Arc<AtomicBool>>,
+    change_search: Mutex<Arc<AtomicBool>>,
     version: Mutex<Option<(Side, Arc<Parsed>)>>,
 }
 
@@ -73,6 +77,12 @@ impl NavState {
     /// switch of a new one.
     fn next_text_search(&self) -> Arc<AtomicBool> {
         next_switch(&self.text_search)
+    }
+
+    /// Stops the running search in changed lines, if there is one, and
+    /// returns the switch of a new one.
+    pub fn next_change_search(&self) -> Arc<AtomicBool> {
+        next_switch(&self.change_search)
     }
 
     /// The text of the version `side` of a file, which must be a version

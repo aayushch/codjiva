@@ -19,6 +19,7 @@
 // `tabs` keeps what each of these tabs shows, by the `path` of the tab.
 
 import { api, type GitChangeSet, type GitLogEntry } from '$lib/ipc';
+import { FileSearch } from './file-search.svelte';
 import type { ChangeTab } from '$lib/changes';
 
 // The tabs of the sidebar.
@@ -60,16 +61,15 @@ class ChangesState {
 
   // True while the search box of the Commits tab is open. The box takes the
   // place of the tabs in the head of the sidebar, and holds
-  // `commitQuery` for the list of commits and `fileQuery` for the list of
+  // `commitQuery` for the list of commits and `fileSearch` for the list of
   // the files of a change.
   searching = $state(false);
   // The words the list of commits is cut down to, or an empty text. A
   // commit stays in the list when its message, its hash or its author
   // holds every word.
   commitQuery = $state('');
-  // The words the list of the files of a change is cut down to, or an empty
-  // text. A file stays in the list when its path holds every word.
-  fileQuery = $state('');
+  // The search in the list of the files of a change.
+  fileSearch = new FileSearch();
 
   // The Commits tab shows the files of this change in place of the list of
   // commits, or with null the list of commits. `commit` is the full hash of
@@ -148,7 +148,7 @@ class ChangesState {
     if (!same) {
       this.set = null;
       this.closed = {};
-      this.fileQuery = '';
+      this.fileSearch.clear();
     }
     return this.load();
   }
@@ -208,7 +208,7 @@ class ChangesState {
     this.commitsTop = 0;
     this.searching = false;
     this.commitQuery = '';
-    this.fileQuery = '';
+    this.fileSearch.reset();
   }
 
   // Opens the search box of the Commits tab, or closes it. Closing it
@@ -217,7 +217,7 @@ class ChangesState {
   toggleSearch() {
     this.searching = !this.searching;
     if (this.searching) return;
-    if (this.listed) this.fileQuery = '';
+    if (this.listed) this.fileSearch.clear();
     else this.commitQuery = '';
   }
 }

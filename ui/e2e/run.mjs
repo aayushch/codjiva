@@ -12548,7 +12548,7 @@ check(
   await logRows.filter({ hasText: 'Add two prices' }).click();
   await changeRow('legacy.go').waitFor();
   await page
-    .getByRole('button', { name: 'Find in the files of this change' })
+    .getByRole('button', { name: 'Find files or changed text' })
     .click();
   await page.locator('.side-search input').fill('LEGACY');
   const filesFound = await changeNames();
@@ -13100,20 +13100,28 @@ check(
   // The search box finds files of the comparison, and the back button
   // shows the branches again.
   await page
-    .getByRole('button', { name: 'Find in the files that differ' })
+    .getByRole('button', { name: 'Find files or changed text' })
     .click();
   await page.locator('.side-search input').fill('QUOTA');
   const comparedFound = await changeNames();
+  // The same box finds text in the lines that differ.
+  await page.getByRole('button', { name: 'Text in files' }).click();
+  await page.locator('.side-search input').fill('const limit');
+  const comparedHits = page.locator('.changes-tree .hit-line');
+  await comparedHits.first().waitFor();
+  const comparedLines = (await comparedHits.allTextContents()).join();
+  await page.getByRole('button', { name: 'File name' }).click();
   await page.keyboard.press('Escape');
   await changeRow('go.mod').waitFor();
   await backToBranches.click();
   await branchRows.nth(4).waitFor();
   check(
     comparedFound === 'diffs/|  quota.go A' &&
+      /^\+\d+(,[+−]\d+)*$/.test(comparedLines) &&
       (await backToBranches.count()) === 0 &&
       (await branchNames()).startsWith('main [current,compare]|'),
     'the search box finds the files of a comparison, and the back button shows the branches again',
-    `${comparedFound} / ${await branchNames()}`,
+    `${comparedFound} / ${comparedLines} / ${await branchNames()}`,
   );
 
   // The link "all files" of the change tab lists the comparison again,
@@ -17563,6 +17571,288 @@ const words = async (locator) =>
     .locator('.toast', { hasText: 'The shell could not be started.' })
     .locator('button')
     .click();
+}
+
+// ---- Back to a diff, finding text in a diff, and conflict markers
+// Two files are added. `mend/work.go` has two changes that are not
+// committed, at line 10 and at line 250, with a call of `Mend` beside the
+// second one. `mend/tool.go` defines `Mend`.
+{
+  await page.evaluate(() => {
+    const before = ['package mend', ''];
+    for (let i = 3; i <= 300; i++) before.push(`const Part${i} = ${i}`);
+    const after = [...before];
+    after[9] = 'const Part10 = 1000';
+    after[249] = 'var mended = Mend(250)';
+    const text = (lines) => lines.join('\n') + '\n';
+    window.__mockSetFile('mend/work.go', text(after));
+    window.__mockSetFile(
+      'mend/tool.go',
+      'package mend\n\nfunc Mend(n int) int {\n\treturn n\n}\n',
+    );
+    window.__mockGitHistory = {
+      ...window.__mockGitHistory,
+      'mend/work.go': {
+        pending: true,
+        commits: [
+          {
+            commit: 'e1'.padEnd(40, '0'),
+            author: 'Ada Writer',
+            time: 1_700_000_000,
+            summary: 'Add the parts',
+            text: text(before),
+          },
+        ],
+      },
+    };
+    window.__mockGitStatus = [{ path: 'mend/work.go', status: 'modified' }];
+    window.__mockEditFile('go.mod');
+    window.dispatchEvent(new Event('focus'));
+  });
+  await page.getByRole('tab', { name: 'Commits' }).click();
+  const backToCommits = page.getByRole('button', {
+    name: 'Back to the commits',
+  });
+  if (await backToCommits.count()) await backToCommits.click();
+  await page.getByText('Uncommitted changes', { exact: true }).first().click();
+  const changed = page
+    .locator('.changes-tree .row')
+    .filter({ has: page.getByText('work.go', { exact: true }) });
+  await changed.click();
+  await page.locator('.diff-line.added').first().waitFor();
+
+  // How far the diff is scrolled, whichever element scrolls.
+  const diffTop = () =>
+    page.evaluate(() =>
+      Math.max(
+        document.querySelector('.diff-scroll')?.scrollTop ?? 0,
+        document.querySelector('.diff-pane')?.scrollTop ?? 0,
+      ),
+    );
+  const mended = page.locator('.diff-line.added', { hasText: 'Mend(250)' });
+  for (const layout of ['Single', 'Split']) {
+    await page.getByRole('button', { name: 'Whole file' }).click();
+    await page.getByRole('button', { name: layout, exact: true }).click();
+    await page.getByRole('button', { name: 'Previous change' }).click();
+    await page.getByRole('button', { name: 'Next change' }).click();
+    await mended.waitFor();
+    await page.waitForTimeout(200);
+    const left = await diffTop();
+    // The name `Mend` in the row, under which the menu is opened.
+    const at = await mended.locator('.source-text').evaluate((holder) => {
+      const walker = document.createTreeWalker(holder, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const from = node.data.indexOf('Mend');
+        if (from < 0) continue;
+        const range = new Range();
+        range.setStart(node, from);
+        range.setEnd(node, from + 4);
+        const box = range.getBoundingClientRect();
+        return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+      }
+      return null;
+    });
+    await page.mouse.click(at.x, at.y, { button: 'right' });
+    await menuCommand('Go to definition').click();
+    await page.locator('.source-line', { hasText: 'func Mend' }).waitFor();
+    await page.getByRole('button', { name: 'Back', exact: true }).click();
+    await mended.waitFor();
+    await page.waitForTimeout(200);
+    const back = await diffTop();
+    check(
+      left > 1000 && Math.abs(back - left) <= 1,
+      `Back from a definition shows the diff scrolled as it was (${layout})`,
+      `${left} / ${back}`,
+    );
+  }
+
+  // Finding text in the diff, in one column and in two.
+  const box = page.getByLabel('Find in this diff');
+  const count = page.locator('.diff .find-count');
+  const current = page.locator('.diff-find.current');
+  for (const layout of ['Single', 'Split']) {
+    await page.getByRole('button', { name: 'Changes only' }).click();
+    await page.getByRole('button', { name: layout, exact: true }).click();
+    await page.keyboard.press(`${mod}+f`);
+    await box.fill('Part10 ');
+    await count.filter({ hasText: '1 of 2' }).waitFor();
+    const firstRemoved = await current
+      .first()
+      .locator('xpath=ancestor::*[@data-row]')
+      .getAttribute('class')
+      .then((name) => name.includes('removed'));
+    await box.press('Enter');
+    await count.filter({ hasText: '2 of 2' }).waitFor();
+    // The place can be several elements, one for each colour of the code.
+    const second = await page
+      .locator('.diff-line.added .diff-find.current')
+      .allTextContents();
+    check(
+      firstRemoved && second.join('') === 'Part10 ',
+      `the search of a diff goes from the removed line to the added line (${layout})`,
+      `${firstRemoved} / ${second.join('|')}`,
+    );
+    await shot(`12r-diff-find-${layout.toLowerCase()}`);
+    // Line 150 is folded away. The search opens its fold.
+    const foldsBefore = await page.locator('.diff-fold').count();
+    await box.fill('Part150');
+    await count.filter({ hasText: '1 of 1' }).waitFor();
+    await current.waitFor();
+    check(
+      (await page.locator('.diff-fold').count()) < foldsBefore &&
+        (await current.innerText()) === 'Part150' &&
+        (await page.locator('.diff-tick.found').count()) === 1,
+      `a place on a folded line is shown, and it has a tick (${layout})`,
+    );
+    await box.press('Escape');
+    await box.waitFor({ state: 'detached' });
+    check(
+      (await page.locator('.diff-find').count()) === 0,
+      `Escape closes the search of a diff and removes its marks (${layout})`,
+    );
+  }
+
+  // The Vim keys `/`, `n` and `N`.
+  await page.evaluate(() => window.__mockSettingsChanged({ vimKeys: true }));
+  await page.locator('.diff-line').first().click();
+  await page.keyboard.press('/');
+  await box.fill('Part25');
+  await count.filter({ hasText: / of 1\d$/ }).waitFor();
+  const start = await count.innerText();
+  await box.press('Enter');
+  const leftBox = await box.evaluate((one) => one !== document.activeElement);
+  await page.keyboard.press('n');
+  const next = await count.innerText();
+  await page.keyboard.press('Shift+N');
+  check(
+    leftBox && next !== start && (await count.innerText()) === start,
+    'the Vim keys /, n and N search a diff',
+    `${leftBox} / ${start} / ${next} / ${await count.innerText()}`,
+  );
+  await page.keyboard.press('Escape');
+  await page.evaluate(() => window.__mockSettingsChanged({ vimKeys: false }));
+
+  // The search of the sidebar finds text in the changed lines. A click on a
+  // line that was found opens the change of its file at that line.
+  await page.locator('.file-tab', { hasText: 'tool.go' }).click();
+  await page.locator('.source-line').first().waitFor();
+  await page
+    .getByRole('button', { name: 'Find files or changed text' })
+    .click();
+  const sideBox = page.locator('.side-search input');
+  const sideCount = page.locator('.side-search .muted');
+  await sideBox.fill('work');
+  const byName = await sideCount.innerText();
+  await page.getByRole('button', { name: 'Text in files' }).click();
+  await sideBox.fill('Part150');
+  await page.getByText('No changed line has this text.').waitFor();
+  await sideBox.fill('PART10 ');
+  const hitRows = page.locator('.changes-tree .row:has(.hit-line)');
+  await hitRows.nth(1).waitFor();
+  const hitLines = (
+    await hitRows.locator('.hit-line').allTextContents()
+  ).join();
+  await shot('12t-changed-text');
+  await sideBox.fill('mended');
+  await page.locator('.changes-tree mark', { hasText: 'mended' }).waitFor();
+  const oneHit = await sideCount.innerText();
+  await hitRows.first().click();
+  const pointed = page.locator('.diff-line.added .diff-find.current');
+  await pointed.waitFor();
+  check(
+    byName === '1' &&
+      hitLines === '−10,+10' &&
+      oneHit === '1' &&
+      (await pointed.innerText()) === 'mended' &&
+      (await pointed.evaluate((mark) => {
+        const { top } = mark.getBoundingClientRect();
+        return top > 0 && top < window.innerHeight;
+      })),
+    'the search of a change finds text in its changed lines only, and a click shows the line in the diff',
+    `${byName} / ${hitLines} / ${oneHit}`,
+  );
+  // When the same tab is shown again, it does not go to that line again.
+  await page.locator('.file-tab', { hasText: 'tool.go' }).click();
+  await page.locator('.source-line').first().waitFor();
+  await page.locator('.file-tab:has(.where)', { hasText: 'work.go' }).click();
+  await page.locator('.diff-line.added').first().waitFor();
+  await page.waitForTimeout(200);
+  check(
+    (await page.locator('.diff-find.current').count()) === 0,
+    'a line that was found is marked only when it was chosen',
+  );
+  await page.getByRole('button', { name: 'File name' }).click();
+  await page.getByRole('button', { name: 'Close the search' }).click();
+
+  // The changes in the tab of the file itself. A click on a line number goes
+  // to that line in the text of the same file. Back shows the changes again
+  // where they were, and Forward shows the text again.
+  await page.keyboard.press(`${mod}+KeyP`);
+  await page.locator('.dialog.quick .input').fill('mend/work.go');
+  await page.locator('.quick-row').first().waitFor();
+  await page.keyboard.press('Enter');
+  await page
+    .locator('.file-tab.on:not(:has(.where))', { hasText: 'work.go' })
+    .waitFor();
+  await page.locator('.tab.source-tab').click();
+  await page.locator('.source-line').first().waitFor();
+  await page.getByRole('button', { name: 'Changes', exact: true }).click();
+  await page.getByRole('button', { name: 'Whole file' }).click();
+  await page.getByRole('button', { name: 'Next change' }).click();
+  await page.getByRole('button', { name: 'Next change' }).click();
+  await mended.waitFor();
+  await page.waitForTimeout(200);
+  const ownLeft = await diffTop();
+  await mended.locator('.diff-num.to-line').click();
+  await page.locator('.source-line[data-line="250"]').waitFor();
+  await page.getByRole('button', { name: 'Back', exact: true }).click();
+  await mended.waitFor();
+  await page.waitForTimeout(200);
+  const ownBack = await diffTop();
+  await page.getByRole('button', { name: 'Forward', exact: true }).click();
+  await page.locator('.source-line[data-line="250"]').waitFor();
+  check(
+    ownLeft > 1000 &&
+      Math.abs(ownBack - ownLeft) <= 1 &&
+      (await page.locator('.diff').count()) === 0,
+    'Back and Forward go between the changes of a file and its text',
+    `${ownLeft} / ${ownBack}`,
+  );
+
+  // Conflict markers in the text of a file.
+  await page.evaluate(() => {
+    const lines = ['package mend', ''];
+    for (let i = 3; i <= 200; i++) lines.push(`const Part${i} = ${i}`);
+    lines.splice(
+      100,
+      0,
+      '<<<<<<< HEAD',
+      'const Mine = 1',
+      '=======',
+      'const Theirs = 2',
+      '>>>>>>> other',
+    );
+    window.__mockSetFile('mend/clash.go', lines.join('\n') + '\n');
+  });
+  await page.keyboard.press(`${mod}+KeyP`);
+  await page.locator('.dialog.quick .input').fill('mend/clash.go');
+  await page.locator('.quick-row').first().waitFor();
+  await page.keyboard.press('Enter');
+  await page.locator('.file-tab.on', { hasText: 'clash.go' }).waitFor();
+  await page.locator('.tab.source-tab').click();
+  const conflictTick = page.locator('.source-tick.conflict');
+  await conflictTick.waitFor();
+  await conflictTick.click();
+  await page.locator('.source-line.conflict').first().waitFor();
+  const markers = await page
+    .locator('.source-line.conflict')
+    .evaluateAll((rows) => rows.map((one) => one.dataset.line).join());
+  check(
+    markers === '101,103,105' && (await conflictTick.count()) === 1,
+    'the conflict markers of a file are highlighted, and the conflict has a tick',
+    markers,
+  );
+  await shot('12s-conflict');
 }
 
 check(errors.length === 0, 'the page logged no errors', errors.join(' | '));

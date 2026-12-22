@@ -7,6 +7,15 @@ import type { NavSpan } from './ipc';
 // file has more, and marking them all would make typing slow.
 export const FIND_LIMIT = 5000;
 
+// The pattern that finds `query` as plain text. Capital and small letters
+// count as the same unless `matchCase` is true.
+export function findPattern(query: string, matchCase: boolean): RegExp {
+  // The query is text, so every character that means something in a regular
+  // expression is escaped.
+  const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(escaped, matchCase ? 'g' : 'gi');
+}
+
 // Every place `query` stands in `lines`, the lines of a file, in the order
 // of the file. A place is the line, counted from 1, and the columns of its
 // first character and of the character after its last. Capital and small
@@ -19,12 +28,7 @@ export function findMatches(
   matchCase: boolean,
 ): NavSpan[] {
   if (!query) return [];
-  // The query is text, so every character that means something in a regular
-  // expression is escaped.
-  const pattern = new RegExp(
-    query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
-    matchCase ? 'g' : 'gi',
-  );
+  const pattern = findPattern(query, matchCase);
   const found: NavSpan[] = [];
   for (let index = 0; index < lines.length; index++) {
     for (const match of lines[index].matchAll(pattern)) {

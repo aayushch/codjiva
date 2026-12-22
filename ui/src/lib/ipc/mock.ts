@@ -23,6 +23,8 @@ import type {
   AppError,
   ArtifactDetail,
   ArtifactSummary,
+  ChangeHit,
+  ChangeHits,
   AskEvent,
   AskRequest,
   Changes,
@@ -258,6 +260,8 @@ function chunkPart(relPath: string, chunk: number, from?: number): FileChunk {
     tail: text.endsWith('\n') ? end : feed < 0 ? first : first + feed + 1,
   };
 }
+// The files `gitCompareBranches` listed last, for `gitChangeSearch`.
+let mockCompared: GitChangedFile[] = [];
 // The results of the searches of `fileFind`, by the file, its stamp, its
 // size and what was searched for.
 const mockFinds = new Map<string, FindSummary>();
@@ -2048,6 +2052,51 @@ export const mockApi: Api = {
   // The files git reports as changed (see `gitStatus`), each compared with
   // its newest commit. An entry of `window.__mockGitStatus` can name the
   // earlier path of a renamed file as `from`.
+  // Searches the lines that differ between the two versions of each file of
+  // the change. A comparison is searched in the files `gitCompareBranches`
+  // listed last.
+  async gitChangeSearch(target, text): Promise<ChangeHits> {
+    let files = mockCompared;
+    if (target.kind === 'commit')
+      files = (await this.gitCommitChanges(target.commit)).files;
+    if (target.kind === 'uncommitted')
+      files = (await this.gitUncommittedChanges())?.files ?? [];
+    const hits: ChangeHit[] = [];
+    const add = (
+      path: string,
+      lines: string[],
+      first: number,
+      count: number,
+      removed: boolean,
+    ) => {
+      const part = lines.slice(first - 1, first - 1 + count);
+      for (const found of findMatches(part, text, false)) {
+        const code = part[found.line - 1];
+        const line = first + found.line - 1;
+        const { column, endColumn } = found;
+        const textColumn = column;
+        hits.push({
+          path,
+          line,
+          column,
+          endColumn,
+          text: code,
+          textColumn,
+          removed,
+        });
+      }
+    };
+    for (const file of files) {
+      const old = file.old ? mockVersionText(file.old) : '';
+      const next = file.new ? mockVersionText(file.new) : '';
+      for (const hunk of mockHunks(old, next)) {
+        const { oldStart, oldLines, newStart, newLines } = hunk;
+        add(file.path, old.split('\n'), oldStart, oldLines, true);
+        add(file.path, next.split('\n'), newStart, newLines, false);
+      }
+    }
+    return { hits, truncated: false };
+  },
   async gitUncommittedChanges() {
     const entries: (GitEntry & { from?: string })[] =
       (window as any).__mockGitStatus ?? [];
@@ -2182,6 +2231,7 @@ export const mockApi: Api = {
         ),
       );
     }
+    mockCompared = files;
     const tip = (branch: MockBranch) => ({
       refname: mockRefname(branch),
       name: branch.name,

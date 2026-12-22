@@ -11,6 +11,7 @@ import {
   type ArtifactDetail,
   type ArtifactSummary,
   type Bookmark,
+  type ChangeHit,
   type Changes,
   type GitBranch,
   type GitEntry,
@@ -309,18 +310,43 @@ export type FilmMoment = {
   sceneT: number;
 };
 
+// Where the user is in the diff view (DiffView.svelte).
+//   - `sides` names the two versions that are compared, as the text
+//     DiffView.svelte makes of them. The rest counts only for these two
+//     versions.
+//   - `line` is the number of the first line of code in view. It is a line
+//     of the new version when `fromNew` is true, and otherwise of the old
+//     version. A line is kept and not a scroll position, because the
+//     position of a line changes with the layout of the view.
+//   - `offset` is how many pixels the view is scrolled past the top edge of
+//     that line. It is negative when the line starts below the top edge of
+//     the view.
+//   - `lefts` is how far each column is scrolled sideways, in pixels.
+//   - `opened` are the folded stretches of unchanged lines the user opened.
+export type DiffPlace = {
+  sides: string;
+  line: number;
+  fromNew: boolean;
+  offset: number;
+  lefts: number[];
+  opened: number[];
+};
+
 // One place the user has been, for the Back and Forward buttons: what was
 // selected and the tab. For the source view it also holds `line`, the line
 // that was marked there, and `top`, the first line that was in view when the
 // user left, so that Back shows the file scrolled as it was. For a film it
 // holds how far the film had played when the user left. `stop` is the `id`
 // of the stop of the code trail that was current at this place, or null
-// when the trail was empty (see lib/trail.ts).
+// when the trail was empty (see lib/trail.ts). `diff` says where the diff
+// view was scrolled to when the user left, or is null when the place did
+// not show the diff view.
 export type Place = {
   selected: string;
   tab: ViewTab;
   line: number | null;
   top: number | null;
+  diff: DiffPlace | null;
   filmTime: number | null;
   stop: number | null;
 };
@@ -1561,13 +1587,28 @@ class AppState {
   // of its two versions, with the characters to mark. `n` is another
   // number for every request, so that asking for the same place twice
   // scrolls twice. Null while nothing was asked for.
+  //   - `tab` is the key of the change tab the request is for, when that tab
+  //     is being opened for it (`openChangeAt`). The diff view of that tab
+  //     sets it to null when it has shown the place. It is null for a request
+  //     to the diff view that is on screen.
+  //   - `mark` is true when the characters are to be marked, and false when
+  //     only the row is highlighted for a moment.
   diffReveal = $state.raw<{
     version: GitSide;
     line: number;
     column: number;
     endColumn: number;
     n: number;
+    tab: string | null;
+    mark: boolean;
   } | null>(null);
+  // Says where the user is in the diff view. DiffView.svelte sets it while
+  // it is on screen, and it is null otherwise. `leavePlace` calls it.
+  readDiffPlace: (() => DiffPlace | null) | null = null;
+  // Where the diff view starts when it shows its next two versions. Back
+  // and Forward set it, so that the changes are scrolled as the user left
+  // them. With null the diff view starts at the first change.
+  resumeDiffAt: DiffPlace | null = null;
   // Whether the source view and the diff view draw a mark on each space and
   // tab (`showWhitespace`) and at the end of each line (`showLineEndings`).
   // The toolbar's whitespace menu changes them. They are kept with the
@@ -1685,6 +1726,16 @@ class AppState {
       this.fileInfo = null;
       this.folderInfo = null;
     });
+  }
+
+  // Shows the change tab `entry` at a place the search in the changed lines
+  // found.
+  async openChangeAt(entry: ChangeTab, hit: ChangeHit) {
+    const version = hit.removed ? entry.file.old : entry.file.new;
+    // The request is made before the tab is shown, so that the tab goes to
+    // the place and not to its first change.
+    if (version) this.revealInDiff(version, hit, entry.key, true);
+    await this.openChange(entry);
   }
 
   // Switches the selected file between its text and its changes.
@@ -2913,15 +2964,19 @@ class AppState {
   // the film from there.
   // If it is the source view, the first line in view is kept with the place
   // in the same way, so that Back shows the file scrolled as the user left
-  // it.
+  // it. If the changes of the file are on screen, where the user is in them
+  // is kept as well.
   private leavePlace() {
     const here = this.places[this.placeIndex];
     if (here && this.tab === 'film' && this.filmMoment)
       here.filmTime = this.filmMoment.t;
-    if (here && this.tab === 'source' && here.selected === this.selected)
+    if (here && this.tab === 'source' && here.selected === this.selected) {
       here.top = this.sourceTop;
+      here.diff = this.readDiffPlace?.() ?? null;
+    }
     this.resumeFilmAt = null;
     this.resumeSourceAt = null;
+    this.resumeDiffAt = null;
   }
 
   // Adds the place on screen after `placeIndex`, unless it is the place already
@@ -2933,6 +2988,7 @@ class AppState {
       tab: this.tab,
       line: this.tab === 'source' ? this.sourceLine : null,
       top: null,
+      diff: null,
       filmTime: null,
       stop: this.trail.current,
     };
@@ -3019,6 +3075,7 @@ class AppState {
     try {
       if (place.tab === 'film') this.resumeFilmAt = place.filmTime;
       if (place.tab === 'source') this.resumeSourceAt = place.top;
+      this.resumeDiffAt = place.diff;
       if (isChangeTab(place.selected))
         await this.openChange(changes.tabs[place.selected]);
       else if (place.selected.startsWith(PIPELINE_PREFIX))
@@ -3028,6 +3085,18 @@ class AppState {
         // A folder opens on its visual. Its map is the other thing it has.
         if (place.tab === 'map') await this.setTab('map');
       } else {
+        // A file shows its text or its changes, and the two can be two
+        // places of the same file: going to a definition from the changes
+        // can lead to the text of that file.
+        //   - A place that showed the changes shows them again.
+        //   - A place that showed the text shows the text again when the
+        //     user comes to it from another place of the same file.
+        if (place.diff) {
+          this.diffs[place.selected] = true;
+          delete this.previews[place.selected];
+        } else if (place.selected === this.cameFrom) {
+          delete this.diffs[place.selected];
+        }
         await this.selectFileAgain(
           place.selected,
           place.tab === 'source' && place.line != null ? place.line : undefined,
@@ -4198,13 +4267,21 @@ class AppState {
   }
 
   // Asks the diff view to scroll to a place of one of its two versions.
-  private revealInDiff(version: GitSide, place: NavSpan) {
+  // `tab` and `mark` are as in `diffReveal`.
+  private revealInDiff(
+    version: GitSide,
+    place: NavSpan,
+    tab: string | null = null,
+    mark = false,
+  ) {
     this.diffReveal = {
       version,
       line: place.line,
       column: place.column,
       endColumn: place.endColumn,
       n: (this.diffReveal?.n ?? 0) + 1,
+      tab,
+      mark,
     };
   }
 

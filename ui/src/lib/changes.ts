@@ -15,6 +15,7 @@
 
 import { ORDER } from './gitStatus';
 import type {
+  ChangeHit,
   ChangeRef,
   GitBranch,
   GitBranchTip,
@@ -184,6 +185,9 @@ export const shortHash = (commit: string) => commit.slice(0, 7);
 //     false when the user closed the folder, and its rows are then left out.
 //     `status` is the status the folder shows for the files inside it.
 //   - `file`: a changed file. `name` is the last part of its path.
+//   - `hit`: a line of the file above it that holds the text the user
+//     searches for. `path` names the place and is different for every row,
+//     and `name` is the line of code without the spaces around it.
 // `depth` is how many folder rows the row is inside.
 export type ChangeRow =
   | {
@@ -200,6 +204,14 @@ export type ChangeRow =
       name: string;
       depth: number;
       file: GitChangedFile;
+    }
+  | {
+      kind: 'hit';
+      path: string;
+      name: string;
+      depth: number;
+      file: GitChangedFile;
+      hit: ChangeHit;
     };
 
 // A folder while the rows are worked out: its path, the folders and the
@@ -217,13 +229,16 @@ const byName = (a: string, b: string) =>
 
 // The rows of the list for `files`, from the top down. Inside a folder the
 // folders come first and then the files, each ordered by name, as in the
-// file tree. `closed` holds the paths of the folders the user closed.
+// file tree. `closed` holds the paths of the folders the user closed. `hits`
+// holds the places a search found, by the path of their file. They are listed
+// below the row of the file.
 //
 // A folder above files with different statuses shows the one that comes
 // first in `ORDER` of gitStatus.ts.
 export function changeRows(
   files: GitChangedFile[],
   closed: ReadonlySet<string>,
+  hits?: ReadonlyMap<string, ChangeHit[]>,
 ): ChangeRow[] {
   const root: Folder = { path: '', dirs: new Map(), files: [], status: null };
   for (const file of files) {
@@ -277,7 +292,7 @@ export function changeRows(
     const sorted = [...folder.files].sort((a, b) =>
       byName(a.path.split('/').pop()!, b.path.split('/').pop()!),
     );
-    for (const file of sorted)
+    for (const file of sorted) {
       rows.push({
         kind: 'file',
         path: file.path,
@@ -285,6 +300,13 @@ export function changeRows(
         depth,
         file,
       });
+      for (const hit of hits?.get(file.path) ?? []) {
+        const sign = hit.removed ? '-' : '+';
+        const path = `${file.path}:${sign}${hit.line}:${hit.column}`;
+        const name = hit.text.trim();
+        rows.push({ kind: 'hit', path, name, depth: depth + 1, file, hit });
+      }
+    }
   };
   add(root, 0);
   return rows;

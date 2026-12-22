@@ -311,6 +311,24 @@ fn hit_at(
     }
 }
 
+/// The matches of `pattern` in `code`, which is line `line` of the file at
+/// `path`. `code` can have a carriage return at its end, which is not part
+/// of the line. A regular expression such as `x*` matches nothing at all in
+/// many places. Those are not results.
+pub fn hits_in_line<'a>(
+    path: &'a str,
+    line: u32,
+    code: &'a str,
+    pattern: &'a TextPattern,
+) -> impl Iterator<Item = TextHit> + 'a {
+    let code = code.trim_end_matches('\r');
+    pattern
+        .regex
+        .find_iter(code)
+        .filter(|found| !found.is_empty())
+        .map(move |found| hit_at(path, line, code, found.start(), found.end()))
+}
+
 /// The matches of `pattern` in `text`, the content of the file at `path`,
 /// in the order of the file. At most [`MAX_TEXT_HITS`] are returned.
 fn in_file(path: &str, text: &str, pattern: &TextPattern) -> Vec<TextHit> {
@@ -323,20 +341,8 @@ fn in_file(path: &str, text: &str, pattern: &TextPattern) -> Vec<TextHit> {
     }
     let mut hits = Vec::new();
     for (row, code) in text.split('\n').enumerate() {
-        let code = code.trim_end_matches('\r');
-        for found in pattern.regex.find_iter(code) {
-            // A regular expression such as `x*` matches nothing at all in
-            // many places. Those are not results.
-            if found.is_empty() {
-                continue;
-            }
-            hits.push(hit_at(
-                path,
-                row as u32 + 1,
-                code,
-                found.start(),
-                found.end(),
-            ));
+        for hit in hits_in_line(path, row as u32 + 1, code, pattern) {
+            hits.push(hit);
             if hits.len() == MAX_TEXT_HITS {
                 return hits;
             }

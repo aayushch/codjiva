@@ -64,8 +64,8 @@ pub use index::{
 pub use lookup::{lookup, lookup_in, Basis, Group, Lookup, Span, Target};
 pub use refs::{references, references_in, Reference, RefsEvent};
 pub use search::{
-    file_filter, search_text, text_pattern, BadGlob, FileFilter, TextEvent,
-    TextHit, TextPattern, TextQuery, MAX_TEXT_HITS,
+    file_filter, hits_in_line, search_text, text_pattern, BadGlob, FileFilter,
+    TextEvent, TextHit, TextPattern, TextQuery, MAX_TEXT_HITS,
 };
 pub use server::{narrowed, references_at, Place};
 pub use syntax::{Kind, Role};

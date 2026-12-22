@@ -320,6 +320,8 @@ export const tauriApi: Api = {
     invoke('git_file_diff', { old, new: next, ignoreWhitespace, words }),
   gitCommitChanges: (commit) => invoke('git_commit_changes', { commit }),
   gitUncommittedChanges: () => invoke('git_uncommitted_changes'),
+  gitChangeSearch: (target, text) =>
+    invoke('git_change_search', { target, text }),
   gitLog: (skip, limit) => invoke('git_log', { skip, limit }),
   gitBranch: () => invoke('git_branch'),
   gitHead: () => invoke('git_head'),

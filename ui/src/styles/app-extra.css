@@ -1709,6 +1709,14 @@ button.log-command:hover {
 .source-line::selection {
   background: transparent;
 }
+/* A line with a conflict marker of git (`conflictsIn` in
+   lib/conflicts.ts). No other line and no other tick has this colour. The
+   rules for the line a jump led to and for the lines of an open discussion
+   come later in this file, so their background is drawn in its place. */
+.source-line.conflict {
+  background: color-mix(in srgb, var(--lp-purple) 30%, transparent);
+  box-shadow: inset 3px 0 0 var(--lp-purple);
+}
 /* The line a jump led to. The class `ref` is also the class of a link in
    the inspector (app-shell.css), which has padding, a pointer and an
    underline when the pointer is over it. A line of code has none of
@@ -5574,6 +5582,16 @@ button.outline-fold:hover {
   width: 8px;
   opacity: 1;
 }
+/* The tick of a conflict (`conflictTicks` in lib/conflicts.ts). These ticks
+   have a lane of their own, left of the lane of the errors and warnings.
+   SourceView.svelte sets the height, which is the length of the conflict. */
+.source-tick.conflict,
+.source-tick.conflict:hover {
+  right: 57px;
+  width: 6px;
+  border-radius: 1px;
+  background: var(--lp-purple);
+}
 /* The strip the ticks of LargeSourceView.svelte are drawn on. It is at the
    right edge of `.source-frame` and as tall as it. LargeSourceView.svelte
    sets its width (`tickStrip`): the strip is as wide as the lanes that
@@ -6228,6 +6246,25 @@ button.diff-hash:hover {
     var(--diff-added) 50%
   );
 }
+/* The tick of a place the search of the diff view found. These ticks have
+   the colour of the marked text and a lane of their own, left of the ticks
+   of the changes, so that neither covers the other. */
+.diff-tick.found,
+.diff-tick.found:hover {
+  right: 32px;
+  width: 6px;
+  height: 3px;
+  border-radius: 1px;
+  background: var(--accent);
+}
+/* The place of the search bar of the diff view (FindBar.svelte), over the
+   code and the ticks. It takes no room and does not scroll with the code. */
+.diff-find-holder {
+  position: absolute;
+  top: 0;
+  right: 0;
+  z-index: 3;
+}
 /* The columns are a little paler while the versions of another change are
    being read, so that the change of the old rows is not taken for the new
    one. */
@@ -6314,6 +6351,16 @@ button.diff-hash:hover {
 .diff-use {
   background-color: color-mix(in srgb, var(--second) 22%, transparent);
   border-radius: 2px;
+}
+/* The places the search of the diff view found, and the one it is at. They
+   have the colours of a search in the source view
+   (`::highlight(find-match)` and `::highlight(find-current)`). */
+.diff-find {
+  background-color: color-mix(in srgb, var(--accent) 32%, transparent);
+}
+.diff-find.current {
+  background-color: var(--accent);
+  color: var(--ground);
 }
 /* A row of a two-column view whose line is only in the other column. */
 .diff-line.blank {
@@ -6731,6 +6778,23 @@ button.diff-hash:hover {
   font-size: calc(11px * var(--ui-scale));
   letter-spacing: 0;
   color: var(--shell-text-2);
+}
+
+/* The row of a place that the search in the changed lines found
+   (ChangedFileTree.svelte): the sign and the number of the line, in the
+   colour of a removed or of an added line, and the line of code. */
+.changes-tree .hit-line {
+  flex: none;
+  font-size: calc(11.5px * var(--ui-scale));
+  color: var(--diff-added);
+}
+.changes-tree .hit-line.removed {
+  color: var(--diff-removed);
+}
+.changes-tree .row .nav-code {
+  flex: 1;
+  min-width: 0;
+  color: var(--ink);
 }
 
 /* ---------- the list of commits of the branch (CommitList.svelte) ----------

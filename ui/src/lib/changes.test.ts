@@ -111,6 +111,27 @@ describe('changeRows', () => {
     expect(brief(rows)).not.toContain('    rate.go');
   });
 
+  it('lists the places a search found below their file', () => {
+    const hit = (line: number, removed: boolean) => ({
+      path: 'README.md',
+      line,
+      column: 2,
+      endColumn: 5,
+      text: `  line ${line}`,
+      textColumn: 2,
+      removed,
+    });
+    const hits = new Map([['README.md', [hit(4, true), hit(4, false)]]]);
+    const readme = files.filter((one) => one.path === 'README.md');
+    const rows = changeRows(readme, new Set(), hits);
+    expect(brief(rows)).toEqual(['README.md', '  line 4', '  line 4']);
+    expect(rows.map((row) => row.path)).toEqual([
+      'README.md',
+      'README.md:-4:2',
+      'README.md:+4:2',
+    ]);
+  });
+
   it('gives a folder the first status of the files inside it', () => {
     const rows = changeRows(files, new Set());
     const status = (name: string) => {

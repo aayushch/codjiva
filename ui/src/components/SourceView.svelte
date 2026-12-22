@@ -15,6 +15,7 @@
     firstMatchFrom,
     matchFromLine,
   } from '$lib/find';
+  import { conflictsIn, conflictTicks } from '$lib/conflicts';
   import { FILE_KINDS } from '$lib/artifacts';
   import { asMade, sameScope, scopeTitle, type FileScope } from '$lib/discuss';
   import { highlightLines, linesOf, plainLines } from '$lib/highlight';
@@ -55,6 +56,7 @@
   import { tick, untrack } from 'svelte';
   import CaretPlace from './CaretPlace.svelte';
   import CompletionList from './CompletionList.svelte';
+  import FindBar from './FindBar.svelte';
   import Icon from './Icon.svelte';
   import LspCard from './LspCard.svelte';
 
@@ -127,6 +129,13 @@
   // keeps them between runs (`app.pins`) and puts them on the right line
   // after the file changed, as it does for bookmarks. F2 and the bookmark
   // button of the toolbar leave them out.
+  //
+  // Conflicts. A line with a conflict marker of git, such as `<<<<<<< HEAD`,
+  // has a purple background (`conflictsIn` in lib/conflicts.ts). Each
+  // conflict has a purple tick in a lane of its own at the right edge of the
+  // view. The tick is as tall as the conflict is long, and a click on it goes
+  // to the first marker. The markers are found in the text on screen, so they
+  // follow what the user types, and git is not asked.
   //
   // The last change of a line. A click on a line asks git who changed that
   // line last, and the answer is written after the code of the line in a
@@ -1290,6 +1299,17 @@
     });
     return ticks;
   });
+
+  // The conflict markers in the text on screen. They are looked for again
+  // when a file was read and when the user changed the text. The file has at
+  // most 2 MiB, and looking through that much takes under a millisecond.
+  const conflicts = $derived.by(() => {
+    void [lines, textRev, edit?.rev];
+    return conflictsIn(code());
+  });
+  const conflictMarks = $derived(
+    conflictTicks(conflicts.blocks, lineCount, height),
+  );
 
   // The ticks for the uses of the selected name in this file (`uses`, which
   // includes the selected name itself), one per line. They are drawn in a
@@ -3719,59 +3739,19 @@
     {/if}
     {#if finding}
       <!-- The bar stays in the top right corner of the view while the code
-         scrolls under it. A press in the bar is not a press in the code. -->
+         scrolls under it. -->
       <div class="source-find-holder">
-        <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-        <div
-          class="source-find"
-          role="search"
-          onmousedown={(event) => event.stopPropagation()}
-          onclick={(event) => event.stopPropagation()}
-          ondblclick={(event) => event.stopPropagation()}
-          oncontextmenu={(event) => event.stopPropagation()}
-        >
-          <input
-            class="input"
-            placeholder="Find in this file"
-            aria-label="Find in this file"
-            spellcheck="false"
-            autocomplete="off"
-            bind:this={findInput}
-            bind:value={findQuery}
-            onkeydown={onFindKey}
-          />
-          <span class="find-count" aria-live="polite"
-            >{findQuery ? findCount(findIndex, matches.length) : ''}</span
-          >
-          <button
-            class="tb-btn find-case tip-end"
-            class:on={findCase}
-            aria-pressed={findCase}
-            aria-label="Match case"
-            data-tip="Match case"
-            onclick={() => (findCase = !findCase)}>Aa</button
-          >
-          <button
-            class="tb-btn tip-end"
-            aria-label="Previous match"
-            data-tip="Previous (Shift+Enter)"
-            disabled={!matches.length}
-            onclick={() => findNext(false)}><Icon name="up" /></button
-          >
-          <button
-            class="tb-btn tip-end"
-            aria-label="Next match"
-            data-tip="Next (Enter)"
-            disabled={!matches.length}
-            onclick={() => findNext(true)}><Icon name="down" /></button
-          >
-          <button
-            class="tb-btn tip-end"
-            aria-label="Close the search"
-            data-tip="Close (Esc)"
-            onclick={() => (finding = false)}><Icon name="close" /></button
-          >
-        </div>
+        <FindBar
+          bind:query={findQuery}
+          bind:matchCase={findCase}
+          bind:input={findInput}
+          label="Find in this file"
+          count={findCount(findIndex, matches.length)}
+          canStep={matches.length > 0}
+          onnext={findNext}
+          onkey={onFindKey}
+          onclose={() => (finding = false)}
+        />
       </div>
     {/if}
     {#if problem}
@@ -3801,6 +3781,7 @@
               class:vim-cursor={vim && number === cursor}
               class:bookmarked={bookmarked.has(number)}
               class:pinned={pinned.has(number)}
+              class:conflict={conflicts.markers.has(number)}
               class:found={!canMark && matches[findIndex]?.line === number}
               class:in-scope={!!openNow &&
                 number >= openNow.startLine &&
@@ -3900,7 +3881,7 @@
   {#if place}
     <CaretPlace {place} right={barWidth} bottom={barHeight} />
   {/if}
-  {#if !problem && !loading && (bookmarks.length || pins.length || findTicks.length || useTicks.length || diagnosticTicks.length)}
+  {#if !problem && !loading && (bookmarks.length || pins.length || findTicks.length || useTicks.length || diagnosticTicks.length || conflictMarks.length)}
     <!-- The ticks are at the right edge of `frame`, outside the element
            that scrolls, so nothing in the code moves them. A press on a
            tick is not a press in the code. The wheel over a tick scrolls
@@ -3908,8 +3889,28 @@
            first, so that the tick of a bookmark at the same height is on
            top. The ticks of the uses of the selected name are in their own
            lane and cover neither, and so are the ticks of the errors and
-           warnings of the language server. -->
+           warnings of the language server and the ticks of the
+           conflicts. -->
     <div class="source-ticks" style:right="{barWidth}px" onwheel={onTickWheel}>
+      {#each conflictMarks as tick (tick.top)}
+        <button
+          class="source-tick conflict"
+          style:top="{tick.top}px"
+          style:height="{tick.height}px"
+          title="Conflict on line {tick.line}"
+          aria-label="Go to the conflict on line {tick.line}"
+          onmousedown={(event) => {
+            // A press here is not a press in the code, so the caret
+            // stays where it is.
+            event.stopPropagation();
+            event.preventDefault();
+          }}
+          onclick={(event) => {
+            event.stopPropagation();
+            showLine(tick.line);
+          }}
+        ></button>
+      {/each}
       {#each diagnosticTicks as tick (tick.top)}
         <button
           class="source-tick level"

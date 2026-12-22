@@ -72,6 +72,7 @@
   import { watches } from '$lib/state/watches.svelte';
   import { tick, untrack } from 'svelte';
   import CaretPlace from './CaretPlace.svelte';
+  import FindBar from './FindBar.svelte';
   import Icon from './Icon.svelte';
   import LogFilterView from './LogFilterView.svelte';
   import WrapProbe from './WrapProbe.svelte';
@@ -4597,59 +4598,19 @@
     {/if}
     {#if finding}
       <!-- The bar stays in the top right corner of the view while the code
-         scrolls under it. A press in the bar is not a press in the code. -->
+         scrolls under it. -->
       <div class="source-find-holder">
-        <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-        <div
-          class="source-find"
-          role="search"
-          onmousedown={(event) => event.stopPropagation()}
-          onclick={(event) => event.stopPropagation()}
-          ondblclick={(event) => event.stopPropagation()}
-          oncontextmenu={(event) => event.stopPropagation()}
-        >
-          <input
-            class="input"
-            placeholder="Find in this file"
-            aria-label="Find in this file"
-            spellcheck="false"
-            autocomplete="off"
-            bind:this={findInput}
-            bind:value={findQuery}
-            onkeydown={onFindKey}
-          />
-          <span class="find-count" aria-live="polite"
-            >{findQuery ? findCountText : ''}</span
-          >
-          <button
-            class="tb-btn find-case tip-end"
-            class:on={findCase}
-            aria-pressed={findCase}
-            aria-label="Match case"
-            data-tip="Match case"
-            onclick={() => (findCase = !findCase)}>Aa</button
-          >
-          <button
-            class="tb-btn tip-end"
-            aria-label="Previous match"
-            data-tip="Previous (Shift+Enter)"
-            disabled={!findTotal}
-            onclick={() => findNext(false)}><Icon name="up" /></button
-          >
-          <button
-            class="tb-btn tip-end"
-            aria-label="Next match"
-            data-tip="Next (Enter)"
-            disabled={!findTotal}
-            onclick={() => findNext(true)}><Icon name="down" /></button
-          >
-          <button
-            class="tb-btn tip-end"
-            aria-label="Close the search"
-            data-tip="Close (Esc)"
-            onclick={() => (finding = false)}><Icon name="close" /></button
-          >
-        </div>
+        <FindBar
+          bind:query={findQuery}
+          bind:matchCase={findCase}
+          bind:input={findInput}
+          label="Find in this file"
+          count={findCountText}
+          canStep={findTotal > 0}
+          onnext={findNext}
+          onkey={onFindKey}
+          onclose={() => (finding = false)}
+        />
       </div>
     {/if}
     {#if copying}

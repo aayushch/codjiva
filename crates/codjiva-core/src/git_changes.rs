@@ -77,7 +77,7 @@ pub struct ChangeSet {
 ///   - A file inside the workspace folder gets its path without `prefix`.
 ///   - Any other file gets one `../` for each folder of `prefix` that is not
 ///     above the file, and then the rest of its own path.
-fn shown_path(prefix: &str, root_path: &str) -> String {
+pub(crate) fn shown_path(prefix: &str, root_path: &str) -> String {
     if let Some(inside) = root_path.strip_prefix(prefix) {
         return inside.to_string();
     }

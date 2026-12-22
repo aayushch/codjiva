@@ -1117,6 +1117,7 @@ pub fn run() {
             git_diff::git_file_diff,
             git_diff::git_commit_changes,
             git_diff::git_uncommitted_changes,
+            git_diff::git_change_search,
             git_diff::git_log,
             git_diff::git_branch,
             git_diff::git_head,

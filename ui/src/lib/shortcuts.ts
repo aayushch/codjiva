@@ -232,7 +232,13 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
   {
     // DiffView.svelte handles these keys.
     title: 'Changes of a file',
-    shortcuts: [same('Next and previous change', 'F7', 'Shift+F7')],
+    shortcuts: [
+      same('Next and previous change', 'F7', 'Shift+F7'),
+      command('Find in both versions', 'F'),
+      command('Next and previous match, while the search is open', 'G', '⇧G'),
+      same('Find, and next and previous match, with Vim keys', '/', 'n', 'N'),
+      same('Close the search, or select no name', 'Esc'),
+    ],
   },
   {
     // FilmPlayer.svelte handles these keys.

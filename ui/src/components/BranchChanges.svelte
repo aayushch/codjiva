@@ -5,10 +5,9 @@
     comparedLabel,
     compareKey,
     compareTabOf,
-    matchingFiles,
     shortHash,
   } from '$lib/changes';
-  import type { GitChangedFile } from '$lib/ipc';
+  import type { ChangeHit, ChangeTarget, GitChangedFile } from '$lib/ipc';
   import { app } from '$lib/state/app.svelte';
   import { branches } from '$lib/state/branches.svelte';
   import ChangedFileTree from './ChangedFileTree.svelte';
@@ -76,11 +75,29 @@
   // another one.
 
   // While the search box in the head of the sidebar is open
-  // (`branches.searching`, see App.svelte), the list holds only the files
-  // whose path has every word of `branches.fileQuery`.
-  const query = $derived(branches.searching ? branches.fileQuery : '');
+  // (`branches.searching`, see App.svelte), the list holds only what
+  // `branches.fileSearch` finds: the files whose path has the words of the box,
+  // or the files that hold its text in a changed line.
+  const search = branches.fileSearch;
   const set = $derived(branches.set);
-  const files = $derived(set ? matchingFiles(set.files, query) : []);
+  const files = $derived.by(() => {
+    if (!set) return [];
+    return branches.searching ? search.filesOf(set.files) : set.files;
+  });
+  // The comparison on screen as the search for text names it, or null while
+  // the list of its files is not there.
+  const target = $derived.by((): ChangeTarget | null => {
+    if (!set) return null;
+    return { kind: 'compare', from: set.from, to: set.head.commit };
+  });
+  // `set` is another object whenever the list was read again. The changed
+  // lines can then be other ones, so they are searched again.
+  $effect(() => {
+    void [set, search.query, search.mode];
+    const wanted = branches.searching ? target : null;
+    untrack(() => search.want(wanted));
+  });
+  $effect(() => () => search.stop());
 
   // The answer git had given when this panel appeared. `branches.compare`
   // has read the comparison by then, so that answer is not a reason to read
@@ -113,6 +130,11 @@
     if (set) void app.openChange(compareTabOf(set, file));
   }
 
+  // Opens the change tab of `file` at a place that the search found.
+  function openAt(file: GitChangedFile, hit: ChangeHit) {
+    if (set) void app.openChangeAt(compareTabOf(set, file), hit);
+  }
+
   const count = $derived(set?.files.length ?? 0);
 
   // What the list says in place of its rows, or an empty text when it has
@@ -123,7 +145,7 @@
     if (count === 0 && set?.sinceSplit)
       return `${set.head.name} changed no file since it left ${set.base.name}.`;
     if (count === 0) return 'The two branches have the same files.';
-    if (files.length === 0) return 'No file has these words.';
+    if (files.length === 0) return search.emptyNote;
     return '';
   });
 
@@ -166,12 +188,14 @@
 
 <ChangedFileTree
   {files}
+  hits={search.hits}
   closed={branches.closed}
   label="Files that differ"
   {note}
   {isShown}
   ontoggle={(path) => branches.toggle(path)}
   onopen={open}
+  onhit={openAt}
   onleave={() => branches.back()}
 />
 {#if compared}

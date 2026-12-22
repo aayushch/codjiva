@@ -1,7 +1,8 @@
 <script lang="ts">
   import { changeRows, type ChangeRow } from '$lib/changes';
   import { GIT_LETTER, gitTitle } from '$lib/gitStatus';
-  import type { GitChangedFile } from '$lib/ipc';
+  import type { ChangeHit, GitChangedFile } from '$lib/ipc';
+  import { hitParts } from '$lib/search';
   import { app, rowHeight } from '$lib/state/app.svelte';
   import Icon from './Icon.svelte';
 
@@ -17,10 +18,17 @@
   // status at its right end, and a deleted file has its name struck
   // through.
   //
+  // While the user searches for text in the changed lines, the row of each
+  // file has a row below it for every place that was found: `+` for a line
+  // the change added or `−` for a line it removed, the number of the line,
+  // and the line itself with the found text marked.
+  //
   // The props:
   //   - `files` are the files to list. The component that renders this one
   //     has already left out the files that the words of its search box do
   //     not match.
+  //   - `hits` are the places that were found, by the path of their file. It
+  //     is empty while no text is searched for.
   //   - `closed` holds the folders the user closed, by their path, with the
   //     value true. The rows inside a closed folder are left out.
   //   - `label` names the list for a screen reader.
@@ -32,10 +40,12 @@
   //   - `ontoggle` is called with the path of a folder, to close it when it
   //     is open and to open it when it is closed.
   //   - `onopen` is called with a file, to show its change.
+  //   - `onhit` is called with a file and a place in it, to show the change of
+  //     the file at that place.
   //   - `onleave` is called when the user presses Escape.
   //
   // A click on the row of a folder calls `ontoggle`. A click on the row of
-  // a file calls `onopen`.
+  // a file calls `onopen`, and a click on a place that was found calls `onhit`.
   //
   // Keys, while the list has focus. The up and down arrow keys, Home and
   // End move the cursor. Enter and Space do what a click on the row does.
@@ -49,21 +59,25 @@
   // is given it.
   let {
     files,
+    hits,
     closed,
     label,
     note,
     isShown,
     ontoggle,
     onopen,
+    onhit,
     onleave,
   }: {
     files: GitChangedFile[];
+    hits: ReadonlyMap<string, ChangeHit[]>;
     closed: Record<string, boolean>;
     label: string;
     note: string;
     isShown: (file: GitChangedFile) => boolean;
     ontoggle: (path: string) => void;
     onopen: (file: GitChangedFile) => void;
+    onhit: (file: GitChangedFile, hit: ChangeHit) => void;
     onleave: () => void;
   } = $props();
 
@@ -79,7 +93,7 @@
   const closedPaths = $derived(
     new Set(Object.keys(closed).filter((path) => closed[path])),
   );
-  const rows = $derived(changeRows(files, closedPaths));
+  const rows = $derived(changeRows(files, closedPaths, hits));
   const first = $derived(
     Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - OVERSCAN),
   );
@@ -105,6 +119,7 @@
     if (!row) return;
     cursor = index;
     if (row.kind === 'dir') ontoggle(row.path);
+    else if (row.kind === 'hit') onhit(row.file, row.hit);
     else onopen(row.file);
   }
 
@@ -143,9 +158,11 @@
     reveal(next);
   }
 
-  // The tooltip of a row: its path, and for a file what was done to it.
+  // The tooltip of a row: its path, and for a file what was done to it. For a
+  // place that was found it is the line of code.
   function titleOf(row: ChangeRow) {
     if (row.kind === 'dir') return row.path;
+    if (row.kind === 'hit') return row.name;
     const words = [row.path, gitTitle(row.file.status, false)];
     if (row.file.from) words.push(`renamed from ${row.file.from}`);
     return words.join(' · ');
@@ -157,6 +174,14 @@
   function chevronOf(row: ChangeRow): string {
     if (row.kind !== 'dir') return '';
     return row.open ? '▾' : '▸';
+  }
+
+  // The git status whose colour the name of a row has. A place that was found
+  // has none.
+  function statusOf(row: ChangeRow) {
+    if (row.kind === 'dir') return row.status;
+    if (row.kind === 'file') return row.file.status;
+    return undefined;
   }
 </script>
 
@@ -182,7 +207,7 @@
           class:cursor={index === cursor}
           class:gone={row.kind === 'file' && row.file.status === 'deleted'}
           style:--depth={row.depth}
-          data-git={row.kind === 'dir' ? row.status : row.file.status}
+          data-git={statusOf(row)}
           role="treeitem"
           aria-selected={selected}
           aria-expanded={row.kind === 'dir' ? row.open : undefined}
@@ -192,8 +217,18 @@
           onkeydown={() => {}}
         >
           <span class="chev">{chevronOf(row)}</span>
-          <Icon name={row.kind === 'dir' ? 'dir' : 'file'} />
-          <span class="name">{row.name}</span>
+          {#if row.kind === 'hit'}
+            {@const parts = hitParts(row.hit)}
+            <span class="hit-line" class:removed={row.hit.removed}
+              >{row.hit.removed ? '−' : '+'}{row.hit.line}</span
+            >
+            <span class="nav-code"
+              >{parts.before}<mark>{parts.match}</mark>{parts.after}</span
+            >
+          {:else}
+            <Icon name={row.kind === 'dir' ? 'dir' : 'file'} />
+            <span class="name">{row.name}</span>
+          {/if}
           {#if row.kind === 'file'}
             <span class="git-letter">{GIT_LETTER[row.file.status]}</span>
           {/if}

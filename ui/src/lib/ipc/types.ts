@@ -1754,6 +1754,22 @@ export type TextHit = NavSpan & {
   text: string;
   textColumn: number;
 };
+// The change whose lines `gitChangeSearch` searches.
+//   - `commit`: the commit with the full hash `commit`.
+//   - `uncommitted`: the changes that are not committed.
+//   - `compare`: the difference between two commits, given as full hashes.
+export type ChangeTarget =
+  | { kind: 'commit'; commit: string }
+  | { kind: 'uncommitted' }
+  | { kind: 'compare'; from: string; to: string };
+// One place where the text of a search stands in a line that a change added
+// or removed. `path` is the path of the file as `GitChangedFile` has it. When
+// `removed` is true, `line` is a line of the old version of the file.
+// Otherwise it is a line of the new version.
+export type ChangeHit = TextHit & { removed: boolean };
+// The places such a search found, file by file. `truncated` is true when it
+// stopped at its limit.
+export type ChangeHits = { hits: ChangeHit[]; truncated: boolean };
 // What a search for text reports while it runs: more matches, in the order
 // they are listed, and at the end how it went. `total` is the number of
 // matches and `files` the number of files they are in. `truncated` is true
@@ -2669,6 +2685,11 @@ export interface Api {
   // when git cannot say, for example for a folder that is not inside a
   // repository.
   gitUncommittedChanges(): Promise<GitChangeSet | null>;
+  // The places where `text` stands in the lines `target` added or removed.
+  // Capital and small letters count as the same. One such search runs at a
+  // time: a call stops the one that is running, whose answer then has only a
+  // part of its places. A call with an empty `text` only stops it.
+  gitChangeSearch(target: ChangeTarget, text: string): Promise<ChangeHits>;
   // At most `limit` commits of the branch that is checked out, newest
   // first, after leaving out the `skip` newest ones. When the workspace is
   // a folder inside the repository, only the commits that changed something
