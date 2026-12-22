@@ -33,7 +33,10 @@
   import { columnOf, LineStarts, utf8Bytes } from '$lib/caret-place';
   import {
     HeldSelection,
+    isWithin,
+    RightClickSelection,
     type CodeLines,
+    type CodePlace,
     type CodeRange,
   } from '$lib/code-selection';
   import { MarkRepaint } from '$lib/mark-repaint';
@@ -1463,18 +1466,36 @@
     return importAt(text, columnAt(row, event));
   }
 
+  // The menu of a right-click in the code. It has commands for what is under
+  // the pointer: a name, the path of an import, selected lines or a text
+  // that can be read as something else. It ends with Cut, Copy and Paste.
+  //   - Copy is there when text is selected.
+  //   - Cut is there when text is selected and the file can be changed.
+  //   - Paste is there when the file can be changed. It puts the text of the
+  //     clipboard where the user right-clicked, or in the place of the
+  //     selected text when the right-click was on it (`pasteRangeAt`). It is
+  //     disabled while the clipboard holds no text.
+  // Where none of these is there, this view has no menu, and
+  // ContextMenu.svelte offers Copy for a right-click on selected text.
+  // What was selected when the right button was pressed (see
+  // `RightClickSelection` in lib/code-selection.ts).
+  const rightClick = new RightClickSelection();
+
   function onMenu(event: MouseEvent) {
+    rightClick.undo();
     const name = nameAt(event.clientX, event.clientY);
     const imported = importUnder(event);
     const scope = picked?.scope;
     const selected = window.getSelection()?.toString();
+    // The selected code, kept now: the menu takes the keyboard focus, and
+    // WebKit then removes the selection of the page.
+    const marked = selectedRange();
+    const wide = held.reachesOut ? marked : null;
+    const editable = canChange();
     // True when the selected text can be read as something else, such as
     // a Unix time as a date (see lib/inspect.ts).
     const readable = !!selected && inspect(selected).length > 0;
-    // Anywhere but on a name, on the path of an import, on selected lines
-    // or on such a text, this view has no menu. ContextMenu.svelte then
-    // offers Copy for a right-click on selected text.
-    if (!name && !imported && !scope && !readable) return;
+    if (!name && !imported && !scope && !readable && !editable) return;
     hover = null;
     const items: MenuItem[] = [];
     if (imported) {
@@ -1537,9 +1558,38 @@
           label: inspectLabel(selected),
           action: () => app.openInspect(clientX, clientY, selected),
         });
-      items.push({ label: 'Copy', action: () => void copySelected(selected) });
+      if (editable && marked) {
+        const cut = marked;
+        items.push({ label: 'Cut', action: () => void cutPicked(cut) });
+      }
+      items.push({
+        label: 'Copy',
+        action: () => void copySelected(selected, wide),
+      });
     }
-    app.openMenu(event, items);
+    if (!editable) return app.openMenu(event, items);
+    const into = pasteRangeAt(event, marked);
+    app.openMenuWithPaste(event, items, () => void pasteOver(into));
+  }
+
+  // Where the command Paste of the menu puts the text of the clipboard.
+  //   - A right-click on the selected code `marked` replaces it.
+  //   - A right-click on a line puts the text at the column under the
+  //     pointer, or at the end of the line when the pointer is after it.
+  //   - A right-click below the last line puts the text at the end of the
+  //     file.
+  function pasteRangeAt(event: MouseEvent, marked: CodeRange | null) {
+    const target = event.target as Element;
+    const row = target.closest<HTMLElement>('.source-line');
+    let place: CodePlace;
+    if (row) {
+      place = { line: Number(row.dataset.line), col: columnAt(row, event) };
+    } else {
+      const last = Math.max(1, lineCount);
+      place = { line: last, col: lineText(last).length };
+    }
+    if (marked && isWithin(place, marked)) return marked;
+    return { from: place, to: place };
   }
 
   // The search for text in the file. `finding` is true while its bar is
@@ -2178,11 +2228,27 @@
 
   // Copies the selected code, for the command "Copy" of the context menu.
   // `inPage` is the text the browser has selected. It is only a part of the
-  // selected code when that reaches out of the page.
-  async function copySelected(inPage: string) {
-    const range = held.reachesOut ? selectedRange() : null;
+  // selected code when that reaches out of the page. `range` is then the
+  // whole selected code. The menu passes the range it kept when it opened.
+  async function copySelected(
+    inPage: string,
+    range = held.reachesOut ? selectedRange() : null,
+  ) {
     const text = range ? textIn(range) : inPage;
     await navigator.clipboard.writeText(text).catch((error) => app.fail(error));
+  }
+
+  // Puts the selected code `range` on the clipboard and removes it from the
+  // file, for the command Cut of the context menu. The code stays when it
+  // could not be copied, and when the file changed meanwhile.
+  async function cutPicked(range: CodeRange) {
+    const [path, rev] = [relPath, textRev];
+    try {
+      await navigator.clipboard.writeText(textIn(range));
+    } catch (error) {
+      return app.fail(error);
+    }
+    if (relPath === path && textRev === rev) replaceCode(range, '');
   }
 
   // The text `cutCode` is putting on the clipboard, or null. `onCopy` gives it
@@ -3686,6 +3752,7 @@
       if (event.button === 0) field?.blur();
       // A right-click on the selection keeps it, for the menu.
       if (event.button === 0) discuss.clearSelection();
+      if (event.button === 2) rightClick.pressed();
     }}
     onclick={onClick}
     ondblclick={onDoubleClick}

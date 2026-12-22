@@ -2863,6 +2863,29 @@ class AppState {
     this.menu = null;
   }
 
+  // Shows a context menu with the commands `items`, and the command Paste at
+  // its end, which runs `paste`. Paste is disabled until the app knows that
+  // the clipboard holds text: the menu opens at once, and the native side is
+  // asked meanwhile (`api.clipboardHasText`). The text itself is read only
+  // when the user chooses Paste.
+  openMenuWithPaste(event: MouseEvent, items: MenuItem[], paste: () => void) {
+    const all: MenuItem[] = [...items];
+    if (all.length) all.push('separator');
+    const at = all.length;
+    all.push({ label: 'Paste', disabled: true, action: paste });
+    this.openMenu(event, all);
+    const menu = this.menu;
+    api
+      .clipboardHasText()
+      .then((hasText) => {
+        const item = menu?.items[at];
+        const stillOpen = this.menu === menu;
+        if (hasText && stillOpen && item && item !== 'separator')
+          item.disabled = false;
+      })
+      .catch(() => {});
+  }
+
   // Shows what `text` stands for in a box at the point (`x`, `y`) of the
   // window (see InspectPopover.svelte).
   openInspect(x: number, y: number, text: string) {

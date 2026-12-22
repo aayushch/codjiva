@@ -159,6 +159,21 @@ pub async fn terminal_close(id: u32, window: WebviewWindow) -> Result<()> {
     .await
 }
 
+/// True when the system clipboard holds text that is not empty, for the
+/// command Paste of the context menu of the source view. The text is read
+/// here and is not sent to the interface, which reads it only when the user
+/// chooses Paste (`clipboard_text`).
+#[tauri::command]
+pub async fn clipboard_has_text(window: WebviewWindow) -> Result<bool> {
+    crate::off_main(window, |app, _, _| {
+        Ok(app
+            .clipboard()
+            .read_text()
+            .is_ok_and(|text| !text.is_empty()))
+    })
+    .await
+}
+
 /// The text on the system clipboard, for a paste into a terminal. The
 /// interface asks for it here because not every webview lets a page read
 /// the clipboard. Fails when the clipboard holds no text.

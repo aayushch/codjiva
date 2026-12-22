@@ -29,6 +29,15 @@
   // presses the pointer anywhere outside it, scrolls, resizes the window or
   // switches to another window.
   //
+  // The selected text. The first command takes the keyboard focus when the
+  // menu opens, and WebKit then removes the selection of the page. So the
+  // range that was selected is kept, and drawn in the colour of a selection
+  // as the highlight `menu-selection` while the menu is open. When the menu
+  // closes without a command, the element that had the focus gets it back
+  // and the range is selected again, so the user can go on from there. After
+  // a command it is not selected again, because the command can have changed
+  // the text, as Cut and Paste do.
+  //
   // Keys. The up and down arrow keys move through the commands that are not
   // disabled, and Enter or Space runs the one that has focus. The first such
   // command has focus when the menu opens.
@@ -69,15 +78,57 @@
   // screen, or null when no sentence is on screen.
   let explained = $state<number | null>(null);
 
+  // What was selected and had the focus when the menu opened, or null while
+  // no menu is open. `chosen` is true once a command was chosen.
+  let kept: { range: Range | null; focused: Element | null } | null = null;
+  let chosen = false;
+  const canMark =
+    typeof CSS !== 'undefined' &&
+    'highlights' in CSS &&
+    typeof Highlight !== 'undefined';
+
+  // Keeps the selection before the menu takes the focus. A selection inside a
+  // text field is kept by the field itself.
+  function keepSelection() {
+    const selection = window.getSelection();
+    const focused = document.activeElement;
+    const inField = !!focused?.closest('input, textarea');
+    let range: Range | null = null;
+    const hasRange = !!selection?.rangeCount && !selection.isCollapsed;
+    if (hasRange && !inField) range = selection.getRangeAt(0).cloneRange();
+    kept = { range, focused };
+    chosen = false;
+    if (range && canMark)
+      CSS.highlights.set('menu-selection', new Highlight(range));
+  }
+
+  // Gives the focus and the selection back after the menu closed.
+  function giveSelectionBack() {
+    const was = kept;
+    kept = null;
+    if (canMark) CSS.highlights.delete('menu-selection');
+    if (!was || chosen) return;
+    const focused = was.focused as HTMLElement | null;
+    const canFocus = !!focused?.isConnected && focused !== document.body;
+    if (canFocus) focused.focus({ preventScroll: true });
+    const range = was.range;
+    if (!range || !range.startContainer.isConnected) return;
+    const selection = window.getSelection();
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+  }
+
   $effect(() => {
     const menu = app.menu;
     explained = null;
     if (!menu) {
       left = 0;
       top = 0;
+      giveSelectionBack();
       return;
     }
     if (!box) return;
+    if (!kept) keepSelection();
     const size = box.getBoundingClientRect();
     left = Math.max(
       MARGIN,
@@ -97,6 +148,7 @@
     );
 
   function choose(item: Exclude<MenuItem, 'separator'> | MenuSwatch) {
+    chosen = true;
     app.closeMenu();
     item.action();
   }

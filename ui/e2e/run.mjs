@@ -7470,16 +7470,15 @@ check(
 );
 
 // A right-click on a name offers the commands, without "Go to declaration"
-// for a language that has no prototypes.
+// for a language that has no prototypes. The file can be changed, so the
+// menu ends with Paste. WebKit selects the word under a right-click by
+// itself, and the source view takes that selection back, so the menu has no
+// Copy or Cut in either browser.
 await page.mouse.click(firstAdd.x, firstAdd.y, { button: 'right' });
 await page.locator('.menu').waitFor();
-// WebKit selects the word under a right-click as text, and the menu then
-// has "Copy" as well.
-const commands = (await page.locator('.menu button').allTextContents()).filter(
-  (command) => command !== 'Copy',
-);
+const commands = await page.locator('.menu button').allTextContents();
 check(
-  commands.join('|') === 'Go to definition|Find references|Pin this line',
+  commands.join('|') === 'Go to definition|Find references|Pin this line|Paste',
   'a right-click on a name offers to go to its definition, to find its references and to pin its line',
   commands.join('|'),
 );
@@ -17853,6 +17852,166 @@ const words = async (locator) =>
     markers,
   );
   await shot('12s-conflict');
+}
+
+// ---- the context menu of the code: the selection stays in sight, and the
+// menu has Cut, Copy and Paste
+{
+  await page.evaluate(() => {
+    window.__mockSetFile(
+      'mend/menu.go',
+      'package mend\n\nfunc Menu() int {\n\treturn 1\n}\n',
+    );
+    const lines = [];
+    for (let at = 1; at <= 45_000; at++)
+      lines.push(`func m${at}() int { return ${at} } // one line of many`);
+    window.__mockSetFile('mend/menu-big.go', lines.join('\n') + '\n');
+    navigator.clipboard.writeText = async (text) => {
+      window.__copied = text;
+    };
+  });
+  const openFile = async (path) => {
+    await page.keyboard.press(`${mod}+KeyP`);
+    await page.locator('.dialog.quick .input').fill(path);
+    await page.locator('.quick-row').first().waitFor();
+    await page.keyboard.press('Enter');
+    const name = path.split('/').pop();
+    await page.locator('.file-tab.on', { hasText: name }).waitFor();
+    await page.locator('.tab.source-tab').click();
+    await page.locator('.source-line[data-line="3"]').waitFor();
+  };
+  const codeLine = (line) =>
+    page.locator(`.source-line[data-line="${line}"] .source-text`);
+  // The middle of `word` in line `line`, in pixels of the window.
+  const wordAt = (line, word) =>
+    codeLine(line).evaluate((holder, word) => {
+      const walker = document.createTreeWalker(holder, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const at = node.data.indexOf(word);
+        if (at < 0) continue;
+        const range = new Range();
+        range.setStart(node, at);
+        range.setEnd(node, at + word.length);
+        const box = range.getBoundingClientRect();
+        const y = box.top + box.height / 2;
+        return { x: box.left + box.width / 2, y, left: box.left };
+      }
+      return null;
+    }, word);
+  const menuItem = (label) =>
+    page.locator('.menu .menu-item', {
+      has: page.locator('.menu-label', { hasText: new RegExp(`^${label}$`) }),
+    });
+
+  await openFile('mend/menu.go');
+  // Line 3 and line 4 are selected with the pointer, and the menu opens on
+  // them.
+  const from = await wordAt(3, 'func');
+  const to = await wordAt(4, '1');
+  await page.mouse.move(from.x - 12, from.y);
+  await page.mouse.down();
+  await page.mouse.move(to.x + 4, to.y, { steps: 6 });
+  await page.mouse.up();
+  const selected = await page.evaluate(() => getSelection().toString());
+  await page.mouse.click(to.x - 30, to.y, { button: 'right' });
+  await menuItem('Copy').waitFor();
+  const drawn = await page.evaluate(() => {
+    const mark = CSS.highlights?.get('menu-selection');
+    return mark ? [...mark].map((range) => range.toString()).join('') : null;
+  });
+  const labels = await page.locator('.menu .menu-label').allTextContents();
+  await shot('12u-menu-keeps-selection');
+  await page.keyboard.press('Escape');
+  await page.locator('.menu').waitFor({ state: 'detached' });
+  const after = await page.evaluate(() => getSelection().toString());
+  check(
+    selected.includes('Menu()') &&
+      drawn?.includes('func Menu() int {') &&
+      drawn.includes('return 1') &&
+      after === selected &&
+      labels.slice(-3).join() === 'Cut,Copy,Paste',
+    'the selection is drawn while the menu is open, and is selected again after Escape',
+    `${JSON.stringify(selected)} / ${JSON.stringify(drawn)} / ${JSON.stringify(after)} / ${labels.join()}`,
+  );
+
+  // Paste is disabled while the clipboard holds no text. With text, it puts
+  // the text where the user right-clicked.
+  await page.evaluate(() => (window.__mockClipboard = ''));
+  const word = await wordAt(1, 'mend');
+  await page.mouse.click(word.x - 14, word.y, { button: 'right' });
+  await menuItem('Paste').waitFor();
+  await page.waitForTimeout(100);
+  const pasteOff = await menuItem('Paste').isDisabled();
+  await page.keyboard.press('Escape');
+  await page.evaluate(() => (window.__mockClipboard = 'PASTED'));
+  await page.mouse.click(word.x - 14, word.y, { button: 'right' });
+  await page
+    .locator('.menu .menu-item:not(:disabled)', { hasText: 'Paste' })
+    .click();
+  await codeLine(1).filter({ hasText: 'PASTED' }).waitFor();
+  check(
+    pasteOff && (await codeLine(1).textContent()) === 'package PASTEDmend',
+    'Paste is disabled without text on the clipboard, and puts the text where the user right-clicked',
+    `${pasteOff} / ${await codeLine(1).textContent()}`,
+  );
+
+  // Cut copies the selected word and removes it.
+  const name = await wordAt(3, 'Menu');
+  await page.mouse.dblclick(name.x, name.y);
+  await page.mouse.click(name.x, name.y, { button: 'right' });
+  await menuItem('Cut').click();
+  await codeLine(3).filter({ hasText: 'func () int {' }).waitFor();
+  check(
+    (await page.evaluate(() => window.__copied)) === 'Menu',
+    'Cut in the menu copies the selected code and removes it',
+    await page.evaluate(() => window.__copied),
+  );
+
+  // The same in a file too large to be read as one text.
+  await openFile('mend/menu-big.go');
+  await page.locator('.source[data-reader="chunks"]').waitFor();
+  const bigName = await wordAt(2, 'm2');
+  await page.mouse.dblclick(bigName.x, bigName.y);
+  await page.mouse.click(bigName.x, bigName.y, { button: 'right' });
+  await menuItem('Cut').click();
+  await codeLine(2)
+    .filter({ hasText: /^func \(\) int/ })
+    .waitFor();
+  // The pointer is in front of `int`, so the text goes there.
+  const bigInt = await wordAt(2, 'int');
+  await page.mouse.click(bigInt.left + 1, bigInt.y, { button: 'right' });
+  await page
+    .locator('.menu .menu-item:not(:disabled)', { hasText: 'Paste' })
+    .click();
+  await codeLine(2).filter({ hasText: 'PASTED' }).waitFor();
+  check(
+    (await page.evaluate(() => window.__copied)) === 'm2' &&
+      (await codeLine(2).textContent()).startsWith('func () PASTEDint'),
+    'Cut and Paste work in the menu of a large file',
+    await codeLine(2).textContent(),
+  );
+
+  // A file that cannot be changed, such as a log, has no Paste, and a
+  // right-click on its empty space opens no menu.
+  await page.evaluate(() =>
+    window.__mockSetFile(
+      'mend/menu.log',
+      Array.from({ length: 20 }, (_, at) => `line ${at + 1}`).join('\n'),
+    ),
+  );
+  await openFile('mend/menu.log');
+  await page.getByRole('button', { name: 'Treat this file as a log' }).click();
+  await page.locator('.source[data-reader="chunks"]').waitFor();
+  await page.locator('.source-line[data-line="3"]').waitFor();
+  const logLine = await codeLine(3).boundingBox();
+  await page.mouse.click(logLine.x + logLine.width - 4, logLine.y + 5, {
+    button: 'right',
+  });
+  await page.waitForTimeout(150);
+  check(
+    (await page.locator('.menu').count()) === 0,
+    'a right-click on empty space of a log opens no menu',
+  );
 }
 
 check(errors.length === 0, 'the page logged no errors', errors.join(' | '));

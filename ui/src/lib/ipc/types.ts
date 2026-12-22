@@ -2361,6 +2361,9 @@ export interface Api {
   terminalResize(id: number, cols: number, rows: number): Promise<void>;
   terminalClose(id: number): Promise<void>;
   clipboardText(): Promise<string>;
+  // True when the system clipboard holds text that is not empty. The text
+  // stays on the native side.
+  clipboardHasText(): Promise<boolean>;
   syntaxSample(relPath: string): Promise<SyntaxSample>;
   syntaxGenerate(
     relPath: string,

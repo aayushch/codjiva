@@ -1161,6 +1161,7 @@ pub fn run() {
             terminal::terminal_ack,
             terminal::terminal_close,
             terminal::clipboard_text,
+            terminal::clipboard_has_text,
             logs::log_merge,
             logs::syntax_check,
             logs::syntax_sample,

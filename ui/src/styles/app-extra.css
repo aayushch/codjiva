@@ -5415,6 +5415,19 @@ button.outline-fold:hover {
 .find-case {
   font-size: calc(12px * var(--ui-scale));
 }
+/* The text that was selected when a context menu opened. The menu takes the
+   keyboard focus, which removes the selection in WebKit, so ContextMenu.svelte
+   draws the range in the colour of a selection (`::selection` in
+   app-shell.css) while the menu is open. */
+::highlight(menu-selection) {
+  background-color: color-mix(in srgb, var(--main) 35%, transparent);
+}
+/* A real selection leaves the line numbers of the code without its colour
+   (`.source-line::selection`), and so does this one. */
+.source-num::highlight(menu-selection),
+.diff-num::highlight(menu-selection) {
+  background-color: transparent;
+}
 /* The places the text of the search stands, and the one the search is at. */
 ::highlight(find-match) {
   background-color: color-mix(in srgb, var(--accent) 32%, transparent);

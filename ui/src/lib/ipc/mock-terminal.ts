@@ -24,7 +24,8 @@
 // how many bytes it sent and how many were acknowledged, and whether it
 // has ended. With `window.__mockTerminalFails` set to a text, the next
 // `terminalOpen` fails with that text as its message. `clipboardText`
-// answers `window.__mockClipboard`.
+// answers `window.__mockClipboard`, and `clipboardHasText` says whether it
+// holds text.
 
 import type { Api, AppError, TerminalOutput } from './types';
 
@@ -61,6 +62,7 @@ type Methods = Pick<
   | 'terminalResize'
   | 'terminalClose'
   | 'clipboardText'
+  | 'clipboardHasText'
 >;
 
 export function terminalMock(): Methods {
@@ -199,6 +201,9 @@ export function terminalMock(): Methods {
     },
     async clipboardText() {
       return (window as any).__mockClipboard ?? '';
+    },
+    async clipboardHasText() {
+      return !!(window as any).__mockClipboard;
     },
   };
 }

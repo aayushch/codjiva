@@ -55,6 +55,57 @@ function placeIn(
   return { line, col: Math.min(Math.max(0, col), length) };
 }
 
+// Undoes the selection WebKit makes by itself on a right-click.
+//
+// WebKit on macOS selects the word under the pointer when the user
+// right-clicks text, between the press of the button and the `contextmenu`
+// event. That selection cannot be cancelled. In the code it would make the
+// menu offer Cut and Copy for a word the user never selected, and Paste
+// would replace that word instead of going where the user clicked.
+//
+// `pressed` is called on the press of the right button, and keeps what was
+// selected then. `undo` is called when the menu is about to open.
+//   - When the right button was pressed since the last menu, and the
+//     selection changed since that press, it selects again what was
+//     selected at the press, or nothing when nothing was.
+//   - When the menu opens without such a press, as from the keyboard,
+//     nothing is changed.
+export class RightClickSelection {
+  // What was selected at the last press of the right button: a range, or
+  // null when nothing was. Undefined when the button was not pressed since
+  // the last menu.
+  private before: Range | null | undefined = undefined;
+
+  pressed() {
+    const selection = window.getSelection();
+    const hasRange = !!selection?.rangeCount && !selection.isCollapsed;
+    this.before = hasRange ? selection!.getRangeAt(0).cloneRange() : null;
+  }
+
+  undo() {
+    const before = this.before;
+    this.before = undefined;
+    const selection = window.getSelection();
+    if (before === undefined || !selection) return;
+    const now = selection.rangeCount ? selection.getRangeAt(0) : null;
+    if (!now || selection.isCollapsed) return;
+    const same =
+      !!before &&
+      now.compareBoundaryPoints(Range.START_TO_START, before) === 0 &&
+      now.compareBoundaryPoints(Range.END_TO_END, before) === 0;
+    if (same) return;
+    selection.removeAllRanges();
+    if (before) selection.addRange(before);
+  }
+}
+
+// True when `place` is inside `range`, its two ends included.
+export function isWithin(place: CodePlace, range: CodeRange): boolean {
+  const before = (a: CodePlace, b: CodePlace) =>
+    a.line < b.line || (a.line === b.line && a.col <= b.col);
+  return before(range.from, place) && before(place, range.to);
+}
+
 // The places where the selection of the page starts and ends in the code, or
 // null when no code is selected.
 //

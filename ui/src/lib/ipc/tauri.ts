@@ -194,6 +194,7 @@ export const tauriApi: Api = {
     invoke('terminal_resize', { id, cols, rows }),
   terminalClose: (id) => invoke('terminal_close', { id }),
   clipboardText: () => invoke('clipboard_text'),
+  clipboardHasText: () => invoke('clipboard_has_text'),
   syntaxSample: (relPath) => invoke('syntax_sample', { relPath }),
   async syntaxGenerate(relPath, askId, onEvent) {
     const channel = new Channel<AskEvent>();
