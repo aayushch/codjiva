@@ -10376,6 +10376,15 @@ check(
       'Command with K and then with F formats the whole file when nothing is selected, does not save it and does not open the search, and one undo takes the formatting back',
       JSON.stringify(keyed),
     );
+    // The undo shows the text of line 4 at once, in one colour. Its final
+    // colours arrive a moment later and replace the content of the line,
+    // which removes a selection made by `selectLines`. Only the final
+    // colours have a `tk-operator` element, for the `:=`, so the test waits
+    // for that element before it selects the line.
+    await page
+      .locator('.source-line[data-line="4"] .source-text .tk-operator')
+      .first()
+      .waitFor();
     await selectLines(4, 4);
     await formatKeys();
     await toast('gofmt cannot format a selection').waitFor();
