@@ -7517,7 +7517,15 @@ check(
 );
 await shot('12-source-definition');
 
-// Back shows the first file scrolled as it was left.
+// Back shows the first file scrolled as it was left. `__cameBack` gets the
+// number of every line that is highlighted because Back returned to it.
+await page.evaluate(() => {
+  window.__cameBack = [];
+  addEventListener('animationstart', (event) => {
+    if (event.animationName === 'came-back')
+      window.__cameBack.push(event.target.dataset.line);
+  });
+});
 await page.keyboard.press('Alt+ArrowLeft');
 await page.locator('.toolbar .crumb', { hasText: 'meter.go' }).waitFor();
 await page.locator('.source-line[data-line="94"]').waitFor();
@@ -7530,6 +7538,64 @@ check(
   'Back returns to the line the user went to the definition from',
   `${leftAtScroll} then ${cameBackTo}`,
 );
+check(
+  (await page.evaluate(() => window.__cameBack)).join() === '94',
+  'Back highlights the line the user followed the name from',
+  (await page.evaluate(() => window.__cameBack)).join(),
+);
+await page.waitForFunction(() => !document.querySelector('.came-back'));
+check(true, 'the highlight of that line goes away by itself');
+
+// A file is scrolled as the user left it when they come back to it through
+// its tab or with Back. No line is highlighted then.
+{
+  const top = () =>
+    page.evaluate(async () => {
+      await new Promise((done) => setTimeout(done, 200));
+      return document.querySelector('.source').scrollTop;
+    });
+  const crumb = (name) =>
+    page.locator('.toolbar .crumb', { hasText: name }).waitFor();
+  const tab = (name) => page.locator('.file-tab', { hasText: name });
+  await page.evaluate(() => {
+    window.__cameBack = [];
+    document.querySelector('.source').scrollTop = 40 * 20;
+  });
+  await top();
+  await tab('total.go').click();
+  await crumb('total.go');
+  await page.locator('.source-line').first().waitFor();
+  await page.evaluate(
+    () => (document.querySelector('.source').scrollTop = 20 * 20),
+  );
+  await top();
+  await tab('meter.go').click();
+  await crumb('meter.go');
+  const byTab = await top();
+  check(
+    byTab === 40 * 20,
+    'a click on a tab keeps the scroll position',
+    `${byTab}`,
+  );
+  await tab('total.go').click();
+  await crumb('total.go');
+  const other = await top();
+  check(
+    other === 20 * 20,
+    'each file keeps a scroll position of its own',
+    `${other}`,
+  );
+  await page.keyboard.press('Alt+ArrowLeft');
+  await crumb('meter.go');
+  const byBack = await top();
+  check(byBack === 40 * 20, 'Back keeps the scroll position', `${byBack}`);
+  const highlighted = await page.evaluate(() => window.__cameBack);
+  check(
+    highlighted.length === 0,
+    'no line is highlighted when the user left the file without following a name',
+    highlighted.join(),
+  );
+}
 
 // A click on a reference in the panel shows that place.
 await page.locator('.symbol-panel .ref-row').nth(0).click();
@@ -8044,6 +8110,45 @@ check(
     (await marked()).join(),
   );
 
+  // The scroll position is saved a second after the last scrolling, and the
+  // file is scrolled there when the folder is opened again. The window is
+  // made low, so that the file is taller than the view.
+  await page.setViewportSize({ width: 1600, height: 500 });
+  await page.evaluate(
+    () => (document.querySelector('.source').scrollTop = 7 * 20),
+  );
+  await page.waitForTimeout(1300);
+  await page.keyboard.press(`${mod}+o`);
+  await page.waitForTimeout(300);
+  await page.locator('.file-tab.on', { hasText: 'handler.go' }).waitFor();
+  await page.locator('.source-tick').nth(2).waitFor();
+  await page.waitForTimeout(200);
+  const reopenedAt = await page.evaluate(
+    () => document.querySelector('.source').scrollTop,
+  );
+  check(
+    reopenedAt === 7 * 20,
+    'a file is scrolled as it was when the folder is opened again',
+    `${reopenedAt}`,
+  );
+
+  // The same holds for a click on the file in the file tree.
+  await row('store.go').click();
+  await page.locator('.file-tab.on', { hasText: 'store.go' }).waitFor();
+  await page.waitForTimeout(200);
+  await row('handler.go').click();
+  await page.locator('.file-tab.on', { hasText: 'handler.go' }).waitFor();
+  await page.waitForTimeout(200);
+  const byTree = await page.evaluate(
+    () => document.querySelector('.source').scrollTop,
+  );
+  check(
+    byTree === 7 * 20,
+    'a click in the file tree keeps the scroll position',
+    `${byTree}`,
+  );
+  await page.setViewportSize({ width: 1600, height: 960 });
+
   // The highlight of the line a jump led to goes away when the user clicks
   // in the code, and when they press a key there that makes no jump. A key
   // that is only held with another key leaves it, and so does F2, which
@@ -8404,6 +8509,8 @@ check(
 // `gg`, `G` and the other keys move a line cursor through the file, `/`
 // and `:` open the search and "Go to line", and `mm` sets a bookmark.
 {
+  // Opens the file and scrolls to its top. A file that was open before is
+  // scrolled as it was left.
   const openLong = async () => {
     await page.keyboard.press(`${mod}+KeyP`);
     await page.locator('.dialog.quick .input').fill('nav/long');
@@ -8411,6 +8518,11 @@ check(
     await page.keyboard.press('Enter');
     await page.locator('.file-tab.on', { hasText: 'long.go' }).waitFor();
     await page.locator('.source-line').first().waitFor();
+    await page.waitForTimeout(150);
+    await page.evaluate(
+      () => (document.querySelector('.source').scrollTop = 0),
+    );
+    await page.locator('.source-line[data-line="1"]').waitFor();
   };
   const scrolled = () =>
     page.evaluate(() => document.querySelector('.source').scrollTop);
@@ -9661,7 +9773,13 @@ check(
   await codeIs(keptText);
   await page.locator('.file-tab', { hasText: 'long.go' }).click();
   await page.locator('.file-tab.on', { hasText: 'long.go' }).waitFor();
-  await page.locator('.source-line[data-line="20"]').waitFor();
+  // `long.go` is scrolled as it was left. `tally.go` has fewer than 20
+  // lines, so a line with a number from 20 on is a line of `long.go`.
+  await page.waitForFunction(() =>
+    [...document.querySelectorAll('.source-line')].some(
+      (line) => Number(line.dataset.line) >= 20,
+    ),
+  );
   const markedElsewhere = await unsavedTabs();
   await page.locator('.file-tab', { hasText: 'tally.go' }).click();
   await page.locator('.file-tab.on', { hasText: 'tally.go' }).waitFor();
@@ -15876,9 +15994,14 @@ const words = async (locator) =>
   await shot('23-trail');
 
   // Back without the key goes to the place the user looked at before this
-  // one, which is the line the name was followed on.
+  // one. The line the name was followed on is highlighted for a moment, and
+  // the line an earlier jump led to is not.
   await back.click();
-  await atLine(24);
+  await page.locator('.source-line.came-back[data-line="29"]').waitFor();
+  check(
+    (await page.locator('.source-line.ref').count()) === 0,
+    'Back highlights only the line the name was followed on',
+  );
   check(
     (await stops()).length === 3,
     'Back without the Alt key goes to the place before and adds no stop',
@@ -17665,6 +17788,15 @@ const words = async (locator) =>
     await page.locator('.source-line', { hasText: 'func Mend' }).waitFor();
     await page.getByRole('button', { name: 'Back', exact: true }).click();
     await mended.waitFor();
+    const highlighted = await page
+      .locator('.diff-line.added[class*="flash-"]')
+      .first()
+      .textContent({ timeout: 5000 });
+    check(
+      highlighted.includes('Mend(250)'),
+      `Back to a diff highlights the row the user came from (${layout})`,
+      highlighted,
+    );
     await page.waitForTimeout(200);
     const back = await diffTop();
     check(

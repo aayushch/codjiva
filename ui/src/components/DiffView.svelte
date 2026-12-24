@@ -576,10 +576,21 @@
     const at = rowOfLine(place.fromNew, place.line);
     if (at < 0) return startAtFirstChange();
     scrollTo(Math.max(0, at * lineHeight + place.offset));
+    showOrigin();
     if (place.lefts.length !== panes.length) return;
     panes.forEach((pane, index) => {
       if (pane) pane.scrollLeft = place.lefts[index];
     });
+  }
+  // Highlights the line Back returned to for a moment, when it is a line of
+  // one of the two versions on screen and is not folded away.
+  function showOrigin() {
+    const origin = app.pane.takeOrigin(entry?.key ?? relPath);
+    if (!origin?.version || !shownSides) return;
+    const inNew = sameSide(shownSides.new, origin.version);
+    if (!inNew && !sameSide(shownSides.old, origin.version)) return;
+    const at = rowOfLine(inNew, origin.line);
+    if (at >= 0) flashRow(at);
   }
   // Where the user is now, for the Back button, or null while the versions
   // are being read and when no line of code is in the list of rows.
@@ -639,6 +650,12 @@
     while (changed(rows[end + 1])) end++;
     clearTimeout(flashTimer);
     flash = { first: at, last: end, turn: flash?.turn === 'a' ? 'b' : 'a' };
+    flashTimer = setTimeout(() => (flash = null), FLASH_MS);
+  }
+  // Highlights the row at position `at` in `rows` for a moment.
+  function flashRow(at: number) {
+    clearTimeout(flashTimer);
+    flash = { first: at, last: at, turn: flash?.turn === 'a' ? 'b' : 'a' };
     flashTimer = setTimeout(() => (flash = null), FLASH_MS);
   }
   // The positions in `flash` belong to one list of rows, so the highlight is
@@ -1221,10 +1238,11 @@
     const code = codeAt(x, y);
     const imported = code ? importAt(code.text, code.column) : null;
     if (code && imported) {
-      const from = code.side.path;
+      const { side, line } = code;
       items.push({
         label: 'Go to file',
-        action: () => void app.goToImport(from, imported.specifier, x, y),
+        action: () =>
+          void app.goToImport(side.path, line, imported.specifier, x, y, side),
       });
     }
     const name = imported ? null : nameAt(x, y);
@@ -1341,9 +1359,7 @@
     const at = await unfoldedRow(fromNew, line);
     if (at < 0) return;
     scrollTo(topFor(at));
-    clearTimeout(flashTimer);
-    flash = { first: at, last: at, turn: flash?.turn === 'a' ? 'b' : 'a' };
-    flashTimer = setTimeout(() => (flash = null), FLASH_MS);
+    flashRow(at);
   }
   const now = () => Math.floor(Date.now() / 1000);
 

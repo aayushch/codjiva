@@ -87,7 +87,7 @@ import { edits, type EditFile } from './edits.svelte';
 import { formats } from './format.svelte';
 import { lsp } from './lsp.svelte';
 import type { LargeEdit } from './large-edit.svelte';
-import { Pane } from './pane.svelte';
+import { Pane, type Origin } from './pane.svelte';
 import { search } from './search.svelte';
 import { terminals } from './terminals.svelte';
 import { watches } from './watches.svelte';
@@ -108,6 +108,7 @@ import {
   withColours,
   withMoved,
   withOpened,
+  withScroll,
   withoutClosed,
   withoutSides,
   withSide,
@@ -335,12 +336,17 @@ export type DiffPlace = {
 // One place the user has been, for the Back and Forward buttons: what was
 // selected and the tab. For the source view it also holds `line`, the line
 // that was marked there, and `top`, the first line that was in view when the
-// user left, so that Back shows the file scrolled as it was. For a film it
-// holds how far the film had played when the user left. `stop` is the `id`
-// of the stop of the code trail that was current at this place, or null
-// when the trail was empty (see lib/trail.ts). `diff` says where the diff
-// view was scrolled to when the user left, or is null when the place did
-// not show the diff view.
+// user left, so that Back shows the file scrolled as it was. A file tab
+// keeps a position too (`OpenFile` in lib/tabs.ts), but only the last one.
+// The same file can be several places with different positions, for example
+// after going to a definition inside the file. `origin` is the line from
+// which the user followed a name, an import or a link when they left the
+// place, or null when they left it in another way. Back highlights that line
+// for a moment. For a film the place holds how far the film had played when
+// the user left. `stop` is the `id` of the stop of the code trail that was
+// current at this place, or null when the trail was empty (see
+// lib/trail.ts). `diff` says where the diff view was scrolled to when the
+// user left, or is null when the place did not show the diff view.
 export type Place = {
   selected: string;
   tab: ViewTab;
@@ -349,6 +355,7 @@ export type Place = {
   diff: DiffPlace | null;
   filmTime: number | null;
   stop: number | null;
+  origin: Origin | null;
 };
 
 // Why a change of place happens, for the code trail (see lib/trail.ts).
@@ -358,13 +365,25 @@ export type Place = {
 //     to, which becomes a stop of the trail. `from` is the path of the file
 //     the name was followed in. `parent` is the `id` of the stop the name
 //     was followed from, when the caller knows it. Without `parent`, the
-//     name was followed from the current stop.
+//     name was followed from the current stop. `version` is the version of
+//     the file the name was followed in, when that was in the diff view.
+//   - `import`: the user opened the file that an import names. `from` is the
+//     path of the file with the import, and `line` is the line of the import.
+//     `version` is as for `follow`. For the trail this counts as opening a
+//     file.
 //   - `stop`: the user goes to the stop `id`, which the trail already has.
 //   - `discussion`: the user clicked a link in an answer of a discussion
 //     about code. `to` is the place the link names, which becomes a stop of
 //     the trail. `from` is the path of the file the discussion is about.
 export type TrailVia =
-  | { kind: 'follow'; from: string; to: Followed; parent?: number | null }
+  | {
+      kind: 'follow';
+      from: string;
+      to: Followed;
+      parent?: number | null;
+      version?: GitSide | null;
+    }
+  | { kind: 'import'; from: string; line: number; version: GitSide | null }
   | { kind: 'stop'; id: number }
   | { kind: 'discussion'; from: string; to: Followed };
 
@@ -396,6 +415,28 @@ export type NavSymbol = {
     server: boolean;
   } | null;
 };
+
+// The file, the line and the version of the file in which the user followed
+// a name, an import or a link, or null when `via` is no such change of
+// place, and when the line is not known. For a link in an answer of a
+// discussion it is the first line of the code the discussion is about.
+function followedFrom(via: TrailVia | null) {
+  if (!via || via.kind === 'stop') return null;
+  const { from } = via;
+  if (via.kind === 'import')
+    return { from, line: via.line, version: via.version };
+  const line = via.to.fromLine;
+  if (line == null) return null;
+  if (via.kind === 'discussion') return { from, line, version: null };
+  return { from, line, version: via.version ?? null };
+}
+
+// How long the source view must not have scrolled before its position is
+// saved with the file tabs, in milliseconds. A save writes the session file,
+// so it is not done while the user is still scrolling. When the app is
+// closed sooner, only the scrolling of this last moment is lost.
+const SCROLL_SAVE_MS = 1000;
+
 // How many places are remembered. The oldest are dropped first.
 const PLACES_KEPT = 100;
 
@@ -517,9 +558,6 @@ class AppState {
   }
   set sourceReveal(count: number) {
     this.pane.sourceReveal = count;
-  }
-  get sourceTop() {
-    return this.pane.sourceTop;
   }
   get sourceFocus() {
     return this.pane.sourceFocus;
@@ -1277,10 +1315,12 @@ class AppState {
   }
 
   // Switches the tab. Going from the visual to the film, or back, shows the
-  // other artifact, so its details are loaded.
+  // other artifact, so its details are loaded. The source view starts where
+  // the user left it.
   async setTab(tab: ViewTab) {
     await this.move(async () => {
       const before = this.currentArtifact?.id;
+      if (tab === 'source' && this.selected) this.startWhereLeft(this.selected);
       this.tab = tab;
       if (this.currentArtifact?.id !== before) {
         this.pickedVersion = null;
@@ -1298,6 +1338,7 @@ class AppState {
     if (this.moves === 0) {
       if (this.tab !== 'source') this.viewBeforeSource = this.tab;
       this.leavePlace();
+      this.noteOrigin(via);
       this.cameFrom = this.selected;
       this.moveVia = via;
       // Going anywhere else ends the showing of a visual of a part of a file
@@ -1480,7 +1521,7 @@ class AppState {
   // the user.
   //
   // A change tab is not saved, because what it shows is not kept between
-  // runs of the app.
+  // runs of the app. Neither is the scroll position in the diff view.
   private saveSession() {
     if (!this.workspace) return;
     const selected = this.selected;
@@ -1488,7 +1529,8 @@ class AppState {
       .workspaceSessionSet({
         openFiles: $state
           .snapshot(this.openFiles)
-          .filter((file) => !isChangeTab(file.path)),
+          .filter((file) => !isChangeTab(file.path))
+          .map(({ diff: _diff, ...tab }) => tab),
         selected: selected && isChangeTab(selected) ? null : selected,
         split: this.split && {
           way: this.split,
@@ -1625,7 +1667,6 @@ class AppState {
   // is the hash of the commit to start on. Without it, the view starts on
   // the change that was last on screen for the file, or on the newest one.
   async openDiff(path: string, commit?: string) {
-    this.keepTextPlace(path);
     this.diffs[path] = true;
     delete this.previews[path];
     if (commit) diffs.want(path, commit);
@@ -1725,6 +1766,7 @@ class AppState {
       this.detail = null;
       this.fileInfo = null;
       this.folderInfo = null;
+      this.startWhereLeft(entry.key);
     });
   }
 
@@ -1745,32 +1787,59 @@ class AppState {
   toggleDiff() {
     const path = this.selected;
     if (!path || isChangeTab(path)) return;
+    this.keepScroll();
     if (this.diffs[path]) {
       delete this.diffs[path];
-      this.resumeSourceAt = this.textPlaces.get(path) ?? null;
-      this.textPlaces.delete(path);
+      this.resumeSourceAt = this.tabOf(path)?.top ?? null;
     } else {
-      this.keepTextPlace(path);
       this.diffs[path] = true;
       delete this.previews[path];
     }
   }
 
-  // For each file that shows its changes in place of its text: the line
-  // that was first in view in the text when the changes took its place.
-  private textPlaces = new Map<string, number>();
+  // The file tab with the path `path`, if there is one.
+  private tabOf(path: string): OpenFile | undefined {
+    return this.openFiles.find((file) => file.path === path);
+  }
 
-  // Remembers how far the text of the file at `path` is scrolled, when the
-  // source view shows that text now. `toggleDiff` scrolls the text there
-  // again when the file stops showing its changes.
-  private keepTextPlace(path: string) {
-    const showsText =
-      path === this.selected &&
-      this.tab === 'source' &&
-      !this.diffs[path] &&
-      !this.rendered &&
-      !this.spotlight;
-    if (showsText) this.textPlaces.set(path, this.sourceTop);
+  // Writes where the user is scrolled to into the file tabs: the text of the
+  // file on each side of the editor area, and the changes of a file when the
+  // diff view is on screen. The app calls it before every change of place,
+  // and when the user has stopped scrolling. Every way back to a file reads
+  // the position with `startWhereLeft`.
+  private keepScroll() {
+    let files = this.openFiles;
+    for (const pane of this.panes) {
+      const path = pane.selected;
+      if (!path) continue;
+      let diff: DiffPlace | null = null;
+      if (pane === this.pane) diff = this.readDiffPlace?.() ?? null;
+      files = withScroll(files, path, pane.topOf(path), diff);
+    }
+    if (files !== this.openFiles) this.openFiles = files;
+  }
+
+  private scrollSaving: ReturnType<typeof setTimeout> | undefined;
+
+  // Keeps the scroll positions and saves them with the file tabs once the
+  // user has not scrolled for `SCROLL_SAVE_MS`. The source views call it when
+  // they have scrolled.
+  saveScrollSoon() {
+    clearTimeout(this.scrollSaving);
+    this.scrollSaving = setTimeout(() => {
+      this.keepScroll();
+      this.saveSession();
+    }, SCROLL_SAVE_MS);
+  }
+
+  // Makes the focused side start where the user last left what is selected
+  // as `path`. A position that is set already stays: Back and Forward set
+  // the position of the place they go to.
+  private startWhereLeft(path: string) {
+    const tab = this.tabOf(path);
+    this.resumeSourceAt ??= tab?.top ?? null;
+    if (this.diffs[path] || isChangeTab(path))
+      this.resumeDiffAt ??= tab?.diff ?? null;
   }
 
   // The bookmarks of the open workspace: for each file that has any, by its
@@ -2113,8 +2182,10 @@ class AppState {
     return this.focusedSide === 0 ? 1 : 0;
   }
 
-  // Leaves the editor area with one empty side.
+  // Leaves the editor area with one empty side. A save of the scroll positions
+  // that is waiting is dropped, because the sides it is about are gone.
   private resetSides() {
+    clearTimeout(this.scrollSaving);
     this.split = null;
     this.panes = [new Pane(), new Pane()];
     this.focusedSide = 0;
@@ -2141,11 +2212,9 @@ class AppState {
     const path = pane.selected;
     this.spotlight = null;
     if (!path || !hasSourceView(path)) return;
-    if (this.diffs[path]) {
-      delete this.diffs[path];
-      pane.resumeSourceAt = this.textPlaces.get(path) ?? null;
-      this.textPlaces.delete(path);
-    }
+    if (!this.showsText(pane))
+      pane.resumeSourceAt = this.tabOf(path)?.top ?? null;
+    delete this.diffs[path];
     pane.tab = 'source';
   }
 
@@ -2183,7 +2252,8 @@ class AppState {
     pane.tab = 'source';
     pane.fileInfo = null;
     pane.folderInfo = null;
-    pane.resumeSourceAt = null;
+    pane.forgetTop();
+    pane.resumeSourceAt = file?.top ?? null;
     pane.sourceSpan = null;
     pane.sourceLine = file?.view === 'source' ? file.line : null;
     pane.sourceReveal++;
@@ -2229,17 +2299,12 @@ class AppState {
     await this.move(async () => {
       const pane = this.panes[from];
       const wasShown = pane.selected === path;
-      const showedText = this.showsText(pane);
       if (this.focusedSide === from) this.leaveSide();
       const { next } = withoutClosed(this.openFiles, path);
       const text = row.find((one) => one !== file && hasSourceView(one.path));
       let line = file.view === 'source' ? file.line : null;
-      let top: number | null = null;
       if (wasShown) {
         line = pane.sourceLine;
-        // `sourceTop` is about this file only when its text was on screen,
-        // and not, for example, its blueprint.
-        top = showedText ? pane.sourceTop : pane.resumeSourceAt;
         // The side goes on with the tab beside the moved one, or with the
         // first tab that has a text when that one has none.
         let shown = next;
@@ -2254,7 +2319,7 @@ class AppState {
       if (this.focusedSide !== to) this.leaveSide();
       this.focusedSide = to;
       this.tab = 'source';
-      this.resumeSourceAt = top;
+      this.resumeSourceAt = this.tabOf(path)?.top ?? null;
       await this.showFile(path, line ?? undefined);
       this.pane.forgetJump();
     });
@@ -2988,18 +3053,55 @@ class AppState {
   // If it is the source view, the first line in view is kept with the place
   // in the same way, so that Back shows the file scrolled as the user left
   // it. If the changes of the file are on screen, where the user is in them
-  // is kept as well.
+  // is kept as well. The file tabs get the same positions (`keepScroll`).
   private leavePlace() {
+    this.keepScroll();
     const here = this.places[this.placeIndex];
     if (here && this.tab === 'film' && this.filmMoment)
       here.filmTime = this.filmMoment.t;
     if (here && this.tab === 'source' && here.selected === this.selected) {
-      here.top = this.sourceTop;
+      // The position is not known while the file is still being read.
+      here.top = this.pane.topOf(here.selected) ?? here.top;
       here.diff = this.readDiffPlace?.() ?? null;
     }
     this.resumeFilmAt = null;
     this.resumeSourceAt = null;
     this.resumeDiffAt = null;
+    // A preview does not highlight the line Back returned to, so the line can
+    // still be there.
+    this.pane.origin = null;
+  }
+
+  // Keeps with the place on screen the line from which the user leaves it, so
+  // that Back can highlight that line. `via` says why the user leaves. The
+  // name can have been selected in another file than the one on screen, as
+  // with a list of references that stayed open. The place then has no such
+  // line. For a name of the diff view, DiffView.svelte checks whether the
+  // version is one of the two it shows.
+  private noteOrigin(via: TrailVia | null) {
+    const here = this.places[this.placeIndex];
+    if (!here) return;
+    here.origin = null;
+    const left = followedFrom(via);
+    if (!left || here.selected !== this.selected) return;
+    const isHere = left.version != null || left.from === here.selected;
+    if (!isHere) return;
+    here.origin = {
+      path: here.selected,
+      line: left.line,
+      version: left.version,
+    };
+  }
+
+  // Makes the view of `place` highlight the line the user left the place
+  // from. The line is a line of the saved file. In a file with changes that
+  // are not saved, it is highlighted where it is on screen now.
+  private showOriginOf(place: Place) {
+    const { origin } = place;
+    if (!origin || place.tab !== 'source') return;
+    let { line } = origin;
+    if (!origin.version) line = edits.shownLineNear(origin.path, line);
+    this.pane.origin = { ...origin, line };
   }
 
   // Adds the place on screen after `placeIndex`, unless it is the place already
@@ -3014,6 +3116,7 @@ class AppState {
       diff: null,
       filmTime: null,
       stop: this.trail.current,
+      origin: null,
     };
     const here = this.places[this.placeIndex];
     if (
@@ -3088,10 +3191,12 @@ class AppState {
       );
       return back ? this.goBack() : this.goForward();
     }
+    const goesBack = index <= this.placeIndex;
     this.leavePlace();
     this.cameFrom = this.selected;
     this.placeIndex = index;
     this.toSideOf(place.selected);
+    if (goesBack) this.showOriginOf(place);
     // `moves` is raised without `move`, so that the selections below record no
     // new place.
     this.moves++;
@@ -4389,6 +4494,7 @@ class AppState {
       return this.openSpan(target, {
         kind: 'follow',
         from: version.path,
+        version,
         to: {
           path: target.path,
           line: target.line,
@@ -4414,12 +4520,21 @@ class AppState {
   // Opens the file that an import names, for the command "Go to file" on
   // an import. `from` is the path of the file that holds the import and
   // `specifier` is the import as the code writes it, such as
-  // `base/Machine.h`. `x` and `y` say where in the window the user asked.
+  // `base/Machine.h`. `line` is the line of the import, as a line of the
+  // saved file, or of `version` when the import is in the diff view. `x` and
+  // `y` say where in the window the user asked.
   //   - If one file of the workspace fits, it is opened.
   //   - If several fit, a menu at that point lists them, and a click on
   //     one opens it.
   //   - If none fits, as for a header of the system, a toast says so.
-  async goToImport(from: string, specifier: string, x: number, y: number) {
+  async goToImport(
+    from: string,
+    line: number,
+    specifier: string,
+    x: number,
+    y: number,
+    version: GitSide | null = null,
+  ) {
     let files: string[];
     try {
       files = await api.navImport(from, specifier);
@@ -4428,13 +4543,16 @@ class AppState {
     }
     if (!files.length)
       return this.notify(`No file in this folder is named ${specifier}.`);
-    if (files.length === 1) return this.selectFile(files[0]);
+    const via: TrailVia = { kind: 'import', from, line, version };
+    const open = (path: string) =>
+      this.selectFile(path, undefined, undefined, via);
+    if (files.length === 1) return open(files[0]);
     this.menu = {
       x,
       y,
       items: files.map((path) => ({
         label: path,
-        action: () => void this.selectFile(path),
+        action: () => void open(path),
       })),
     };
   }
@@ -4764,6 +4882,7 @@ class AppState {
     return this.openSpan(place, {
       kind: 'follow',
       from: symbol.path,
+      version: symbol.version,
       parent: this.symbolStop,
       to: {
         path: place.path,
@@ -4863,27 +4982,33 @@ class AppState {
 
   // Selects a file the user was on before, through its file tab or with
   // Back and Forward. `line` is the line its source view was at then.
-  // `selectFile` takes a line as a request to see that line of the text,
-  // and so makes a file that shows its changes show its text. Here the
-  // line is only where the view was, so a file that was showing its changes
-  // shows them again.
+  // `selectFile` takes a line as a request to see that line of the text.
+  // Here the line is only where the user was, so the file is scrolled as the
+  // user left it, and a file that was showing its changes shows them again.
   private async selectFileAgain(relPath: string, line?: number) {
-    const showedChanges = !!this.diffs[relPath];
-    await this.selectFile(relPath, line);
-    if (showedChanges) this.diffs[relPath] = true;
+    await this.move(() => this.showFile(relPath, line, undefined, true));
   }
 
-  // The work of `selectFile` for a path that is a file.
-  private async showFile(relPath: string, line?: number, span?: NavSpan) {
+  // The work of `selectFile` for a path that is a file, and with `again`
+  // true the work of `selectFileAgain`.
+  private async showFile(
+    relPath: string,
+    line?: number,
+    span?: NavSpan,
+    again = false,
+  ) {
     // A file that has its tab on the other side of a split is shown there.
     const changedSide = this.toSideOf(relPath);
     const { pane } = this;
-    // The view goes to the line that was asked for, and not to the place
-    // that side was scrolled to when it was last on screen.
-    if (changedSide && line != null) pane.resumeSourceAt = null;
-    // A line is a line of the text of the file, so the file shows its text
-    // again when it was showing its changes.
-    if (line != null) delete this.diffs[relPath];
+    // `resumeSourceAt` of the side that has just got the focus is left from
+    // when that side last showed another file.
+    if (changedSide) pane.resumeSourceAt = null;
+    // The user asked to see a line of the text of the file, so the file
+    // shows its text again when it was showing its changes. In every other
+    // case the file is scrolled as the user left it.
+    const asksForLine = line != null && !again;
+    if (asksForLine) delete this.diffs[relPath];
+    else this.startWhereLeft(relPath);
     // Going to a line of the file that is already selected changes only what
     // the source viewer shows. The file is not read and described again.
     if (
@@ -4909,6 +5034,7 @@ class AppState {
       // on show stays open (see `pinnedThreads`).
       const open = this.scope?.path ?? this.talkFile;
       if (open && open !== relPath) this.leaveScope();
+      if (this.selected !== relPath) pane.forgetTop();
       this.selected = relPath;
       this.sourceLine = line ?? null;
       this.sourceSpan = span ?? null;

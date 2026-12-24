@@ -1730,6 +1730,20 @@ button.log-command:hover {
 .source-line.ref:hover {
   text-decoration: none;
 }
+/* The line Back returned to: the one the user had followed a name, an import
+   or a link from. A pale layer of the accent colour fades out, as on a row of
+   the diff view (`.diff-line.flash-a`). The animation has no last step, so it
+   ends at the background the line has without it. RETURNED_MS in
+   lib/state/pane.svelte.ts is the same length of time. */
+.source-line.came-back {
+  animation: came-back 900ms ease-out;
+}
+@keyframes came-back {
+  0%,
+  20% {
+    background-color: color-mix(in srgb, var(--main) 20%, transparent);
+  }
+}
 /* The line that has the line cursor of the Vim keys in a file that
    LargeSourceView.svelte shows as a log. The `.source` element of that
    view has the attribute `data-reader`, and for a file that can be changed

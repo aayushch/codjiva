@@ -247,7 +247,7 @@
   //     was a name and not only a line.
   //   - `top`, when it is not null, is the first line to have in view. It
   //     is used in place of `line` for scrolling when the user comes back
-  //     to a file with Back or Forward.
+  //     to a file.
   //   - `reveal` is a number that changes each time the view is asked to
   //     show `line` again. The view scrolls whenever it changes.
   //   - `refresh` is a number that changes when the file changed on disk.
@@ -456,6 +456,14 @@
       widest = { fontSize: size, width: drawn };
   });
 
+  // Tells `pane` the first line in view when the view is scrolled to
+  // `scrolled` pixels. While another file is being read, the view is empty and
+  // its scroll position says nothing about either file.
+  function noteTop(scrolled: number) {
+    if (!shownPath || untrack(() => loading)) return;
+    pane.scrolledTo(shownPath, Math.floor(scrolled / lineHeight) + 1);
+  }
+
   // `measure` only writes `scrollTop` and `height` and never reads them, so
   // that an effect which calls it does not run again on every scroll.
   // `lastScrolled` is the scroll position `measure` saw last.
@@ -470,13 +478,14 @@
     if (scrolled !== lastScrolled) {
       if (untrack(() => focused)) discuss.clearSelection();
       blameCard = null;
+      app.saveScrollSoon();
     }
     lastScrolled = scrolled;
     scrollTop = scrolled;
     height = viewport.clientHeight;
     barWidth = viewport.offsetWidth - viewport.clientWidth;
     barHeight = viewport.offsetHeight - viewport.clientHeight;
-    pane.sourceTop = Math.floor(scrolled / lineHeight) + 1;
+    noteTop(scrolled);
     untrack(keepCursorInView);
   }
 
@@ -818,6 +827,7 @@
           ? 0
           : Math.max(0, (toLine - 1) * lineHeight - viewport.clientHeight / 3);
     measure();
+    untrack(() => pane.showOrigin(relPath));
   });
 
   $effect(() => {
@@ -1455,15 +1465,17 @@
     return { ...place, line };
   }
 
-  // The import whose path is under the pointer of `event`, or null when
-  // the pointer is not on the path of an import (see `importAt`). The
+  // The import whose path is under the pointer of `event`, with its line, or
+  // null when the pointer is not on the path of an import (see `importAt`). The
   // path is read from the text on screen, so it is also found on a line
   // that was changed since the file was saved.
   function importUnder(event: MouseEvent) {
     const row = (event.target as Element).closest<HTMLElement>('.source-line');
     if (!row) return null;
     const text = lineText(Number(row.dataset.line));
-    return importAt(text, columnAt(row, event));
+    const imported = importAt(text, columnAt(row, event));
+    if (!imported) return null;
+    return { ...imported, line: Number(row.dataset.line) };
   }
 
   // The menu of a right-click in the code. It has commands for what is under
@@ -1501,10 +1513,12 @@
     if (imported) {
       // The file the import names is opened (see `app.goToImport`).
       const { clientX, clientY } = event;
+      const { specifier } = imported;
+      const line = edits.savedLineNear(relPath, imported.line);
       items.push({
         label: 'Go to file',
         action: () =>
-          void app.goToImport(relPath, imported.specifier, clientX, clientY),
+          void app.goToImport(relPath, line, specifier, clientX, clientY),
       });
     }
     if (name) {
@@ -2793,6 +2807,13 @@
   // jump, such as F2 or a click that goes to a definition in this file,
   // makes the line of that jump highlighted.
   const shownLine = $derived(pane.jumpShown ? line : null);
+  // The line that is highlighted for a moment because Back returned to it,
+  // or null.
+  const returnedLine = $derived.by(() => {
+    const returned = pane.returned;
+    if (returned?.path !== relPath) return null;
+    return returned.line;
+  });
 
   // True for a press on a scroll bar of the view. The browser reports such
   // a press with the view itself as its target, at a point outside the
@@ -3845,6 +3866,7 @@
             <div
               class="source-line"
               class:ref={number === shownLine}
+              class:came-back={number === returnedLine}
               class:vim-cursor={vim && number === cursor}
               class:bookmarked={bookmarked.has(number)}
               class:pinned={pinned.has(number)}

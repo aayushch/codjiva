@@ -527,6 +527,8 @@ fn last_workspace(dir: &Path) -> Option<String> {
 ///   - `colour` is the name of the colour the user gave the tab, when they
 ///     gave it one. Only the interface reads the name.
 ///   - `side` is 1 for a tab of the second side of a split editor area.
+///   - `top` is the first line that was in view in the text of the file, when
+///     the text was on screen.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionTab {
@@ -538,6 +540,8 @@ pub struct SessionTab {
     pub colour: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub side: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top: Option<u64>,
 }
 
 /// How the editor area of a workspace was split. Only the interface reads
@@ -662,6 +666,7 @@ mod tests {
                     line: Some(42),
                     colour: Some("blue".into()),
                     side: Some(1),
+                    top: Some(30),
                 },
                 SessionTab {
                     path: "internal/".into(),
@@ -669,6 +674,7 @@ mod tests {
                     line: None,
                     colour: None,
                     side: None,
+                    top: None,
                 },
             ],
             selected: Some("internal/orders/handler.go".into()),
@@ -705,6 +711,7 @@ mod tests {
                 line: None,
                 colour: None,
                 side: None,
+                top: None,
             }],
             selected: Some("README.md".into()),
             split: None,

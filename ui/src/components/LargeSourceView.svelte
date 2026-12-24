@@ -245,7 +245,7 @@
   //     was a name and not only a line.
   //   - `top`, when it is not null, is the first line to have in view. It
   //     is used in place of `line` for scrolling when the user comes back
-  //     to a file with Back or Forward.
+  //     to a file.
   //   - `reveal` is a number that changes each time the view is asked to
   //     show `line` again. The view scrolls whenever it changes.
   //   - `refresh` is a number that changes when the file changed on disk.
@@ -713,6 +713,14 @@
     untrack(() => made.colour(start, end));
   });
 
+  // Tells `pane` the first line in view when the view is scrolled to
+  // `scrolled` pixels. While another file is being read, the view is empty and
+  // its scroll position says nothing about either file.
+  function noteTop(scrolled: number) {
+    if (!shownPath || untrack(() => loading)) return;
+    pane.scrolledTo(shownPath, Math.floor(scrolled / lineHeight) + 1);
+  }
+
   // `measure` only writes `scrollTop` and `height` and never reads them, so
   // that an effect which calls it does not run again on every scroll.
   // `lastScrolled` is the value of `scrollTop` that `measure` saw last.
@@ -750,6 +758,10 @@
       // In the log view, scrolling to the end of the file starts to
       // follow the file, and scrolling away from the end stops it.
       if (log) following = scrolled >= untrack(mostTop) - 1;
+      // A log that is followed scrolls with every new line, for as long as
+      // it is written to. Its position is not saved each time. It is kept
+      // when the user goes to another file.
+      if (!untrack(() => following)) app.saveScrollSoon();
     }
     lastScrolled = scrolled;
     realTop = scrolled;
@@ -760,7 +772,7 @@
     viewWidth = viewport.clientWidth;
     barWidth = viewport.offsetWidth - viewport.clientWidth;
     barHeight = viewport.offsetHeight - viewport.clientHeight;
-    pane.sourceTop = Math.floor(scrolled / lineHeight) + 1;
+    noteTop(scrolled);
     // With wrapped lines, which lines are in view is known only after the
     // lines are laid out. The effect below `anchor` moves the line cursor
     // then.
@@ -1759,6 +1771,7 @@
     if (toTop != null) scrollTo((toTop - 1) * lineHeight);
     else if (toLine == null) scrollTo(0);
     else untrack(() => scrollLineToThird(toLine));
+    untrack(() => pane.showOrigin(relPath));
   });
 
   $effect(() => {
@@ -4072,6 +4085,13 @@
   // jump, such as F2 or a click that goes to a definition in this file,
   // makes the line of that jump highlighted.
   const shownLine = $derived(pane.jumpShown ? line : null);
+  // The line that is highlighted for a moment because Back returned to it,
+  // or null.
+  const returnedLine = $derived.by(() => {
+    const returned = pane.returned;
+    if (returned?.path !== relPath) return null;
+    return returned.line;
+  });
 
   // True for a press on a scroll bar of the view. The browser reports such
   // a press with the view itself as its target, at a point outside the
@@ -4736,6 +4756,7 @@
               class="source-line {row.look?.classes ?? ''}"
               style={row.look?.style || undefined}
               class:ref={number === shownLine}
+              class:came-back={number === returnedLine}
               class:vim-cursor={vim && number === cursor}
               class:bookmarked={bookmarked.has(number)}
               class:pinned={pinned.has(number)}

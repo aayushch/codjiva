@@ -10,6 +10,7 @@ import {
   withColours,
   withMoved,
   withOpened,
+  withScroll,
   withoutClosed,
   withSide,
   type OpenFile,
@@ -123,6 +124,41 @@ describe('withOpened', () => {
       line: 12,
       colour: 'green',
     });
+  });
+});
+
+describe('withScroll', () => {
+  const files = [tab('a.go'), tab('b.go'), tab('c.go')];
+
+  it('sets the first line in view, which stays when the tab is replaced', () => {
+    const scrolled = withScroll(files, 'b.go', 40, null);
+    expect(scrolled[1].top).toBe(40);
+    const entry = { path: 'b.go', view: 'source' as const, line: 12 };
+    expect(withOpened(scrolled, entry, null)[1].top).toBe(40);
+  });
+
+  it('keeps the position a tab has when the new one is not known', () => {
+    const scrolled = withScroll(files, 'b.go', 40, null);
+    expect(withScroll(scrolled, 'b.go', null, null)).toBe(scrolled);
+  });
+
+  it('returns the same list when nothing changes', () => {
+    const scrolled = withScroll(files, 'b.go', 40, null);
+    expect(withScroll(scrolled, 'b.go', 40, null)).toBe(scrolled);
+    expect(withScroll(files, 'gone.go', 40, null)).toBe(files);
+  });
+});
+
+describe('the scroll position of a remembered tab', () => {
+  const remembered = { path: 'a.go', view: 'source', line: null };
+
+  it('is kept', () => {
+    expect(tabsOfSession([{ ...remembered, top: 40 }])[0].top).toBe(40);
+  });
+
+  it('is dropped when it is not a line number', () => {
+    for (const top of [0, -3, 1.5, null])
+      expect(tabsOfSession([{ ...remembered, top }])[0].top).toBeUndefined();
   });
 });
 

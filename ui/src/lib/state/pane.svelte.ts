@@ -8,8 +8,22 @@
 // the other fields of `app` with the name of a field below read and write
 // the fields of the focused side.
 
-import type { FileInfo, FolderInfo, NavSpan } from '$lib/ipc';
+import type { FileInfo, FolderInfo, GitSide, NavSpan } from '$lib/ipc';
 import type { ViewTab } from './app.svelte';
+
+// The line from which the user went to another place, for example by "Go to
+// definition".
+//   - `path` is what was selected then: the path of a file, or the name of a
+//     change tab.
+//   - `line` is a line of the text on screen when `version` is null.
+//     Otherwise the user was in the diff view, and it is a line of that
+//     version of the file.
+export type Origin = { path: string; line: number; version: GitSide | null };
+
+// How long the line in `returned` stays highlighted, in milliseconds. It is
+// the length of the `came-back` animation in the stylesheet, and the same as
+// the length of the highlight in the diff view.
+const RETURNED_MS = 900;
 
 export class Pane {
   // The path of the selected file, and what is known about it once it has
@@ -45,9 +59,11 @@ export class Pane {
   jumpShown = $derived(
     this.sourceLine != null && this.sourceReveal !== this.sourceSeen,
   );
-  // The first line in view in the source viewer, which the viewer keeps up
-  // to date. It is not shown anywhere, so it is a plain number.
-  sourceTop = 1;
+  // The file the source viewer had on screen last, and the first line that
+  // was in view in it. The viewer keeps it up to date with `scrolledTo`. It
+  // is null before a file is on screen. It is not shown anywhere, so it is
+  // a plain value.
+  private sourceTop: { path: string; line: number } | null = null;
   // The line of the file the user is at in the source viewer, which the
   // viewer keeps up to date: the line that was clicked or jumped to last
   // while it is in view, and otherwise the line a third of the way down the
@@ -57,10 +73,60 @@ export class Pane {
   // How many times the file in the source viewer has changed on disk while
   // it was selected. The viewer reads the file again when this changes.
   sourceRefresh = $state(0);
-  // The first line the source viewer shows when its file is ready. Back and
-  // Forward set it so that a file is scrolled as the user left it. With null
-  // the viewer goes to `sourceLine`, or to the top of the file.
+  // The first line the source viewer shows when its file is ready. It is set
+  // when the user comes back to a file, so that the file is scrolled as they
+  // left it. With null the viewer goes to `sourceLine`, or to the top of the
+  // file.
   resumeSourceAt = $state<number | null>(null);
+  // The line Back returns to, until the view that shows its file takes it
+  // with `takeOrigin`. It is null when Back has no such line.
+  origin: Origin | null = null;
+  // The line the source viewer highlights for a moment, because Back
+  // returned to it. It is null when no line is highlighted for that reason.
+  returned = $state.raw<Origin | null>(null);
+  private returnedTimer: ReturnType<typeof setTimeout> | undefined;
+
+  // The source viewer calls this whenever it has scrolled: `line` is now the
+  // first line in view of the file at `path`.
+  scrolledTo(path: string, line: number) {
+    this.sourceTop = { path, line };
+  }
+
+  // The first line in view of the file at `path`, or null when the source
+  // viewer of this side has not shown that file last.
+  topOf(path: string): number | null {
+    if (this.sourceTop?.path !== path) return null;
+    return this.sourceTop.line;
+  }
+
+  // Forgets where the source viewer was scrolled to. It is called when this
+  // side goes to another file, so that `topOf` gives no position from an
+  // earlier visit while the file is still being read.
+  forgetTop() {
+    this.sourceTop = null;
+  }
+
+  // Returns `origin` and sets it to null when it is a line of what is
+  // selected as `path`. Returns null otherwise.
+  takeOrigin(path: string): Origin | null {
+    const { origin } = this;
+    if (origin?.path !== path) return null;
+    this.origin = null;
+    return origin;
+  }
+
+  // Highlights the line Back returned to for a moment. The source viewer
+  // calls this when the file at `path` is on screen and scrolled. The
+  // highlight of an earlier jump is removed, so that only the line the user
+  // came from is highlighted.
+  showOrigin(path: string) {
+    const origin = this.takeOrigin(path);
+    if (!origin || origin.version) return;
+    this.forgetJump();
+    this.returned = origin;
+    clearTimeout(this.returnedTimer);
+    this.returnedTimer = setTimeout(() => (this.returned = null), RETURNED_MS);
+  }
 
   // Removes the highlight of the line the last jump led to, and the mark
   // on the name in that line (see `jumpShown`). The source view calls this

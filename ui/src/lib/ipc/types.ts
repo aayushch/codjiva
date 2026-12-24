@@ -26,13 +26,15 @@ export type RecentWorkspace = { path: string; name: string; openedAt: string };
 // the folder. `path` is what the tab stands for, `view` is the view of it
 // that was showing, such as `visual` or `source`, and `line` is the line the
 // source view was at, or null. `side` is 1 for a tab of the second side of a
-// split editor area.
+// split editor area. `top` is the first line that was in view in the text of
+// the file.
 export type SessionTab = {
   path: string;
   view: string;
   line: number | null;
   colour?: string | null;
   side?: number | null;
+  top?: number | null;
 };
 
 // How the editor area of a workspace was split.

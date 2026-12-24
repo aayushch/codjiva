@@ -17,7 +17,7 @@ import {
   shortHash,
 } from './changes';
 import type { SessionTab } from './ipc';
-import type { ViewTab } from './state/app.svelte';
+import type { DiffPlace, ViewTab } from './state/app.svelte';
 
 // One file tab. Besides the path it keeps how the user last looked at the
 // thing, so that coming back to the tab shows the same view.
@@ -28,12 +28,19 @@ import type { ViewTab } from './state/app.svelte';
 //     again among many tabs. A tab the user gave no colour has no `colour`.
 //   - `side` is 1 for a tab of the second side of a split editor area. Every
 //     other tab has no `side`.
+//   - `top` is the first line that was in view in the text of the file when
+//     the user last left it. A file whose text was not on screen yet has no
+//     `top`.
+//   - `diff` says where the diff view was scrolled to when the user last left
+//     the changes of the file. It is not kept between runs of the app.
 export type OpenFile = {
   path: string;
   view: ViewTab;
   line: number | null;
   colour?: TabColour;
   side?: 1;
+  top?: number;
+  diff?: DiffPlace;
 };
 
 // The two sides of a split editor area: 0 is the left or upper one, and 1 the
@@ -69,7 +76,8 @@ function tabColourOf(value: unknown): TabColour | undefined {
 // is left out when its `view` is not a view the interface has, and when a tab
 // with the same path came before it. A change tab is left out as well,
 // because what it shows is not remembered. A colour that is not one of
-// `TAB_COLOURS` is dropped, and its tab is kept without a colour.
+// `TAB_COLOURS` is dropped, and its tab is kept without a colour. A `top`
+// that is not a line number is dropped in the same way.
 export function tabsOfSession(remembered: SessionTab[]): OpenFile[] {
   const files: OpenFile[] = [];
   for (const tab of remembered) {
@@ -86,6 +94,8 @@ export function tabsOfSession(remembered: SessionTab[]): OpenFile[] {
     const colour = tabColourOf(tab.colour);
     if (colour) file.colour = colour;
     if (tab.side === 1) file.side = 1;
+    const { top } = tab;
+    if (top != null && Number.isInteger(top) && top > 0) file.top = top;
     files.push(file);
   }
   return files;
@@ -94,11 +104,11 @@ export function tabsOfSession(remembered: SessionTab[]): OpenFile[] {
 // Returns `files` with `entry` in it.
 //
 // If a tab with the same path is in the list, `entry` replaces it and the
-// order stays the same. The colour and the side of that tab are kept, because
-// `entry` says only which view and line are on screen. Otherwise `entry` is a
-// new tab. It is put directly after the tab whose path is `after`, which is
-// the tab the user came from. If `after` is null or is not in the list, the
-// new tab goes to the end.
+// order stays the same. The colour, the side and the scroll positions of that
+// tab are kept, because `entry` says only which view and line are on screen.
+// Otherwise `entry` is a new tab. It is put directly after the tab whose path
+// is `after`, which is the tab the user came from. If `after` is null or is
+// not in the list, the new tab goes to the end.
 export function withOpened(
   files: OpenFile[],
   entry: OpenFile,
@@ -106,16 +116,38 @@ export function withOpened(
 ): OpenFile[] {
   const at = files.findIndex((file) => file.path === entry.path);
   if (at >= 0) {
-    const { colour, side } = files[at];
+    const { colour, side, top, diff } = files[at];
     const replaced: OpenFile = { ...entry };
     delete replaced.side;
     if (colour) replaced.colour = colour;
     if (side) replaced.side = side;
+    if (top != null) replaced.top = top;
+    if (diff) replaced.diff = diff;
     return files.map((file, i) => (i === at ? replaced : file));
   }
   const from = files.findIndex((file) => file.path === after);
   const index = from < 0 ? files.length : from + 1;
   return [...files.slice(0, index), entry, ...files.slice(index)];
+}
+
+// Returns `files` with the scroll positions of the tab whose path is `path`
+// set to `top` and `diff` (see `OpenFile`). A position that is null is not
+// known, and the tab then keeps the one it has. The same list is returned
+// when nothing changes, and when no tab has the path.
+export function withScroll(
+  files: OpenFile[],
+  path: string,
+  top: number | null,
+  diff: DiffPlace | null,
+): OpenFile[] {
+  const file = files.find((one) => one.path === path);
+  if (!file) return files;
+  const topIsNew = top != null && top !== file.top;
+  if (!topIsNew && !diff) return files;
+  const scrolled: OpenFile = { ...file };
+  if (top != null) scrolled.top = top;
+  if (diff) scrolled.diff = diff;
+  return files.map((one) => (one === file ? scrolled : one));
 }
 
 // Returns `files` without the tab whose path is `path`, as `files`, and the
