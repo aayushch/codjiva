@@ -25,7 +25,7 @@ use crate::env::{run_capture, ShellEnv};
 use crate::error::{AppError, Result};
 use async_trait::async_trait;
 use definition::{AgentDefinition, Placeholders};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -138,7 +138,7 @@ pub struct TurnOutcome {
 }
 
 /// What is known about one agent, for Settings and the title bar.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentInfo {
     pub id: String,

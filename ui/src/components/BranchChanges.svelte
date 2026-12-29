@@ -12,6 +12,7 @@
   import { branches } from '$lib/state/branches.svelte';
   import ChangedFileTree from './ChangedFileTree.svelte';
   import Icon from './Icon.svelte';
+  import RowAbout from './RowAbout.svelte';
 
   // What the Branches tab of the sidebar shows while `branches.compared` is
   // set: the files that differ between two branches (see
@@ -48,8 +49,9 @@
   // The foot is one line below the list. From left to right it has:
   //   - the names of the two branches in the order of a pull request,
   //     "head → base", cut short with dots where the sidebar is too narrow.
-  //     While the pointer is over them, a tooltip has both names in full
-  //     and says which commits are compared;
+  //     While the pointer is over them, a box above the foot has both
+  //     names in full and says which commits are compared
+  //     (RowAbout.svelte);
   //   - directly after the names, a button that exchanges the two branches
   //     (`branches.swap`);
   //   - at the right end, the button that changes between the two things a
@@ -161,17 +163,29 @@
     };
   });
 
-  // The tooltip of the names in the foot: both names in full, and the
-  // commits that are compared, once git has answered.
-  const footTitle = $derived.by(() => {
-    if (!compared) return '';
-    const names = comparedLabel(compared.head, compared.base);
-    if (!set) return names;
+  // The box above the foot.
+  let about: ReturnType<typeof RowAbout> | undefined = $state();
+
+  // Which commits are compared, or undefined until git has answered.
+  const comparedCommits = $derived.by(() => {
+    if (!set) return undefined;
     const head = `${set.head.name} at ${shortHash(set.head.commit)}`;
+    const from = shortHash(set.from);
     if (set.sinceSplit)
-      return `${names} · what ${head} changed since the two parted at ${shortHash(set.from)}`;
-    return `${names} · ${head} compared with ${set.base.name} at ${shortHash(set.from)}`;
+      return `What ${head} changed since the two parted at ${from}`;
+    return `${head} compared with ${set.base.name} at ${from}`;
   });
+
+  // What the box above the foot says: both names in full, and the commits
+  // that are compared.
+  function describe() {
+    if (!compared) return undefined;
+    return {
+      title: comparedLabel(compared.head, compared.base),
+      text: comparedCommits,
+      notes: [],
+    };
+  }
 
   // What the label of the button that changes between the two things a
   // comparison shows says. The label is one line that is drawn over the
@@ -200,7 +214,11 @@
 />
 {#if compared}
   <div class="changes-foot compared">
-    <span class="changes-what" title={footTitle}
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <span
+      class="changes-what"
+      onmouseenter={(event) => about?.show(0, event.currentTarget)}
+      onmouseleave={() => about?.hide()}
       ><code>{compared.head}</code> → <code>{compared.base}</code></span
     >
     <button
@@ -224,4 +242,5 @@
       >
     {/if}
   </div>
+  <RowAbout bind:this={about} {describe} above />
 {/if}

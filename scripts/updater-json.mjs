@@ -17,8 +17,8 @@
 // The script reads everything from the release: the names of the attached
 // files, the text of the `.sig` file beside each installer, and the text of
 // the release, which becomes the `notes` of latest.json. It stops with an
-// error, and attaches nothing, when the file of a platform or its `.sig`
-// file is not attached.
+// error, and attaches nothing, when the file of a platform, a program for
+// remote machines, or the `.sig` file of one of them is not attached.
 //
 // It needs the `gh` program, signed in. In a workflow, `gh` signs in with
 // the token in the environment variable GH_TOKEN.
@@ -64,6 +64,16 @@ const FILES = {
   'windows-x86_64-nsis': `${app}_${version}_x64-setup.exe`,
 };
 
+// The programs the app starts on remote machines. The app downloads them from
+// the release of its own version (see remote/helpers.rs in src-tauri), so a
+// version without them must not be offered.
+const HELPERS = [
+  'linux-x86_64',
+  'linux-aarch64',
+  'macos-x86_64',
+  'macos-aarch64',
+].map((target) => `codjiva-helper-${version}-${target}.gz`);
+
 // Runs `gh` with the given arguments and returns what it prints.
 const gh = (...parts) =>
   execFileSync('gh', parts, { cwd: root, encoding: 'utf8' });
@@ -83,7 +93,7 @@ const repository =
 const release = JSON.parse(gh('release', 'view', tag, '--json', 'assets,body'));
 const attached = new Set(release.assets.map((asset) => asset.name));
 
-const wanted = [...new Set(Object.values(FILES))];
+const wanted = [...new Set([...Object.values(FILES), ...HELPERS])];
 const missing = wanted
   .flatMap((name) => [name, `${name}.sig`])
   .filter((name) => !attached.has(name));

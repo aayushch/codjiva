@@ -6,6 +6,14 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 
+[features]
+default = ["os-keys"]
+# Keeps API keys in the credential store of the operating system
+# (`agents::api::keys::OsKeyStore`). The program that runs on a remote machine
+# is built without it: it never holds a key, and on Linux the library for the
+# credential store cannot be part of a static program.
+os-keys = ["dep:keyring"]
+
 [dependencies]
 codjiva-build.workspace = true
 codjiva-nav.workspace = true
@@ -28,7 +36,7 @@ globset.workspace = true
 memchr.workspace = true
 reqwest.workspace = true
 futures-util.workspace = true
-keyring.workspace = true
+keyring = { workspace = true, optional = true }
 portable-pty.workspace = true
 
 [target.'cfg(unix)'.dependencies]

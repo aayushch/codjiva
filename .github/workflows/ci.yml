@@ -88,6 +88,23 @@ jobs:
       - name: Rust tests
         run: cargo test --workspace
 
+      # A folder is opened over the real ssh, and the connection is cut meanwhile. The machine
+      # that runs this job is also the remote machine. The program on it is the static one that
+      # a release has.
+      - name: Remote folder over ssh (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y musl-tools openssh-server
+          sudo service ssh start
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/id_ed25519
+          cat ~/.ssh/id_ed25519.pub >>~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys
+          ssh-keyscan -H localhost >>~/.ssh/known_hosts 2>/dev/null
+          bash scripts/build-helper.sh linux-x86_64 helper
+          CODJIVA_TEST_MACHINE=localhost \
+            CODJIVA_TEST_HELPER="$PWD/helper/codjiva-helper-linux-x86_64" \
+            cargo test -p codjiva-helper --test machine -- --ignored
+
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 

@@ -15,6 +15,9 @@
   // disabled while the panel has nothing to describe: no visual or film is on
   // screen, and the source view is not on screen either.
   //
+  // For a folder on a remote machine, the name of the machine is shown after
+  // the name of the folder.
+  //
   // In a git repository, the name of the branch that is checked out
   // (`app.gitBranch`) is shown after the name of the app. A name that is too
   // long for the bar is cut short, and the label that appears while the
@@ -51,6 +54,17 @@
   <Logo />
   {#if app.workspace}
     <span class="ws" data-tauri-drag-region>{app.workspace.name}</span>
+    {#if app.workspace.machine}
+      <span
+        class="title-branch title-machine"
+        data-tip="This folder is on the remote machine {app.workspace.machine}"
+        data-tauri-drag-region
+        ><Icon name="server" size={13} /><span
+          class="name"
+          data-tauri-drag-region>{app.workspace.machine}</span
+        ></span
+      >
+    {/if}
     {#if app.gitBranch}
       <span
         class="title-branch"

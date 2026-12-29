@@ -3,10 +3,7 @@
 //! lines that match a pattern, the marks beside the scroll bar, and the
 //! table that shows the entries of a log as rows.
 
-use std::sync::Arc;
-
 use codjiva_core::error::{AppError, Result};
-use codjiva_core::jobs::{self, JobKind};
 use codjiva_core::log_info::{LogFields, LogSpan};
 use codjiva_core::log_watch::{FileWatches, WatchSpec};
 use codjiva_core::logs::{FilterRow, FilterSpec, FilterSummary, LogMarks};
@@ -16,20 +13,28 @@ use codjiva_core::syntax_agent::{self, Change, Draft, Sample};
 use codjiva_core::table::{
     ColumnStats, TableInfo, TablePage, TableRecord, TableView,
 };
-use codjiva_core::threads::{AskEvent, AskOptions};
+use codjiva_core::threads::AskEvent;
 use codjiva_core::watch::DirWatcher;
 use codjiva_core::workspace::PaintedChunk;
+use codjiva_session::SyntaxOf;
 use serde::Serialize;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 
-use crate::jobs::agent_for_next_job;
 use crate::windows::{self, WindowState};
-use crate::AppState;
+use crate::{remote, AppState};
 
 /// The name of the event the interface gets when a syntax file or the
 /// list of associations changed. The interface then reads both again.
 const SYNTAX_CHANGED: &str = "syntax-changed";
+
+/// A syntax file or the list of associations changed. The remote machines get
+/// the new files first, because the interface then asks them for the colours of
+/// the log on screen.
+fn changed(app: &AppHandle) {
+    remote::syntaxes_changed(app);
+    let _ = app.emit(SYNTAX_CHANGED, ());
+}
 
 /// Watches the folder of the syntax files, so that a file the user saves
 /// in an editor of their own colours the open log at once. The folder is
@@ -38,13 +43,13 @@ const SYNTAX_CHANGED: &str = "syntax-changed";
 /// syntaxes again whenever it shows a log.
 pub fn watch_syntaxes(app: &AppHandle) {
     let state = app.state::<AppState>();
-    let dir = state.syntaxes.dir().to_path_buf();
+    let dir = state.shared.syntaxes.dir().to_path_buf();
     if std::fs::create_dir_all(&dir).is_err() {
         return;
     }
     let emitter = app.clone();
     let Ok(mut watcher) = DirWatcher::new(&dir, move |_| {
-        let _ = emitter.emit(SYNTAX_CHANGED, ());
+        changed(&emitter);
     }) else {
         return;
     };
@@ -59,7 +64,7 @@ pub fn watch_syntaxes(app: &AppHandle) {
 /// user.
 #[tauri::command]
 pub async fn syntax_list(window: WebviewWindow) -> Result<Vec<SyntaxInfo>> {
-    off_thread(window, |state, _| Ok(state.syntaxes.list())).await
+    off_thread(window, |state, _| Ok(state.shared.syntaxes.list())).await
 }
 
 /// The text of a syntax file, for the editor in Settings.
@@ -78,7 +83,7 @@ pub async fn syntax_text(
     window: WebviewWindow,
 ) -> Result<SyntaxText> {
     off_thread(window, move |state, _| {
-        let (text, builtin) = state.syntaxes.text_of(&id)?;
+        let (text, builtin) = state.shared.syntaxes.text_of(&id)?;
         Ok(SyntaxText { text, builtin })
     })
     .await
@@ -122,10 +127,10 @@ pub async fn syntax_save(
     off_thread(window, move |state, _| {
         let id = match id {
             Some(id) => id,
-            None => state.syntaxes.free_id(&Syntax::parse(&text)?.name),
+            None => state.shared.syntaxes.free_id(&Syntax::parse(&text)?.name),
         };
-        state.syntaxes.save(&id, &text)?;
-        let _ = emitter.emit(SYNTAX_CHANGED, ());
+        state.shared.syntaxes.save(&id, &text)?;
+        changed(&emitter);
         Ok(id)
     })
     .await
@@ -137,8 +142,8 @@ pub async fn syntax_save(
 pub async fn syntax_delete(id: String, window: WebviewWindow) -> Result<()> {
     let emitter = window.app_handle().clone();
     off_thread(window, move |state, _| {
-        state.syntaxes.delete(&id)?;
-        let _ = emitter.emit(SYNTAX_CHANGED, ());
+        state.shared.syntaxes.delete(&id)?;
+        changed(&emitter);
         Ok(())
     })
     .await
@@ -149,7 +154,8 @@ pub async fn syntax_delete(id: String, window: WebviewWindow) -> Result<()> {
 pub async fn syntax_associations(
     window: WebviewWindow,
 ) -> Result<Vec<Association>> {
-    off_thread(window, |state, _| Ok(state.syntaxes.associations())).await
+    off_thread(window, |state, _| Ok(state.shared.syntaxes.associations()))
+        .await
 }
 
 #[tauri::command]
@@ -159,23 +165,11 @@ pub async fn syntax_associations_set(
 ) -> Result<()> {
     let emitter = window.app_handle().clone();
     off_thread(window, move |state, _| {
-        state.syntaxes.set_associations(&list)?;
-        let _ = emitter.emit(SYNTAX_CHANGED, ());
+        state.shared.syntaxes.set_associations(&list)?;
+        changed(&emitter);
         Ok(())
     })
     .await
-}
-
-/// What the log view needs to know about the syntax of one file.
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SyntaxOf {
-    /// The full path of the file. A line of the list of associations with
-    /// this pattern is for this file alone.
-    path: String,
-    /// The line of the list of associations that applies to the file, or
-    /// null when none does (see `SyntaxStore::association_of`).
-    association: Option<Association>,
 }
 
 /// Says which syntax the file at `rel_path` gets. `coloured` is true when
@@ -186,14 +180,8 @@ pub async fn syntax_of(
     coloured: bool,
     window: WebviewWindow,
 ) -> Result<SyntaxOf> {
-    off_thread(window, move |state, win| {
-        let path = win.workspace()?.resolve(&rel_path)?;
-        Ok(SyntaxOf {
-            association: state
-                .syntaxes
-                .association_of(&path, &rel_path, coloured),
-            path: path.to_string_lossy().into_owned(),
-        })
+    off_thread(window, move |_, win| {
+        win.session.syntax_of(&rel_path, coloured)
     })
     .await
 }
@@ -247,7 +235,7 @@ pub async fn syntax_refine(
 }
 
 /// Runs the agent for `syntax_generate` (`change` is `None`) and for
-/// `syntax_refine` (`change` is given).
+/// `syntax_refine` (`change` is given). See `Session::write_syntax`.
 async fn syntax_from_agent(
     rel_path: Option<String>,
     change: Option<Change>,
@@ -255,52 +243,12 @@ async fn syntax_from_agent(
     on_event: Channel<AskEvent>,
     window: WebviewWindow,
 ) -> Result<Draft> {
-    let app = window.app_handle();
-    let state = app.state::<AppState>();
-    let workspace = windows::of(&window)?.workspace()?;
-    let settings = state.settings();
-    let (backend, model) = agent_for_next_job(app, &settings).await?;
-    let options = AskOptions {
-        model,
-        effort: jobs::effort_for(settings.effort, JobKind::Visualise)
-            .map(|effort| effort.as_str().to_string()),
-        customizations: settings.agent_customizations,
-    };
-    let cancel = state.jobs.track(&ask_id, window.label());
-    let emit = |event| {
-        let _ = on_event.send(event);
-    };
-    let made = match (&change, &rel_path) {
-        (Some(change), rel_path) => {
-            syntax_agent::refine(
-                &workspace,
-                backend.as_ref(),
-                &options,
-                rel_path.as_deref(),
-                change,
-                &cancel,
-                &emit,
-            )
-            .await
-        }
-        (None, Some(rel_path)) => {
-            syntax_agent::generate(
-                &workspace,
-                backend.as_ref(),
-                &options,
-                rel_path,
-                &cancel,
-                &emit,
-            )
-            .await
-        }
-        (None, None) => Err(AppError::new(
-            "syntax_failed",
-            "No file was named to write a syntax for.",
-        )),
-    };
-    state.jobs.forget(&ask_id);
-    made
+    let win = windows::of(&window)?;
+    win.session
+        .write_syntax(rel_path.as_deref(), change.as_ref(), &ask_id, |event| {
+            let _ = on_event.send(event);
+        })
+        .await
 }
 
 /// Writes the content of the gzip file at `rel_path` into a file of the
@@ -318,19 +266,6 @@ pub async fn log_unpack(
     .await
 }
 
-/// The name of the event the interface gets when a command whose output
-/// it follows has ended.
-const COMMAND_ENDED: &str = "log-command-ended";
-
-/// What the event `COMMAND_ENDED` carries: the path of the file the
-/// output was written to, and the exit code when the command has one.
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct CommandEnded {
-    rel_path: String,
-    code: Option<i32>,
-}
-
 /// Runs `command` with the shell in the folder `dir` of the workspace,
 /// and answers the path of the file its output is written to (see
 /// `Commands::start`). The command gets the environment that agents get,
@@ -341,20 +276,8 @@ pub async fn log_command_start(
     dir: String,
     window: WebviewWindow,
 ) -> Result<String> {
-    let emitter = window.app_handle().clone();
-    off_thread(window, move |state, win| {
-        let env = state.jobs.env();
-        let label = win.label.clone();
-        win.commands.start(
-            &*win.workspace()?,
-            env.vars(),
-            &command,
-            &dir,
-            move |rel_path, code| {
-                let ended = CommandEnded { rel_path, code };
-                windows::tell(&emitter, &label, COMMAND_ENDED, ended);
-            },
-        )
+    off_thread(window, move |_, win| {
+        win.session.start_log_command(&command, &dir)
     })
     .await
 }
@@ -366,7 +289,11 @@ pub fn log_command_status(
     rel_path: String,
     window: WebviewWindow,
 ) -> Option<CommandStatus> {
-    windows::of(&window).ok()?.commands.status(&rel_path)
+    windows::of(&window)
+        .ok()?
+        .session
+        .commands
+        .status(&rel_path)
 }
 
 /// Stops the command whose output is the file at `rel_path`. The command
@@ -378,7 +305,7 @@ pub async fn log_command_stop(
     window: WebviewWindow,
 ) -> Result<()> {
     off_thread(window, move |_, win| {
-        win.commands.stop(&rel_path);
+        win.session.commands.stop(&rel_path);
         Ok(())
     })
     .await
@@ -393,30 +320,7 @@ pub async fn log_merge(
     rel_paths: Vec<String>,
     window: WebviewWindow,
 ) -> Result<String> {
-    off_thread(window, move |state, win| {
-        let workspace = win.workspace()?;
-        let mut sources = Vec::new();
-        for rel in rel_paths {
-            let path = workspace.resolve(&rel)?;
-            let id = state
-                .syntaxes
-                .association_of(&path, &rel, false)
-                .map(|one| one.syntax)
-                .filter(|id| !id.is_empty())
-                .ok_or_else(|| {
-                    AppError::new(
-                        "no_syntax",
-                        format!(
-                            "{rel} has no syntax. Open it in the log view \
-                             and choose a syntax for it first."
-                        ),
-                    )
-                })?;
-            sources.push((rel, state.syntaxes.get(&id)?));
-        }
-        spool::merge(&workspace, &sources)
-    })
-    .await
+    off_thread(window, move |_, win| win.session.merge_logs(rel_paths)).await
 }
 
 /// Runs `work` on a thread of its own, and not on the thread of the
@@ -446,9 +350,8 @@ pub async fn file_paint(
     carried: Option<u16>,
     window: WebviewWindow,
 ) -> Result<PaintedChunk> {
-    off_thread(window, move |state, win| {
-        let syntax: Arc<Syntax> = state.syntaxes.get(&syntax)?;
-        win.workspace()?
+    off_thread(window, move |_, win| {
+        win.session
             .paint_chunk(&rel_path, chunk, &stamp, &syntax, from, carried)
     })
     .await
@@ -466,12 +369,8 @@ pub async fn file_filter(
     syntax: Option<String>,
     window: WebviewWindow,
 ) -> Result<FilterSummary> {
-    off_thread(window, move |state, win| {
-        let syntax = match syntax {
-            Some(id) => Some(state.syntaxes.get(&id)?),
-            None => None,
-        };
-        win.workspace()?.filter_lines(
+    off_thread(window, move |_, win| {
+        win.session.filter_lines(
             &rel_path,
             &stamp,
             &spec,
@@ -495,12 +394,8 @@ pub async fn file_filter_rows(
     syntax: Option<String>,
     window: WebviewWindow,
 ) -> Result<Vec<FilterRow>> {
-    off_thread(window, move |state, win| {
-        let syntax = match syntax {
-            Some(id) => Some(state.syntaxes.get(&id)?),
-            None => None,
-        };
-        win.workspace()?.filter_rows(
+    off_thread(window, move |_, win| {
+        win.session.filter_rows(
             &rel_path,
             &stamp,
             &spec,
@@ -537,10 +432,8 @@ pub async fn file_marks(
     ticket: u64,
     window: WebviewWindow,
 ) -> Result<LogMarks> {
-    off_thread(window, move |state, win| {
-        let syntax = state.syntaxes.get(&syntax)?;
-        win.workspace()?
-            .log_marks(&rel_path, &stamp, &syntax, ticket)
+    off_thread(window, move |_, win| {
+        win.session.log_marks(&rel_path, &stamp, &syntax, ticket)
     })
     .await
 }
@@ -556,10 +449,8 @@ pub async fn log_fields(
     ticket: u64,
     window: WebviewWindow,
 ) -> Result<LogFields> {
-    off_thread(window, move |state, win| {
-        let syntax = state.syntaxes.get(&syntax)?;
-        win.workspace()?
-            .log_fields(&rel_path, &stamp, &syntax, ticket)
+    off_thread(window, move |_, win| {
+        win.session.log_fields(&rel_path, &stamp, &syntax, ticket)
     })
     .await
 }
@@ -573,17 +464,11 @@ pub async fn log_span(
     syntax: String,
     window: WebviewWindow,
 ) -> Result<LogSpan> {
-    off_thread(window, move |state, win| {
-        let syntax = state.syntaxes.get(&syntax)?;
-        win.workspace()?.log_span(&rel_path, &stamp, &syntax)
+    off_thread(window, move |_, win| {
+        win.session.log_span(&rel_path, &stamp, &syntax)
     })
     .await
 }
-
-/// The name of the event the interface gets when watches of log files
-/// found something. Its payload is the watches of every file whose
-/// watches changed (`Vec<FileWatches>`).
-pub const WATCHES_CHANGED: &str = "log-watches-changed";
 
 /// The watches of every watched file of the workspace (see
 /// `log_watch.rs`).
@@ -630,9 +515,8 @@ pub async fn table_open(
     syntax: String,
     window: WebviewWindow,
 ) -> Result<TableInfo> {
-    off_thread(window, move |state, win| {
-        let syntax = state.syntaxes.get(&syntax)?;
-        win.workspace()?.table_open(&rel_path, &stamp, &syntax)
+    off_thread(window, move |_, win| {
+        win.session.open_table(&rel_path, &stamp, &syntax)
     })
     .await
 }

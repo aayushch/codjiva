@@ -535,7 +535,10 @@
       return items;
     }
     items.push('separator');
-    if (!path.endsWith('/'))
+    // Another program on this computer cannot open a file of a remote
+    // machine.
+    const isHere = !app.workspace?.machine;
+    if (isHere && !path.endsWith('/'))
       items.push({
         label: 'Open in external editor',
         action: () =>
@@ -546,12 +549,15 @@
             )
             .catch((error) => app.fail(error)),
       });
+    if (isHere)
+      items.push(
+        {
+          label: 'Reveal in file manager',
+          action: () => api.reveal(path).catch((error) => app.fail(error)),
+        },
+        'separator',
+      );
     items.push(
-      {
-        label: 'Reveal in file manager',
-        action: () => api.reveal(path).catch((error) => app.fail(error)),
-      },
-      'separator',
       { label: 'Copy path', action: () => app.copyPath(path, true) },
       { label: 'Copy relative path', action: () => app.copyPath(path) },
     );

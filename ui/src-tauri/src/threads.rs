@@ -2,17 +2,12 @@
 //! and visuals are about, and for building a version again with the current
 //! runtime.
 
-use crate::jobs::agent_for_next_job;
 use crate::windows;
-use crate::AppState;
 use codjiva_core::error::Result;
-use codjiva_core::jobs::{self, JobKind};
 use codjiva_core::scope::{self, Candidates};
-use codjiva_core::threads::{
-    self, AskEvent, AskOptions, AskRequest, ThreadView,
-};
+use codjiva_core::threads::{self, AskEvent, AskRequest, ThreadView};
 use tauri::ipc::Channel;
-use tauri::{AppHandle, State, WebviewWindow};
+use tauri::WebviewWindow;
 
 /// Every discussion of the open workspace, the one that was added to last
 /// first.
@@ -37,33 +32,14 @@ pub async fn thread_ask(
     request: AskRequest,
     ask_id: String,
     on_event: Channel<AskEvent>,
-    app: AppHandle,
     window: WebviewWindow,
-    state: State<'_, AppState>,
 ) -> Result<ThreadView> {
-    let workspace = windows::of(&window)?.workspace()?;
-    let settings = state.settings();
-    let (backend, model) = agent_for_next_job(&app, &settings).await?;
-    let options = AskOptions {
-        model,
-        effort: jobs::effort_for(settings.effort, JobKind::Visualise)
-            .map(|effort| effort.as_str().to_string()),
-        customizations: settings.agent_customizations,
-    };
-    let cancel = state.jobs.track(&ask_id, window.label());
-    let answered = threads::ask(
-        &workspace,
-        backend.as_ref(),
-        &options,
-        &request,
-        &cancel,
-        &|event| {
+    let win = windows::of(&window)?;
+    win.session
+        .ask(&request, &ask_id, |event| {
             let _ = on_event.send(event);
-        },
-    )
-    .await;
-    state.jobs.forget(&ask_id);
-    answered
+        })
+        .await
 }
 
 /// Deletes a discussion, and with it the notes its answers put on visuals.
@@ -96,11 +72,8 @@ pub fn scope_for_selection(
 pub async fn artifact_rebuild(
     id: String,
     version: u32,
-    app: AppHandle,
     window: WebviewWindow,
-    state: State<'_, AppState>,
 ) -> Result<u32> {
-    let workspace = windows::of(&window)?.workspace()?;
-    let validator = state.jobs.validator(&app, window.label());
-    jobs::rebuild(&workspace, validator.as_ref(), &id, version).await
+    let win = windows::of(&window)?;
+    win.session.rebuild_artifact(&id, version).await
 }

@@ -21,6 +21,9 @@
         <button class="btn primary" onclick={() => app.pickAndOpen()}
           ><Icon name="folder-open" size={16} />Open folder…</button
         >
+        <button class="btn" onclick={() => (app.dialog = 'remote')}
+          ><Icon name="server" size={16} />Open remote folder…</button
+        >
       </div>
       {#if app.recents.length}
         <div class="recents">

@@ -4,6 +4,7 @@
 //! command it exposes calls one function here. Keeping the logic free of Tauri
 //! means it can be tested without starting an app window.
 
+pub mod address;
 pub mod agents;
 pub mod artifacts;
 pub mod blame;

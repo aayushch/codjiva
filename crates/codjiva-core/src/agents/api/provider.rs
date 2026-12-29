@@ -11,12 +11,13 @@ use crate::agents::api::tools::ToolSpec;
 use crate::error::{AppError, Result};
 use crate::settings::Effort;
 use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 /// One thing the user side adds to the conversation.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum UserPart {
     Text(String),
     /// The result of a tool call the model made in its last reply.
@@ -29,7 +30,7 @@ pub enum UserPart {
 }
 
 /// A tool call the model asked for.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ToolCall {
     pub id: String,
     pub name: String,
@@ -39,7 +40,7 @@ pub struct ToolCall {
     pub input: std::result::Result<Value, String>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum StopReason {
     /// The model finished what it wanted to say.
     EndTurn,
@@ -54,7 +55,7 @@ pub enum StopReason {
 }
 
 /// Tokens used by one reply.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct Usage {
     /// Input tokens billed at the full price.
     pub input_tokens: u64,
@@ -68,7 +69,7 @@ pub struct Usage {
 }
 
 /// What a model costs, in US dollars per million tokens.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Price {
     pub input: f64,
     pub output: f64,
@@ -86,7 +87,7 @@ impl Price {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Reply {
     /// The prose of the reply, with every text block joined.
     pub text: String,

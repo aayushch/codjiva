@@ -11,7 +11,9 @@ use crate::error::AppError;
 use crate::workspace::{to_rel_string, EntryKind, Workspace};
 use ignore::overrides::OverrideBuilder;
 use ignore::WalkBuilder;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::borrow::Cow;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
@@ -31,9 +33,9 @@ const WRITE_LIMIT_BYTES: usize = 1024 * 1024;
 
 /// A tool as it is described to a model: a name, what it does, and the JSON
 /// Schema of its input.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolSpec {
-    pub name: &'static str,
+    pub name: Cow<'static, str>,
     pub description: String,
     pub input_schema: Value,
 }
@@ -121,7 +123,7 @@ impl ToolBox {
         let path = json!({ "type": "string", "description": "File path relative to the workspace root." });
         vec![
             ToolSpec {
-                name: "log_overview",
+                name: "log_overview".into(),
                 description: "Say how large a log file is, and give its \
                               first and last lines with their line numbers. \
                               Call it before you read a log."
@@ -129,7 +131,7 @@ impl ToolBox {
                 input_schema: object_schema(json!({ "path": path }), &["path"]),
             },
             ToolSpec {
-                name: "log_search",
+                name: "log_search".into(),
                 description: format!(
                     "Search one log file of any size with a regular \
                      expression. Returns how many lines match, how those \
@@ -148,7 +150,7 @@ impl ToolBox {
                 ),
             },
             ToolSpec {
-                name: "log_read",
+                name: "log_read".into(),
                 description: format!(
                     "Read lines of a log file of any size by their line \
                      numbers. At most {LOG_READ_LINES} lines per call. Use \
@@ -242,7 +244,7 @@ impl ToolBox {
             .unwrap_or_default();
         let mut specs = vec![
             ToolSpec {
-                name: "list_dir",
+                name: "list_dir".into(),
                 description: "List the entries of a folder in the workspace. \
                               Folders end with a slash. Paths are relative to \
                               the workspace root; use \"\" for the root."
@@ -253,7 +255,7 @@ impl ToolBox {
                 ),
             },
             ToolSpec {
-                name: "read_file",
+                name: "read_file".into(),
                 description: format!(
                     "Read a text file of the workspace. Returns the lines \
                      with their line numbers, which you need for path:line \
@@ -271,7 +273,7 @@ impl ToolBox {
                 ),
             },
             ToolSpec {
-                name: "search",
+                name: "search".into(),
                 description: format!(
                     "Search the workspace's text files with a regular \
                      expression. Returns up to {SEARCH_LIMIT_MATCHES} matches \
@@ -287,7 +289,7 @@ impl ToolBox {
                 ),
             },
             ToolSpec {
-                name: "write_file",
+                name: "write_file".into(),
                 description: format!(
                     "Create or replace a file. You may only write inside \
                      {writable}/ . Give the whole content of the file; there \
@@ -305,7 +307,7 @@ impl ToolBox {
                 ),
             },
             ToolSpec {
-                name: "finish",
+                name: "finish".into(),
                 description: "Call this once, when every file is written and \
                               you have checked your work. It ends your turn."
                     .into(),
@@ -642,8 +644,12 @@ mod tests {
     #[test]
     fn the_log_tools_are_there_only_when_they_are_turned_on() {
         let (_dir, toolbox) = toolbox();
-        let names = |toolbox: &ToolBox| -> Vec<&'static str> {
-            toolbox.specs().iter().map(|spec| spec.name).collect()
+        let names = |toolbox: &ToolBox| -> Vec<String> {
+            toolbox
+                .specs()
+                .iter()
+                .map(|spec| spec.name.to_string())
+                .collect()
         };
         assert_eq!(
             names(&toolbox),
@@ -934,7 +940,11 @@ mod tests {
             .content
             .contains("no tool named"));
         assert_eq!(
-            tools.specs().iter().map(|s| s.name).collect::<Vec<_>>(),
+            tools
+                .specs()
+                .iter()
+                .map(|s| s.name.to_string())
+                .collect::<Vec<_>>(),
             vec!["list_dir", "read_file", "search", "write_file", "finish"]
         );
     }

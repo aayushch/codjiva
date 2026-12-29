@@ -373,14 +373,16 @@
             .catch((e) => app.fail(e))}
         ><Icon name="external" size={16} /></button
       >
-      <button
-        class="tb-btn tip-end"
-        data-tip="Show the files in {app.info?.dotDir ?? '.codjiva'}"
-        aria-label="Reveal in {app.info?.dotDir ?? '.codjiva'}"
-        onclick={() =>
-          api.artifactReveal(artifact.id, version).catch((e) => app.fail(e))}
-        ><Icon name="reveal" size={16} /></button
-      >
+      {#if !app.workspace?.machine}
+        <button
+          class="tb-btn tip-end"
+          data-tip="Show the files in {app.info?.dotDir ?? '.codjiva'}"
+          aria-label="Reveal in {app.info?.dotDir ?? '.codjiva'}"
+          onclick={() =>
+            api.artifactReveal(artifact.id, version).catch((e) => app.fail(e))}
+          ><Icon name="reveal" size={16} /></button
+        >
+      {/if}
     </span>
   {/if}
 {/snippet}

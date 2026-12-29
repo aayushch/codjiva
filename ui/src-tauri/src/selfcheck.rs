@@ -86,11 +86,12 @@
 use crate::capture::{self, Rect};
 use crate::windows;
 use crate::AppState;
+use codjiva_core::address::Address;
 use codjiva_core::error::{AppError, Result};
 use codjiva_core::settings;
 use serde::Serialize;
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use tauri::{AppHandle, Manager, WebviewWindow};
 
@@ -227,14 +228,14 @@ pub async fn selfcheck_edit_file(
     rel_path: String,
     window: WebviewWindow,
 ) -> Result<()> {
-    crate::off_thread(window, move |workspace| {
+    crate::off_main(window, move |_, _, win| {
         out_dir().ok_or_else(|| {
             AppError::new(
                 "not_in_selfcheck",
                 "The app is not running its self-check.",
             )
         })?;
-        let path = workspace.resolve(&rel_path)?;
+        let path = file_of(win, &rel_path)?;
         let mut text = std::fs::read_to_string(&path)
             .map_err(|e| AppError::io("read the file", e))?;
         text.push_str("\n// edited by the self-check\n");
@@ -253,14 +254,14 @@ pub async fn selfcheck_append(
     text: String,
     window: WebviewWindow,
 ) -> Result<()> {
-    crate::off_thread(window, move |workspace| {
+    crate::off_main(window, move |_, _, win| {
         out_dir().ok_or_else(|| {
             AppError::new(
                 "not_in_selfcheck",
                 "The app is not running its self-check.",
             )
         })?;
-        let path = workspace.resolve(&rel_path)?;
+        let path = file_of(win, &rel_path)?;
         std::fs::OpenOptions::new()
             .append(true)
             .open(&path)
@@ -284,14 +285,14 @@ pub async fn selfcheck_overwrite(
     window: WebviewWindow,
 ) -> Result<()> {
     use std::io::{Read, Seek, SeekFrom, Write};
-    crate::off_thread(window, move |workspace| {
+    crate::off_main(window, move |_, _, win| {
         out_dir().ok_or_else(|| {
             AppError::new(
                 "not_in_selfcheck",
                 "The app is not running its self-check.",
             )
         })?;
-        let path = workspace.resolve(&rel_path)?;
+        let path = file_of(win, &rel_path)?;
         let write = || -> std::io::Result<()> {
             let mut file = std::fs::OpenOptions::new()
                 .read(true)
@@ -383,7 +384,7 @@ pub async fn selfcheck_close_all(
         std::thread::sleep(CLOSE_ALL_WAIT);
         let state = app.state::<AppState>();
         let opened = state.windows.all();
-        let empty = opened.len() == 1 && opened[0].workspace().is_err();
+        let empty = opened.len() == 1 && opened[0].folder().is_err();
         added.push(serde_json::json!({
             "name": "a click on the icon in the Dock opens a window with \
                      the welcome screen",
@@ -425,6 +426,17 @@ pub struct WindowSeen {
     focused: bool,
 }
 
+/// The full path of the file at `rel_path` in the open folder. When the open
+/// folder is on a remote machine, `ssh` is replaced during a self-check by a
+/// program that runs everything on this computer (`CODJIVA_SSH`), so the file
+/// is on this computer as well.
+fn file_of(window: &windows::WindowState, rel_path: &str) -> Result<PathBuf> {
+    match Address::parse(&window.folder()?) {
+        Some(address) => Ok(Path::new(&address.path).join(rel_path)),
+        None => window.workspace()?.resolve(rel_path),
+    }
+}
+
 /// Every window of the app, the window that was opened first first.
 #[tauri::command]
 pub fn selfcheck_windows(app: AppHandle) -> Vec<WindowSeen> {
@@ -435,10 +447,7 @@ pub fn selfcheck_windows(app: AppHandle) -> Vec<WindowSeen> {
         let title = shown.as_ref().and_then(|shown| shown.title().ok());
         let focused = shown.and_then(|shown| shown.is_focused().ok());
         seen.push(WindowSeen {
-            folder: window
-                .workspace()
-                .ok()
-                .map(|open| open.root().to_string_lossy().into_owned()),
+            folder: window.folder().ok(),
             title: title.unwrap_or_default(),
             unsaved: windows::has_unsaved(&app, &window.label),
             focused: focused.unwrap_or(false),
@@ -526,7 +535,7 @@ pub async fn selfcheck_saved_windows(
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         let layout = state.settings().layout;
-        settings::saved_windows(&state.config_dir, &layout)
+        settings::saved_windows(&state.shared.config_dir, &layout)
             .into_iter()
             .map(|window| WindowKept {
                 folder: window.folder,

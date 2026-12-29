@@ -10,24 +10,14 @@
 //! `Terminals::close_all`).
 
 use codjiva_core::error::{AppError, Result};
-use codjiva_core::terminal::{default_shell, terminal_env, Launch, Output};
+use codjiva_core::terminal::Output;
+use codjiva_session::TerminalOpened;
 use serde::Serialize;
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::WebviewWindow;
 use tauri_plugin_clipboard_manager::ClipboardExt;
 
 use crate::windows;
-
-/// What `terminal_open` answers.
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TerminalOpened {
-    /// The number the other commands name the terminal by.
-    id: u32,
-    /// The name of the shell, such as `zsh` or `pwsh`. The interface shows
-    /// it as the name of the terminal.
-    shell: String,
-}
 
 /// The message `terminal_open` sends through its channel when the shell
 /// has ended. `exit` is the exit code, or null when a signal ended the
@@ -57,22 +47,10 @@ pub async fn terminal_open(
     on_output: Channel<InvokeResponseBody>,
     window: WebviewWindow,
 ) -> Result<TerminalOpened> {
-    crate::off_main(window, move |_, state, win| {
-        let cwd = win.workspace()?.root().to_path_buf();
-        // The environment of the user's login shell. Reading it the first
-        // time starts that shell, which can take a few seconds.
-        let base = state.jobs.env();
-        let shell = default_shell(base.vars());
-        let env = terminal_env(base.vars(), &cwd, env!("CARGO_PKG_VERSION"));
-        let name = shell.name();
-        let id = win.terminals.open(
-            Launch {
-                shell,
-                cwd,
-                env,
-                cols,
-                rows,
-            },
+    crate::off_main(window, move |_, _, win| {
+        win.session.open_terminal(
+            cols,
+            rows,
             Box::new(move |output| {
                 // A send fails when the window is gone. There is then
                 // nobody to tell.
@@ -88,8 +66,7 @@ pub async fn terminal_open(
                     }
                 };
             }),
-        )?;
-        Ok(TerminalOpened { id, shell: name })
+        )
     })
     .await
 }
@@ -113,9 +90,9 @@ pub async fn terminal_write(
     crate::off_main(window, move |_, _, win| {
         if binary {
             let bytes: Vec<u8> = data.chars().map(|c| c as u32 as u8).collect();
-            win.terminals.write(id, &bytes)
+            win.session.terminals.write(id, &bytes)
         } else {
-            win.terminals.write(id, data.as_bytes())
+            win.session.terminals.write(id, data.as_bytes())
         }
     })
     .await
@@ -130,7 +107,7 @@ pub async fn terminal_resize(
     window: WebviewWindow,
 ) -> Result<()> {
     crate::off_main(window, move |_, _, win| {
-        win.terminals.resize(id, cols, rows)
+        win.session.terminals.resize(id, cols, rows)
     })
     .await
 }
@@ -145,7 +122,7 @@ pub async fn terminal_ack(
     bytes: usize,
     window: WebviewWindow,
 ) -> Result<()> {
-    windows::of(&window)?.terminals.ack(id, bytes);
+    windows::of(&window)?.session.terminals.ack(id, bytes);
     Ok(())
 }
 
@@ -153,7 +130,7 @@ pub async fn terminal_ack(
 #[tauri::command]
 pub async fn terminal_close(id: u32, window: WebviewWindow) -> Result<()> {
     crate::off_main(window, move |_, _, win| {
-        win.terminals.close(id);
+        win.session.terminals.close(id);
         Ok(())
     })
     .await

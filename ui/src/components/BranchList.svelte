@@ -1,10 +1,11 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { agoOf } from '$lib/blame';
+  import { agoOf, dateOf } from '$lib/blame';
   import { matchingBranches, shortHash } from '$lib/changes';
   import type { GitBranch } from '$lib/ipc';
   import { app, rowHeight, type MenuItem } from '$lib/state/app.svelte';
   import { branches } from '$lib/state/branches.svelte';
+  import RowAbout from './RowAbout.svelte';
 
   // The list of the branches of the repository, in the Branches tab of the
   // sidebar (see lib/state/branches.svelte.ts). App.svelte renders it while
@@ -23,8 +24,15 @@
   //   - "compare" for the branch the user selected to compare another
   //     branch with (`branches.picked`). The word is followed by a small
   //     button with a cross, which takes that choice back
-  //     (`branches.unpick`);
+  //     (`branches.unpick`). While the pointer is over the button, a label
+  //     above it says so, and the box about the row is not shown;
   //   - "switching…" while git is checking the branch out.
+  //
+  // While the pointer is over a row, a box beside the sidebar shows the whole
+  // name of the branch and, for its newest commit, the whole first line of
+  // the message, the author, the day and the time, and the full hash with a
+  // button that copies it (RowAbout.svelte). The row cuts the name and the
+  // message short where the sidebar is narrow.
   //
   // The menu of a row. A right click on a row opens it, and so do Enter and
   // Space for the row the cursor is on.
@@ -72,6 +80,13 @@
   let height = $state(600);
   // The position in `rows` of the row the arrow keys move from.
   let cursor = $state(0);
+  // The box that describes the row the pointer is over.
+  let about: ReturnType<typeof RowAbout> | undefined = $state();
+  // Where the label of the button with the cross is: the top left corner of
+  // that button, in pixels of the window. Null while the pointer is not over
+  // the button. The label is placed by the window and is outside the list,
+  // because the list cuts off what is wider than itself.
+  let unpickTip = $state<{ left: number; top: number } | null>(null);
 
   const query = $derived(branches.searching ? branches.branchQuery : '');
   const rows = $derived(matchingBranches(branches.list, query));
@@ -141,7 +156,9 @@
   function openMenuAtCursor() {
     const branch = rows[cursor];
     const row = viewport?.querySelector<HTMLElement>('.log-row.cursor');
-    if (branch && row) app.openMenuBelow(row, menuOf(branch));
+    if (!branch || !row) return;
+    hideTips();
+    app.openMenuBelow(row, menuOf(branch));
   }
 
   function onKey(event: KeyboardEvent) {
@@ -169,11 +186,42 @@
     return 'This repository has no branches yet.';
   });
 
-  // The tooltip of the row of `branch`: its whole name and the whole first
-  // line of the message of its newest commit, which the row cuts short
-  // where the sidebar is narrow.
-  const titleOf = (branch: GitBranch) =>
-    `${branch.name} · ${branch.summary} · ${branch.author}`;
+  // What the box beside the sidebar says about the row at `index`, or
+  // undefined when the list has no row there.
+  function describe(index: number) {
+    const branch = rows[index];
+    if (!branch) return undefined;
+    return {
+      title: branch.name,
+      text: branch.summary,
+      notes: [`${branch.author} · ${dateOf(branch.time)}`],
+      commit: branch.commit,
+    };
+  }
+
+  // Removes the box about a row and the label of the button with the cross.
+  function hideTips() {
+    about?.hide();
+    unpickTip = null;
+  }
+
+  // The pointer came onto the button with the cross.
+  function enterUnpick(button: HTMLElement) {
+    if (app.menu) return;
+    about?.hide();
+    const { left, top } = button.getBoundingClientRect();
+    unpickTip = { left, top };
+  }
+
+  // The pointer left the button with the cross in the row at `index`. It is
+  // still over that row, so the box about the row is shown again. If the
+  // pointer left the row as well, the row's own `mouseleave` comes next and
+  // removes the box.
+  function leaveUnpick(index: number, button: HTMLElement) {
+    unpickTip = null;
+    const row = button.closest<HTMLElement>('.log-row');
+    if (row) about?.show(index, row);
+  }
 
   const now = () => Math.floor(Date.now() / 1000);
 </script>
@@ -189,6 +237,7 @@
   onscroll={() => {
     scrollTop = viewport!.scrollTop;
     branches.top = scrollTop;
+    hideTips();
   }}
   onkeydown={onKey}
 >
@@ -206,10 +255,12 @@
           role="option"
           aria-selected={branch.current}
           tabindex="-1"
-          title={titleOf(branch)}
           onclick={() => (cursor = index)}
+          onmouseenter={(event) => about?.show(index, event.currentTarget)}
+          onmouseleave={() => about?.hideSoon()}
           oncontextmenu={(event) => {
             cursor = index;
+            hideTips();
             app.openMenu(event, menuOf(branch));
           }}
         >
@@ -224,9 +275,12 @@
                 >compare<button
                   class="unpick"
                   aria-label="Do not compare with this branch"
-                  title="Do not compare with this branch"
+                  onmouseenter={(event) => enterUnpick(event.currentTarget)}
+                  onmouseleave={(event) =>
+                    leaveUnpick(index, event.currentTarget)}
                   onclick={(event) => {
                     event.stopPropagation();
+                    unpickTip = null;
                     branches.unpick();
                   }}>✕</button
                 ></span
@@ -243,3 +297,14 @@
     </div>
   </div>
 </div>
+<RowAbout bind:this={about} {describe} />
+{#if unpickTip}
+  <div
+    class="job-tip"
+    role="tooltip"
+    style:left="{unpickTip.left}px"
+    style:top="{unpickTip.top}px"
+  >
+    Do not compare with this branch
+  </div>
+{/if}

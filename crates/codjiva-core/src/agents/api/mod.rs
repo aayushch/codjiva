@@ -8,6 +8,7 @@ pub mod google;
 pub mod keys;
 pub mod openai;
 pub mod provider;
+pub mod relay;
 #[cfg(test)]
 pub mod testing;
 pub mod tools;

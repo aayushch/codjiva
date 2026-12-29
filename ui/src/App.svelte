@@ -8,6 +8,7 @@
   import { branches } from '$lib/state/branches.svelte';
   import type { FileSearch } from '$lib/state/file-search.svelte';
   import { changes, type SideTab } from '$lib/state/changes.svelte';
+  import { remote } from '$lib/state/remote.svelte';
   import { search } from '$lib/state/search.svelte';
   import { discuss } from '$lib/state/discuss.svelte';
   import { updater } from '$lib/state/updater.svelte';
@@ -50,6 +51,9 @@
   import Validator from './components/Validator.svelte';
   import QuickOpen from './components/QuickOpen.svelte';
   import SearchPanel from './components/SearchPanel.svelte';
+  import RemoteBar from './components/RemoteBar.svelte';
+  import RemoteDialog from './components/RemoteDialog.svelte';
+  import RemoteQuestion from './components/RemoteQuestion.svelte';
   import Settings from './components/Settings.svelte';
   import SourcePanel from './components/SourcePanel.svelte';
   import Splitter from './components/Splitter.svelte';
@@ -103,6 +107,15 @@
   // the grid in app-shell.css also uses.
   const TITLE_HEIGHT = 36;
   const FILE_TABS_HEIGHT = 34;
+  // The bar about the connection to a remote machine. It is not shown while
+  // the connection is there and nothing about it is worth knowing.
+  const REMOTE_BAR_HEIGHT = 28;
+  const showRemoteBar = $derived.by(() => {
+    const status = remote.status;
+    if (!status || status.state === 'connecting') return false;
+    if (status.state !== 'connected') return true;
+    return !status.survives && !remote.noteClosed;
+  });
   const TOOLBAR_HEIGHT = 44;
 
   // The three panels around the editor area: the sidebar on the left, the
@@ -344,6 +357,7 @@
       DOCK_MIN,
       windowHeight -
         TITLE_HEIGHT -
+        (showRemoteBar ? REMOTE_BAR_HEIGHT : 0) -
         (showFileTabs ? FILE_TABS_HEIGHT : 0) -
         TOOLBAR_HEIGHT -
         EDITOR_MIN,
@@ -671,6 +685,7 @@
   class:theater={app.theater}
   class:with-margin={marginColumnOf(app.settings?.marginColumn) > 0}
   style:--sidebar-w="{showSidebar ? app.sidebarWidth : 0}px"
+  style:--remote-h="{showRemoteBar ? REMOTE_BAR_HEIGHT : 0}px"
   style:--tabs-h="{showFileTabs ? FILE_TABS_HEIGHT : 0}px"
   style:--bar-h="{showToolbar ? TOOLBAR_HEIGHT : 0}px"
   style:--inspector-w="{showInspector ? panelWidth : 0}px"
@@ -680,6 +695,7 @@
   style:--margin-column={marginColumnOf(app.settings?.marginColumn)}
 >
   {#if !app.theater}<TitleBar />{/if}
+  {#if showRemoteBar}<RemoteBar />{/if}
 
   {#if showSidebar}
     <aside class="sidebar">
@@ -1003,6 +1019,7 @@
 {#if app.dialog === 'outline'}<OutlineDialog />{/if}
 {#if app.dialog === 'compose'}<ComposeDialog />{/if}
 {#if app.dialog === 'newfile'}<NewFileDialog />{/if}
+{#if app.dialog === 'remote'}<RemoteDialog />{/if}
 {#if app.dialog === 'prompt'}<PromptDialog />{/if}
 {#if app.logDialog?.kind === 'command'}
   <LogCommandDialog
@@ -1018,4 +1035,5 @@
 <ContextMenu />
 <InspectPopover />
 <Validator />
+<RemoteQuestion />
 <Toasts />

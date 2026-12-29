@@ -2434,7 +2434,8 @@ async function windowsTour(
     }
   };
 
-  const first = app.workspace?.root ?? '';
+  // A folder on a remote machine is named by its address.
+  const first = app.workspace?.address ?? app.workspace?.root ?? '';
   const mine = (await windows())[0];
   record(
     'the first window has the name of its folder as its title',
@@ -2886,7 +2887,7 @@ async function secondWindow(label: string) {
   let filmsAfter = 0;
   const state = (result: string): WindowState => ({
     result,
-    root: app.workspace?.root ?? null,
+    root: app.workspace?.address ?? app.workspace?.root ?? null,
     rows: app.rows.map((row) => row.entry.name).join(' '),
     welcome: !!document.querySelector('.welcome'),
     fsChanged,

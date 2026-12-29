@@ -15,6 +15,16 @@ tauri-build = { version = "2.7", features = [] }
 
 [dependencies]
 codjiva-core.workspace = true
+codjiva-session.workspace = true
+codjiva-remote.workspace = true
+reqwest.workspace = true
+flate2.workspace = true
+base64.workspace = true
+sha2.workspace = true
+# Checks the signature of the program for remote machines. The updater checks
+# the signature of a new version of the app with the same crate.
+minisign-verify = "0.3"
+getrandom = "0.4"
 codjiva-build.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -28,7 +38,6 @@ tokio-util.workspace = true
 async-trait.workspace = true
 tauri-plugin-clipboard-manager = "2.5"
 tauri-plugin-single-instance = "2.5"
-trash = { version = "5.4", default-features = false, features = ["coinit_apartmentthreaded", "freedesktop"] }
 
 [dev-dependencies]
 tempfile.workspace = true

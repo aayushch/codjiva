@@ -13,75 +13,18 @@
 //! language server. That is part of the navigation commands (see
 //! `nav.rs`).
 
-use codjiva_core::error::{AppError, Result};
-use codjiva_core::lsp::{
-    Change, Completions, Hover, Lsp, Opened, ServerStatus,
-};
-use codjiva_core::workspace::Workspace;
-use tauri::{AppHandle, Manager, WebviewWindow};
-
-use crate::windows::{self, WindowState};
-use crate::AppState;
-
-/// The event that tells the interface which diagnostics changed and what
-/// state the servers are in. Its payload is a `Report` of the core.
-pub const LSP_CHANGED: &str = "lsp-changed";
-
-/// Makes the language servers of the workspace `ws`, which the caller is
-/// about to make the folder of the window `win`, and looks for the
-/// installed servers on a thread of its own. Looking for them reads the
-/// environment of the user's login shell, which can take a few seconds the
-/// first time, and starts each program that is found once.
-pub fn begin(app: &AppHandle, win: &WindowState, ws: &Workspace) {
-    let emitter = app.clone();
-    let label = win.label.clone();
-    let lsp = Lsp::new(
-        ws.root(),
-        Box::new(move |report| {
-            windows::tell(&emitter, &label, LSP_CHANGED, report);
-        }),
-    );
-    let old = win
-        .lsp
-        .lock()
-        .expect("the lock is not poisoned")
-        .replace(lsp.clone());
-    if let Some(old) = old {
-        old.close_all();
-    }
-    let app = app.clone();
-    std::thread::Builder::new()
-        .name("lsp-detect".to_string())
-        .spawn(move || {
-            let env = app.state::<AppState>().jobs.env();
-            lsp.detect(&env);
-        })
-        .expect("a thread can be started");
-}
-
-/// Ends the language servers of the folder that is open in the window
-/// `win`.
-pub fn end(win: &WindowState) {
-    let old = win.lsp.lock().expect("the lock is not poisoned").take();
-    if let Some(old) = old {
-        old.close_all();
-    }
-}
-
-/// The language servers of the folder that is open in the window `win`.
-pub fn of(win: &WindowState) -> Result<Lsp> {
-    win.lsp
-        .lock()
-        .expect("the lock is not poisoned")
-        .clone()
-        .ok_or_else(|| AppError::new("no_workspace", "Open a folder first."))
-}
+use codjiva_core::error::Result;
+use codjiva_core::lsp::{Change, Completions, Hover, Opened, ServerStatus};
+use tauri::WebviewWindow;
 
 /// The state of the language server of every family of languages, for
 /// the settings and for the source view.
 #[tauri::command]
 pub async fn lsp_status(window: WebviewWindow) -> Result<Vec<ServerStatus>> {
-    crate::off_main(window, |_, _, win| Ok(of(win)?.status())).await
+    crate::off_main(window, |_, _, win| {
+        Ok(win.session.language_servers()?.status())
+    })
+    .await
 }
 
 /// Tells the language server of the file's language that the file at
@@ -96,7 +39,7 @@ pub async fn lsp_open(
 ) -> Result<Opened> {
     crate::off_main(window, move |_, _, win| {
         win.workspace()?.resolve(&rel_path)?;
-        Ok(of(win)?.open(&rel_path, &text))
+        Ok(win.session.language_servers()?.open(&rel_path, &text))
     })
     .await
 }
@@ -116,7 +59,9 @@ pub async fn lsp_change(
     window: WebviewWindow,
 ) -> Result<()> {
     crate::off_main(window, move |_, _, win| {
-        of(win)?.change(&rel_path, version, changes);
+        win.session
+            .language_servers()?
+            .change(&rel_path, version, changes);
         Ok(())
     })
     .await
@@ -126,7 +71,7 @@ pub async fn lsp_change(
 #[tauri::command]
 pub async fn lsp_save(rel_path: String, window: WebviewWindow) -> Result<()> {
     crate::off_main(window, move |_, _, win| {
-        of(win)?.save(&rel_path);
+        win.session.language_servers()?.save(&rel_path);
         Ok(())
     })
     .await
@@ -137,7 +82,7 @@ pub async fn lsp_save(rel_path: String, window: WebviewWindow) -> Result<()> {
 #[tauri::command]
 pub async fn lsp_close(rel_path: String, window: WebviewWindow) -> Result<()> {
     crate::off_main(window, move |_, _, win| {
-        of(win)?.close(&rel_path);
+        win.session.language_servers()?.close(&rel_path);
         Ok(())
     })
     .await
@@ -154,7 +99,10 @@ pub async fn lsp_hover(
     window: WebviewWindow,
 ) -> Result<Option<Hover>> {
     crate::off_main(window, move |_, _, win| {
-        Ok(of(win)?.hover(&rel_path, line, column))
+        Ok(win
+            .session
+            .language_servers()?
+            .hover(&rel_path, line, column))
     })
     .await
 }
@@ -172,7 +120,7 @@ pub async fn lsp_completion(
     window: WebviewWindow,
 ) -> Result<Completions> {
     crate::off_main(window, move |_, _, win| {
-        Ok(of(win)?.completion(
+        Ok(win.session.language_servers()?.completion(
             &rel_path,
             line,
             column,

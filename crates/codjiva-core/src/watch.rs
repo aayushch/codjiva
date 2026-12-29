@@ -15,8 +15,14 @@
 use crate::error::{AppError, Result};
 use crate::names::DOT_DIR;
 use crate::workspace::to_rel_string;
-use notify::RecursiveMode;
-use notify_debouncer_mini::{new_debouncer, DebounceEventResult, Debouncer};
+use notify::event::{AccessKind, AccessMode};
+use notify::{
+    EventHandler, EventKind, PathsMut, RecommendedWatcher, RecursiveMode,
+    Watcher, WatcherKind,
+};
+use notify_debouncer_mini::{
+    new_debouncer_opt, DebounceEventResult, Debouncer,
+};
 use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -74,6 +80,63 @@ impl Changes {
             added: kept(self.added),
             removed: kept(self.removed),
         }
+    }
+}
+
+/// The watcher of the operating system without the reports that a file was
+/// opened or read.
+///
+/// Linux reports those as well. The app reads a file because it changed. If
+/// that read were reported as a change, the app would read the file again,
+/// and so on without end.
+struct ChangeWatcher(RecommendedWatcher);
+
+/// True for a report that says that something changed. A file that was open
+/// for writing and is closed now has changed.
+fn is_change(kind: &EventKind) -> bool {
+    match kind {
+        EventKind::Access(AccessKind::Close(AccessMode::Write)) => true,
+        EventKind::Access(_) => false,
+        _ => true,
+    }
+}
+
+impl Watcher for ChangeWatcher {
+    fn new<F: EventHandler>(
+        mut handler: F,
+        config: notify::Config,
+    ) -> notify::Result<Self> {
+        let changes_only = move |report: notify::Result<notify::Event>| {
+            let is_read = matches!(&report, Ok(e) if !is_change(&e.kind));
+            if !is_read {
+                handler.handle_event(report);
+            }
+        };
+        RecommendedWatcher::new(changes_only, config).map(ChangeWatcher)
+    }
+
+    fn watch(
+        &mut self,
+        path: &Path,
+        mode: RecursiveMode,
+    ) -> notify::Result<()> {
+        self.0.watch(path, mode)
+    }
+
+    fn unwatch(&mut self, path: &Path) -> notify::Result<()> {
+        self.0.unwatch(path)
+    }
+
+    fn paths_mut<'me>(&'me mut self) -> Box<dyn PathsMut + 'me> {
+        self.0.paths_mut()
+    }
+
+    fn configure(&mut self, config: notify::Config) -> notify::Result<bool> {
+        self.0.configure(config)
+    }
+
+    fn kind() -> WatcherKind {
+        RecommendedWatcher::kind()
     }
 }
 
@@ -166,7 +229,7 @@ fn names_changed(
 
 pub struct DirWatcher {
     root: PathBuf,
-    debouncer: Debouncer<notify::RecommendedWatcher>,
+    debouncer: Debouncer<ChangeWatcher>,
     watched: BTreeSet<String>,
     listings: Listings,
 }
@@ -181,8 +244,10 @@ impl DirWatcher {
         let base = root.to_path_buf();
         let listings = Listings::default();
         let kept = Arc::clone(&listings);
+        let config =
+            notify_debouncer_mini::Config::default().with_timeout(DEBOUNCE);
         let debouncer =
-            new_debouncer(DEBOUNCE, move |result: DebounceEventResult| {
+            new_debouncer_opt(config, move |result: DebounceEventResult| {
                 let Ok(events) = result else { return };
                 let mut dirs = BTreeSet::new();
                 let mut paths = BTreeSet::new();
@@ -424,6 +489,37 @@ mod tests {
         while rx.try_recv().is_ok() {}
         std::fs::write(root.join("src/a.txt"), "more").unwrap();
         assert!(!report_of("src/a.txt").entries_changed);
+    }
+
+    /// Linux tells a watcher that a file was opened, also when it was only
+    /// read. The app reads files because of a report, so such a report would
+    /// be followed by the next one without end.
+    #[test]
+    fn a_file_that_is_only_read_is_not_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let file = root.join("a.txt");
+        std::fs::write(&file, "one").unwrap();
+        std::fs::create_dir(root.join("src")).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let mut watcher = DirWatcher::new(&root, move |changes| {
+            let _ = tx.send(changes.paths);
+        })
+        .unwrap();
+        watcher.set(&[String::new()]);
+        // The changes made above can be reported a moment later.
+        std::thread::sleep(Duration::from_secs(1));
+        while rx.try_recv().is_ok() {}
+        for _ in 0..20 {
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "one");
+            assert_eq!(std::fs::read_dir(&root).unwrap().count(), 2);
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let report = rx.recv_timeout(Duration::from_secs(1));
+        assert!(report.is_err(), "reading was reported: {report:?}");
+        std::fs::write(&file, "two").unwrap();
+        let report = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(report.contains(&"a.txt".to_string()), "{report:?}");
     }
 
     #[test]

@@ -1,0 +1,115 @@
+name: Helpers
+
+# Builds the program that Codjiva starts on a remote machine, for every system it can run on.
+# The workflows `Release` and `Test bundles` call this one. Each program is attached to the run
+# as `helper-<target>`.
+#
+# The programs are signed for the app when the secret TAURI_SIGNING_PRIVATE_KEY is given. The app
+# checks that signature before it uses a program from a release. The macOS programs are signed for
+# the operating system when the secrets APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD and
+# APPLE_SIGNING_IDENTITY are given.
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: The version of the app, without a leading "v". Empty for the version in Cargo.toml.
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  helper:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: ubuntu-22.04
+            target: linux-x86_64
+          - platform: ubuntu-22.04-arm
+            target: linux-aarch64
+          - platform: macos-latest
+            target: macos-aarch64
+          # The program has no window, so it can be built on a Mac with the other processor.
+          - platform: macos-latest
+            target: macos-x86_64
+
+    runs-on: ${{ matrix.platform }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the C compiler for static programs (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          key: helper-${{ matrix.target }}
+
+      # The app and the program on the remote machine must have the same version.
+      - name: Set the version
+        if: inputs.version != ''
+        run: bash scripts/set-version.sh "${{ inputs.version }}"
+
+      # The certificate is put into a keychain of its own, which ends with this job.
+      - name: Import the certificate (macOS)
+        if: runner.os == 'macOS'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: |
+          if [ -z "$APPLE_CERTIFICATE" ] || [ -z "$APPLE_SIGNING_IDENTITY" ]; then
+            echo "There is no certificate. The program is not signed with a name."
+            exit 0
+          fi
+          keychain="$RUNNER_TEMP/helper.keychain-db"
+          password="$(openssl rand -hex 16)"
+          printf '%s' "$APPLE_CERTIFICATE" | base64 --decode >"$RUNNER_TEMP/certificate.p12"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" \
+            -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -k "$password" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
+          rm "$RUNNER_TEMP/certificate.p12"
+          echo "APPLE_SIGNING_IDENTITY=$APPLE_SIGNING_IDENTITY" >>"$GITHUB_ENV"
+
+      - name: Build the program
+        run: bash scripts/build-helper.sh ${{ matrix.target }} helper
+
+      - name: Sign the program for the app
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "There is no key. The app does not take this program from a release."
+            exit 0
+          fi
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
+          cd ui
+          npm ci
+          npx tauri signer sign --app-version "$version" \
+            "../helper/codjiva-helper-$version-${{ matrix.target }}.gz" >/dev/null
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: helper-${{ matrix.target }}
+          if-no-files-found: error
+          path: helper/

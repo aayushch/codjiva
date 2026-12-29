@@ -8,30 +8,9 @@
 //! They are looked for when the interface first asks for them after the
 //! folder was opened. No program keeps running between two commands.
 
-use std::sync::Arc;
-
-use codjiva_core::error::{AppError, Result};
-use codjiva_core::format::{FamilyFormatters, Formatted, Formatters};
-use codjiva_core::workspace::Workspace;
+use codjiva_core::error::Result;
+use codjiva_core::format::{FamilyFormatters, Formatted};
 use tauri::WebviewWindow;
-
-use crate::windows::WindowState;
-
-/// Makes the formatters of the workspace `ws`, which the caller is about
-/// to make the folder of the window `win`. Nothing is looked for yet.
-pub fn begin(win: &WindowState, ws: &Workspace) {
-    *win.formatters.lock().expect("the lock is not poisoned") =
-        Some(Arc::new(Formatters::new(ws.root())));
-}
-
-/// The formatters of the folder that is open in the window `win`.
-fn of(win: &WindowState) -> Result<Arc<Formatters>> {
-    win.formatters
-        .lock()
-        .expect("the lock is not poisoned")
-        .clone()
-        .ok_or_else(|| AppError::new("no_workspace", "Open a folder first."))
-}
 
 /// The installed formatters of every family of languages, for the
 /// settings and for the source view. The first call after a folder was
@@ -42,7 +21,7 @@ pub async fn format_status(
     window: WebviewWindow,
 ) -> Result<Vec<FamilyFormatters>> {
     crate::off_main(window, |_, state, win| {
-        Ok(of(win)?.status(&state.jobs.env()))
+        Ok(win.session.formatters()?.status(&state.shared.env()))
     })
     .await
 }
@@ -67,8 +46,8 @@ pub async fn format_text(
     crate::off_main(window, move |_, state, win| {
         win.workspace()?.resolve(&rel_path)?;
         let lines = first_line.zip(last_line);
-        of(win)?.format(
-            &state.jobs.env(),
+        win.session.formatters()?.format(
+            &state.shared.env(),
             &rel_path,
             &text,
             lines,

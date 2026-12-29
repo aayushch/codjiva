@@ -6,9 +6,13 @@ name: Release
 # offer the new version.
 #
 # The `build` jobs attach the installers and a `.sig` file with the signature of each. The
-# `updater-file` job then writes latest.json once, from those files. It runs after every build job
-# has succeeded. When a build job fails, `updater-file` is skipped and the draft has no
-# latest.json. "Re-run failed jobs" then runs the failed build again and `updater-file` after it.
+# `helpers` jobs build the program that the app starts on a remote machine, at the same time. The
+# app downloads that program from the release of its own version.
+#
+# The `updater-file` job attaches those programs and then writes latest.json once. It runs after
+# every other job has succeeded, so that no version is offered as an update whose files are not
+# there. When a job fails, `updater-file` is skipped and the draft has no latest.json. "Re-run
+# failed jobs" then runs the failed job again and `updater-file` after it.
 #
 # The updater bundles are signed with the key whose public half is in
 # ui/src-tauri/tauri.conf.json. The build fails without these two repository secrets:
@@ -28,6 +32,22 @@ permissions:
   contents: write
 
 jobs:
+  version:
+    name: Read the version from the tag
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.read.outputs.version }}
+    steps:
+      - id: read
+        run: echo "version=${GITHUB_REF_NAME#v}" >>"$GITHUB_OUTPUT"
+
+  helpers:
+    needs: version
+    uses: ./.github/workflows/helpers.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+    secrets: inherit
+
   build:
     strategy:
       fail-fast: false
@@ -80,6 +100,8 @@ jobs:
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Tells the app that a release with its version has the programs for remote machines.
+          CODJIVA_RELEASE: '1'
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
@@ -102,12 +124,13 @@ jobs:
           projectPath: ui
           args: --target ${{ matrix.target }}
 
-  # Writes latest.json from the files the build jobs attached and attaches it to the draft
-  # release. `needs: build` makes it wait for all four build jobs, and it runs only when all of
-  # them succeeded. The script stops with an error when a file it expects is not attached.
+  # Attaches the programs for remote machines to the draft release. Then it writes latest.json
+  # from the attached files and attaches it as well. `needs` makes it wait for every build job,
+  # and it runs only when all of them succeeded. The script stops with an error when a file it
+  # expects is not attached.
   updater-file:
     name: Write latest.json
-    needs: build
+    needs: [build, helpers]
     runs-on: ubuntu-latest
 
     steps:
@@ -116,6 +139,18 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: helper-*
+          path: helpers
+          merge-multiple: true
+
+      # The release has only the packed programs and their signatures.
+      - name: Attach the programs for remote machines
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "$GITHUB_REF_NAME" helpers/*.gz helpers/*.gz.sig --clobber
 
       - name: Write latest.json and attach it to the release
         env:

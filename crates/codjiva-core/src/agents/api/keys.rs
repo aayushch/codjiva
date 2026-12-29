@@ -10,6 +10,7 @@
 //! used when no key is saved.
 
 use crate::error::{AppError, Result};
+#[cfg(feature = "os-keys")]
 use crate::names::{APPLICATION, ORGANISATION, QUALIFIER};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -23,8 +24,10 @@ pub trait KeyStore: Send + Sync {
 }
 
 /// The operating system's credential store.
+#[cfg(feature = "os-keys")]
 pub struct OsKeyStore;
 
+#[cfg(feature = "os-keys")]
 impl OsKeyStore {
     fn entry(provider_id: &str) -> Result<keyring::Entry> {
         let service = format!("{QUALIFIER}.{ORGANISATION}.{APPLICATION}");
@@ -34,6 +37,7 @@ impl OsKeyStore {
 
 /// Turns a failure of the credential store into a message that tells the user
 /// what else works.
+#[cfg(feature = "os-keys")]
 fn unavailable(error: keyring::Error) -> AppError {
     AppError::new(
         "key_store_unavailable",
@@ -43,6 +47,7 @@ fn unavailable(error: keyring::Error) -> AppError {
     .with_detail(error)
 }
 
+#[cfg(feature = "os-keys")]
 impl KeyStore for OsKeyStore {
     fn get(&self, provider_id: &str) -> Result<Option<String>> {
         match Self::entry(provider_id)?.get_password() {
@@ -228,6 +233,7 @@ mod tests {
     /// Writes to the real credential store of the machine, so it only runs when
     /// asked for: `cargo test -p codjiva-core -- --ignored credential_store`.
     /// It uses its own entry name and removes the entry again.
+    #[cfg(feature = "os-keys")]
     #[test]
     #[ignore]
     fn the_credential_store_of_this_machine_keeps_and_removes_a_key() {

@@ -61,11 +61,15 @@
     | 'build'
     | 'outline'
     | 'references'
-    | 'plus';
+    | 'plus'
+    | 'server';
 
   let { name, size = 14 }: { name: Name; size?: number } = $props();
 
   const PATHS: Record<Name, string> = {
+    // Two units of a rack, each with a light at its left end.
+    server:
+      'M2 2.5h12v4.5h-12z M2 9h12v4.5h-12z M4.5 4.75h.01 M4.5 11.25h.01 M7 4.75h4.5 M7 11.25h4.5',
     dir: 'M1.5 4.5v8h13v-7H7.5l-1.5-1.5h-4.5z',
     file: 'M3.5 1.5h6l3 3v10h-9z M9.5 1.5v3h3',
     // A small diagram: one box with lines to two boxes on its right.

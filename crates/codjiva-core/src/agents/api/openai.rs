@@ -439,7 +439,7 @@ mod tests {
 
     fn conversation(server: &MockServer, key: &str) -> Box<dyn Conversation> {
         let tools = vec![ToolSpec {
-            name: "read_file",
+            name: "read_file".into(),
             description: "Read a file.".into(),
             input_schema: json!({
                 "type": "object",

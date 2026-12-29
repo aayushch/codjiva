@@ -1,12 +1,12 @@
 //! The one error type every command returns.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// An error the user interface can show. `code` is a stable, machine-readable
 /// name the interface may branch on. `message` is a full sentence for the user.
 /// `detail` carries extra technical text, such as the operating system's error,
 /// for a "show details" control.
-#[derive(Debug, Clone, Serialize, thiserror::Error)]
+#[derive(Debug, Clone, Serialize, Deserialize, thiserror::Error)]
 #[error("{message}")]
 pub struct AppError {
     pub code: String,

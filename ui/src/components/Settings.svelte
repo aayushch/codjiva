@@ -60,6 +60,11 @@
       'The colours of the app and the size of its text.',
     ],
     [
+      'remote',
+      'Remote folders',
+      'Folders on other machines, which are opened over ssh.',
+    ],
+    [
       'shortcuts',
       'Keyboard shortcuts',
       'The keys you can use in the app. They cannot be changed.',
@@ -817,6 +822,28 @@
               The colours of removed and added lines in the diff view. Choose
               blue and orange if red and green are hard to tell apart: added
               lines are then blue and removed lines are orange.
+            </div>
+          </div>
+        {:else if section === 'remote'}
+          <div class="field">
+            <label for="set-remote-keep">Hours to go on without you</label>
+            <input
+              id="set-remote-keep"
+              class="input"
+              type="number"
+              min="0"
+              value={s.remoteKeepHours}
+              onchange={(e) =>
+                set(
+                  'remoteKeepHours',
+                  Math.max(0, Math.round(Number(e.currentTarget.value)) || 0),
+                )}
+            />
+            <div class="why">
+              When the connection to a remote machine is lost, terminals,
+              commands and jobs go on there for this long, and you find them
+              again when the connection is back. With 0 they end at once. They
+              also end when you close the folder.
             </div>
           </div>
         {:else if section === 'shortcuts'}

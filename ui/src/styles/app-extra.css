@@ -74,23 +74,27 @@ code {
 }
 
 /* ---------- layout ---------- */
-/* The rows of the window, top to bottom: the title bar, the row of file tabs,
-   the toolbar, the editor area and the job panel. A row whose variable is 0
-   is not shown. Full screen hides the title bar, the file tabs and the job
+/* The rows of the window, top to bottom: the title bar, the bar about the
+   connection to a remote machine (RemoteBar.svelte), the row of file tabs, the
+   toolbar, the editor area and the job panel. A row whose variable is 0 is not
+   shown. Full screen hides the title bar, the file tabs and the job
    panel. */
 .app {
   grid-template-rows:
-    36px var(--tabs-h, 0px) var(--bar-h, 0px) minmax(0, 1fr)
-    var(--dock-h, 0px);
+    36px var(--remote-h, 0px) var(--tabs-h, 0px) var(--bar-h, 0px)
+    minmax(0, 1fr) var(--dock-h, 0px);
   grid-template-areas:
     'title title title'
+    'remote remote remote'
     'side tabs tabs'
     'side bar bar'
     'side main insp'
     'side dock dock';
 }
 .app.theater {
-  grid-template-rows: 0 0 var(--bar-h, 0px) minmax(0, 1fr) 0;
+  grid-template-rows:
+    0 var(--remote-h, 0px) 0 var(--bar-h, 0px)
+    minmax(0, 1fr) 0;
 }
 /* A handle is 6px wide and lies over the line between two panels. Its parent is
    a box of no width on that line. */
@@ -3362,7 +3366,8 @@ button.log-command:hover {
    label lies 6px above that corner. Its position is fixed to the window so
    that it can be wider than the list, which cuts off what does not fit inside
    it. The label looks like the label of a control with a `data-tip`
-   attribute. */
+   attribute. BranchList.svelte uses the same label for the button with a
+   cross in a row of the list of branches. */
 .job-tip {
   position: fixed;
   z-index: 30;
@@ -6701,9 +6706,11 @@ button.diff-hash:hover {
 .changes-foot.compared .changes-what {
   flex: 0 1 auto;
 }
-/* The box with everything about the commit, shown above the foot while the
-   pointer is over the foot. ChangesPanel.svelte gives it its place in the
-   window. It does not take the pointer. */
+/* The box with everything about what the pointer is over. ChangesPanel.svelte
+   shows it above its foot for the commit. RowAbout.svelte shows it for a row
+   of the list of commits or of branches, and for the names in the foot of a
+   comparison. Both give it its place in the window. It does not take the
+   pointer, unless it has the class `reach`. */
 .changes-whole {
   position: fixed;
   z-index: 60;
@@ -6719,9 +6726,9 @@ button.diff-hash:hover {
   overflow-wrap: anywhere;
   pointer-events: none;
 }
-/* The box about a commit of the list of commits can be reached with the
-   pointer (see CommitList.svelte): its text can be selected, and the line
-   with the hash has a button that copies the hash. */
+/* The box about a row of the list of commits or of branches can be reached
+   with the pointer (see RowAbout.svelte): its text can be selected, and the
+   line with the hash has a button that copies the hash. */
 .changes-whole.reach {
   pointer-events: auto;
   user-select: text;
@@ -7376,4 +7383,126 @@ span.trail-fold {
       var(--text-start, 0px) + var(--margin-column, 0) * 1ch
     )
     0;
+}
+
+/* ---------- folders on remote machines ----------
+   The bar about the connection (RemoteBar.svelte). It is one line high. What
+   `ssh` said is cut short with dots when the window is too narrow for it, and
+   the button always has its full width. */
+.remote-bar {
+  grid-area: remote;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  padding: 0 14px;
+  border-bottom: 1px solid var(--shell-border-soft);
+  background: color-mix(in srgb, var(--main) 14%, var(--shell-bar));
+  color: var(--second);
+  font-size: calc(12px * var(--ui-scale));
+}
+/* A note that needs nothing from the user is not in the theme's colour. */
+.remote-bar.quiet {
+  background: var(--shell-bar);
+  color: var(--shell-text-2);
+}
+.remote-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.remote-why {
+  margin-left: 8px;
+  color: var(--shell-text-2);
+}
+.remote-act,
+.remote-close {
+  flex: none;
+  padding: 0 10px;
+  height: 20px;
+  border: 1px solid var(--shell-border);
+  border-radius: 6px;
+  background: var(--shell-button);
+  color: var(--second);
+  font: inherit;
+  line-height: 1;
+  cursor: pointer;
+}
+.remote-close {
+  padding: 0 4px;
+  border: 0;
+  background: none;
+}
+.remote-act:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+/* The dialog that opens a folder on a remote machine (RemoteDialog.svelte).
+   Its list has a fixed height in the second step, so that the dialog keeps its
+   size while the user goes from folder to folder. */
+.dialog.remote {
+  width: min(560px, 92vw);
+}
+.dialog.remote .input {
+  width: 100%;
+}
+.dialog.remote h2 + .input {
+  margin-top: 12px;
+}
+.remote-list {
+  max-height: 280px;
+  margin: 10px 0 12px;
+  overflow: auto;
+  border: 1px solid var(--shell-border-soft);
+  border-radius: 8px;
+}
+.remote-list.folders {
+  height: 280px;
+}
+.remote-list.busy {
+  opacity: 0.6;
+}
+.remote-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 28px;
+  padding: 0 12px;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  font-size: calc(12px * var(--ui-scale));
+  text-align: left;
+  cursor: pointer;
+}
+.remote-row:hover,
+.remote-row:focus-visible {
+  background: var(--shell-button);
+  outline: none;
+}
+.remote-row .name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dialog.remote .warn-box {
+  margin: 0 0 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* What `ssh` asks is above every other dialog, because a dialog can be open
+   while the app connects (RemoteQuestion.svelte). */
+.scrim.remote-question-scrim {
+  z-index: 70;
+}
+.remote-question-scrim .input {
+  width: 100%;
+  margin-bottom: 14px;
 }

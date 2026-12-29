@@ -18,7 +18,50 @@ export type StoreStatus = {
   askAboutGitignore: boolean;
 };
 
-export type WorkspaceInfo = { root: string; name: string; store: StoreStatus };
+// The folder that is open. For a folder on a remote machine, `machine` is
+// what the user would type after the command `ssh`, `address` is the text
+// that names the folder in the list of recent folders, and `status` is the
+// state of the connection. `root` is then a path on that machine.
+export type WorkspaceInfo = {
+  root: string;
+  name: string;
+  store: StoreStatus;
+  machine?: string;
+  address?: string;
+  status?: RemoteStatus;
+};
+
+// The state of the connection to a remote machine.
+//   - 'connected': `survives` is false when the machine ends everything that
+//     runs there as soon as the connection is lost.
+//   - 'reconnecting': the connection was lost, and the app makes a new one by
+//     itself. Calls wait until it is there.
+//   - 'needsUser': a new connection needs something from the user, such as a
+//     password. `why` is what `ssh` said.
+//   - 'ended': there is no connection, and what ran on the machine is gone.
+export type RemoteStatus =
+  | { state: 'connecting' }
+  | { state: 'connected'; survives: boolean }
+  | { state: 'reconnecting' }
+  | { state: 'needsUser'; why: string }
+  | { state: 'ended'; why: string };
+
+// A question of the program `ssh`. `text` is in its words, such as
+// "ada@build's password:". `kind` is 'confirm' for a question with the
+// answers yes and no, 'none' for a text that needs no answer, such as that a
+// security key has to be touched, and otherwise empty. `token` names the
+// question in the answer.
+export type RemoteQuestion = { token: string; text: string; kind: string };
+
+// The folders in one folder of a remote machine. `path` is its full path,
+// `address` the text that names it for `workspaceOpen`, and `parent` the
+// path of the folder it is in, or null for `/`.
+export type RemoteFolders = {
+  path: string;
+  address: string;
+  parent: string | null;
+  names: string[];
+};
 
 export type RecentWorkspace = { path: string; name: string; openedAt: string };
 
@@ -879,6 +922,9 @@ export type Settings = {
   apiBaseUrls: Record<string, string>;
   agentPaths: Record<string, string>;
   maxFixIterations: number;
+  // How many hours terminals, commands and jobs go on on a remote machine
+  // after the connection to it was lost. With 0 they end at once.
+  remoteKeepHours: number;
   // Whether a command-line agent may load the user's own setup for it, such as
   // CLAUDE.md files, skills, plugins and hooks. With false, an agent that has
   // `plainArgs` is started with them.
@@ -2143,6 +2189,34 @@ export interface Api {
   pickFolder(): Promise<string | null>;
   workspaceOpen(path: string): Promise<WorkspaceInfo>;
   workspaceClose(): Promise<void>;
+  // The machines the ssh config of the user names.
+  remoteMachines(): Promise<string[]>;
+  // The folders in the folder `path` of a remote machine, or in the home
+  // folder of the user there when `path` is null. The app connects to the
+  // machine first, and can ask the user for a password meanwhile
+  // (`onRemoteAsked`).
+  remoteFolders(machine: string, path: string | null): Promise<RemoteFolders>;
+  // Says that the user closed the dialog that connects to `machine`. A
+  // connection no window needs is closed.
+  remoteDismiss(machine: string): Promise<void>;
+  // Connects to the machine of the open folder again, with the user.
+  remoteReconnect(): Promise<void>;
+  // Answers a question of `ssh`. With null, the user closed the question.
+  remoteAnswer(token: string, answer: string | null): Promise<void>;
+  // Calls `handler` when the connection to the machine of the open folder
+  // changes, when `ssh` asks something, and when it takes a question back
+  // (`handler` gets the token of that question).
+  onRemoteStatus(handler: (status: RemoteStatus) => void): Promise<() => void>;
+  onRemoteAsked(
+    handler: (question: RemoteQuestion) => void,
+  ): Promise<() => void>;
+  onRemoteAskDropped(handler: (token: string) => void): Promise<() => void>;
+  // Calls `handler` when files on the remote machine changed while there was
+  // no connection. Nothing says which ones.
+  onRemoteMissed(handler: () => void): Promise<() => void>;
+  // Calls `handler` when the user chooses "Open Remote Folder…" in the menu
+  // bar of macOS.
+  onMenuOpenRemote(handler: () => void): Promise<() => void>;
   workspaceRecent(): Promise<RecentWorkspace[]>;
   // The path of the folder this window opens when its interface starts, or
   // null when it starts with the welcome screen. The app opens a window

@@ -2,6 +2,9 @@ name: Test bundles
 
 # Started by hand from the Actions tab. Builds unsigned installers for macOS, Windows and Linux
 # and attaches them to the run, so a build can be tried on each system without making a release.
+#
+# The programs for remote machines are attached as well. These builds do not download them: put
+# the file `codjiva-helper-<target>` into the folder `helpers` of the app's settings folder.
 
 on:
   workflow_dispatch:
@@ -12,6 +15,9 @@ permissions:
   contents: read
 
 jobs:
+  helpers:
+    uses: ./.github/workflows/helpers.yml
+
   bundle:
     strategy:
       fail-fast: false

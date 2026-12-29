@@ -1,5 +1,6 @@
 //! The commands that list, show, switch, export and delete artifacts.
 
+use crate::remote;
 use codjiva_core::artifacts::{self, ArtifactDetail, ArtifactSummary};
 use codjiva_core::error::{AppError, Result};
 use codjiva_core::guard::{self, RevertResult, Violation};
@@ -104,7 +105,9 @@ pub async fn workspace_relative(
     path: String,
     window: WebviewWindow,
 ) -> Result<String> {
-    crate::off_thread(window, move |workspace| {
+    crate::off_main(window, move |_, _, win| {
+        win.must_be_here("pick a file in the dialog of this computer")?;
+        let workspace = win.workspace()?;
         // The dialog can give a path through a symbolic link, such as
         // /tmp on macOS, while the workspace knows its folder by the path
         // the link leads to.
@@ -132,8 +135,12 @@ pub async fn artifact_export(
     dest_path: String,
     window: WebviewWindow,
 ) -> Result<()> {
-    crate::off_thread(window, move |workspace| {
-        artifacts::export(&workspace, &id, version, &PathBuf::from(dest_path))
+    crate::off_main(window, move |_, _, win| {
+        let dest = PathBuf::from(dest_path);
+        if win.machine().is_some() {
+            return remote::export(win, &id, version, &dest);
+        }
+        artifacts::export(&*win.workspace()?, &id, version, &dest)
     })
     .await
 }
@@ -146,8 +153,16 @@ pub async fn artifact_open_in_browser(
     window: WebviewWindow,
 ) -> Result<()> {
     crate::off_main(window, move |app, _, win| {
-        let page = artifacts::version_dir(&*win.workspace()?, &id, version)?
-            .join("index.html");
+        let page = if win.machine().is_some() {
+            // The browser needs a file on this computer.
+            let name = format!("codjiva-{id}-{version}.html");
+            let copy = std::env::temp_dir().join(name);
+            remote::export(win, &id, Some(version), &copy)?;
+            copy
+        } else {
+            artifacts::version_dir(&*win.workspace()?, &id, version)?
+                .join("index.html")
+        };
         app.opener()
             .open_path(page.to_string_lossy(), None::<&str>)
             .map_err(|e| {
@@ -169,6 +184,7 @@ pub async fn artifact_reveal(
     window: WebviewWindow,
 ) -> Result<()> {
     crate::off_main(window, move |app, _, win| {
+        win.must_be_here("show an item in the file manager")?;
         let dir = artifacts::version_dir(&*win.workspace()?, &id, version)?;
         app.opener()
             .reveal_item_in_dir(dir.join("index.html"))

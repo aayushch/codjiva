@@ -590,19 +590,27 @@ dependencies = [
 
 [[package]]
 name = "codjiva-app"
-version = "6.4.3"
+version = "7.0.0"
 dependencies = [
  "async-trait",
+ "base64 0.22.1",
  "block2",
  "codjiva-build",
  "codjiva-core",
+ "codjiva-remote",
+ "codjiva-session",
+ "flate2",
+ "getrandom 0.4.3",
+ "minisign-verify",
  "objc2",
  "objc2-app-kit",
  "objc2-core-foundation",
  "objc2-foundation",
  "objc2-web-kit",
+ "reqwest 0.12.28",
  "serde",
  "serde_json",
+ "sha2",
  "tauri",
  "tauri-build",
  "tauri-plugin-clipboard-manager",
@@ -614,12 +622,11 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-util",
- "trash",
 ]
 
 [[package]]
 name = "codjiva-build"
-version = "6.4.3"
+version = "7.0.0"
 dependencies = [
  "base64 0.22.1",
  "jsonschema",
@@ -630,7 +637,7 @@ dependencies = [
 
 [[package]]
 name = "codjiva-core"
-version = "6.4.3"
+version = "7.0.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -660,8 +667,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "codjiva-helper"
+version = "7.0.0"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "codjiva-core",
+ "codjiva-remote",
+ "codjiva-session",
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "codjiva-nav"
-version = "6.4.3"
+version = "7.0.0"
 dependencies = [
  "globset",
  "ignore",
@@ -680,6 +703,30 @@ dependencies = [
  "tree-sitter-python",
  "tree-sitter-rust",
  "tree-sitter-typescript",
+]
+
+[[package]]
+name = "codjiva-remote"
+version = "7.0.0"
+dependencies = [
+ "flate2",
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "codjiva-session"
+version = "7.0.0"
+dependencies = [
+ "codjiva-core",
+ "serde",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "trash",
 ]
 
 [[package]]

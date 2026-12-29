@@ -4,7 +4,7 @@
 
 use crate::windows;
 use codjiva_core::error::{AppError, Result};
-use codjiva_core::git_change_search::{self, ChangeHits, ChangeTarget};
+use codjiva_core::git_change_search::{ChangeHits, ChangeTarget};
 use codjiva_core::git_changes::{self, ChangeSet, Log};
 use codjiva_core::git_diff::{self, FileDiff, FileHistory, Side};
 use tauri::WebviewWindow;
@@ -106,10 +106,7 @@ pub async fn git_change_search(
     window: WebviewWindow,
 ) -> Result<ChangeHits> {
     tauri::async_runtime::spawn_blocking(move || {
-        let win = windows::of(&window)?;
-        let workspace = win.workspace()?;
-        let cancel = win.nav.next_change_search();
-        git_change_search::search(&workspace, &target, &text, &cancel)
+        windows::of(&window)?.session.search_changes(&target, &text)
     })
     .await
     .map_err(stopped)?

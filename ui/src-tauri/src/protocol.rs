@@ -11,7 +11,7 @@
 //! Every page is sent with one script added to it, [`NO_CONTEXT_MENU`],
 //! which keeps the webview's own context menu from opening over the page.
 
-use crate::AppState;
+use crate::{remote, AppState};
 use codjiva_core::artifacts;
 use tauri::http::{Response, StatusCode};
 
@@ -75,7 +75,11 @@ fn not_found() -> Response<Vec<u8>> {
 fn artifact_page(state: &AppState, label: &str, rest: &str) -> Option<String> {
     let (id, version) = rest.split_once('/')?;
     let version: u32 = version.parse().ok()?;
-    let workspace = state.windows.of(label).ok()?.workspace().ok()?;
+    let window = state.windows.of(label).ok()?;
+    if window.machine().is_some() {
+        return remote::artifact_page(&window, id, version);
+    }
+    let workspace = window.workspace().ok()?;
     artifacts::read_page(&workspace, id, version).ok()
 }
 

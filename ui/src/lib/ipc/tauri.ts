@@ -15,12 +15,15 @@ import type {
   FileChanged,
   JobEvent,
   LspReport,
+  RemoteQuestion,
+  RemoteStatus,
   NavRefsEvent,
   Settings,
   TerminalOpened,
   TextSearchEvent,
   UnsavedAsk,
   ValidateRequest,
+  WorkspaceInfo,
   FileWatches,
 } from './types';
 import type { Update } from '@tauri-apps/plugin-updater';
@@ -83,13 +86,79 @@ const IN_ORDER = new Set([
 const NEWEST_ONLY = new Set(['settings_set', 'workspace_session_set']);
 const lane = new Lane();
 
-// Calls a command of the Rust side. A command of IN_ORDER is called when
-// the commands of IN_ORDER asked for before it have answered. Every other
-// command is called at once.
+// The commands that are about this computer and not about the open folder,
+// and the ones for which the Rust side itself asks the remote machine. They
+// are never passed on to a remote machine.
+const HERE = new Set([
+  'api_check',
+  'api_key_clear',
+  'api_key_set',
+  'api_providers',
+  'app_info',
+  'artifact_export',
+  'artifact_open_in_browser',
+  'artifact_reveal',
+  'clipboard_has_text',
+  'clipboard_text',
+  'feedback_capture',
+  'file_copy',
+  'open_external',
+  'remote_answer',
+  'remote_dismiss',
+  'remote_folders',
+  'remote_machines',
+  'remote_reconnect',
+  'reveal',
+  'settings_get',
+  'settings_set',
+  'syntax_associations',
+  'syntax_associations_set',
+  'syntax_check',
+  'syntax_delete',
+  'syntax_list',
+  'syntax_save',
+  'syntax_text',
+  'unsaved_set',
+  'unsaved_settle_others',
+  'unsaved_settled',
+  'window_new',
+  'workspace_close',
+  'workspace_focus',
+  'workspace_last',
+  'workspace_open',
+  'workspace_recent',
+  'workspace_relative',
+  'workspace_session_get',
+  'workspace_session_set',
+]);
+// True while the open folder is on a remote machine.
+let there = false;
+
+// Calls a command of the Rust side. While the open folder is on a remote
+// machine, a command that is not in HERE is passed on to that machine. It has
+// the same name and the same arguments there, and what it reports comes
+// through the same channel.
+function route<T>(command: string, args?: InvokeArgs): Promise<T> {
+  if (!there || HERE.has(command) || command.startsWith('selfcheck_'))
+    return send<T>(command, args);
+  const { onEvent, onOutput, ...rest } = (args ?? {}) as Record<
+    string,
+    unknown
+  >;
+  return send<T>('remote_call', {
+    command,
+    args: rest,
+    onEvent: onEvent ?? onOutput ?? null,
+  });
+}
+
+// Calls a command. A command of IN_ORDER is called when the commands of
+// IN_ORDER asked for before it have answered. Every other command is called
+// at once.
 function invoke<T>(command: string, args?: InvokeArgs): Promise<T> {
-  if (!IN_ORDER.has(command)) return send<T>(command, args);
+  if (!IN_ORDER.has(command)) return route<T>(command, args);
   return lane.run(
-    () => send<T>(command, args),
+    () => route<T>(command, args),
     NEWEST_ONLY.has(command) ? command : null,
   );
 }
@@ -122,10 +191,43 @@ export const tauriApi: Api = {
     });
     return typeof picked === 'string' ? picked : null;
   },
-  workspaceOpen: (path) => invoke('workspace_open', { path }),
+  async workspaceOpen(path) {
+    const info = await invoke<WorkspaceInfo>('workspace_open', { path });
+    there = info.machine != null;
+    return info;
+  },
   workspaceFocus: (path) => invoke('workspace_focus', { path }),
   windowNew: () => invoke('window_new'),
-  workspaceClose: () => invoke('workspace_close'),
+  async workspaceClose() {
+    await invoke('workspace_close');
+    there = false;
+  },
+  remoteMachines: () => invoke('remote_machines'),
+  remoteFolders: (machine, path) => invoke('remote_folders', { machine, path }),
+  remoteDismiss: (machine) => invoke('remote_dismiss', { machine }),
+  remoteReconnect: () => invoke('remote_reconnect'),
+  remoteAnswer: (token, answer) => invoke('remote_answer', { token, answer }),
+  async onRemoteStatus(handler) {
+    return listen<RemoteStatus>('remote-status', (event) =>
+      handler(event.payload),
+    );
+  },
+  async onRemoteAsked(handler) {
+    return listen<RemoteQuestion>('remote-asked', (event) =>
+      handler(event.payload),
+    );
+  },
+  async onRemoteAskDropped(handler) {
+    return listen<string>('remote-ask-dropped', (event) =>
+      handler(event.payload),
+    );
+  },
+  async onRemoteMissed(handler) {
+    return listen('missed', () => handler());
+  },
+  async onMenuOpenRemote(handler) {
+    return listen('menu-open-remote', () => handler());
+  },
   workspaceRecent: () => invoke('workspace_recent'),
   workspaceLast: () => invoke('workspace_last'),
   workspaceSessionGet: () => invoke('workspace_session_get'),

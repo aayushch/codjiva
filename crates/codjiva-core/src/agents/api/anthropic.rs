@@ -530,7 +530,7 @@ mod tests {
 
     fn tools() -> Vec<ToolSpec> {
         vec![ToolSpec {
-            name: "read_file",
+            name: "read_file".into(),
             description: "Read a file.".into(),
             input_schema: json!({
                 "type": "object",

@@ -5,10 +5,11 @@
 //! open in at most one window: opening a folder that another window shows
 //! brings that window to the front (see `workspace_focus`).
 //!
-//! What belongs to a window. A `WindowState` holds the folder that is open
-//! in a window and everything that runs for that folder: the watcher of
-//! its files, its terminals, its commands, its language servers and its
-//! searches. A command of the interface works with the `WindowState` of
+//! What belongs to a window. A `WindowState` holds the session of a window
+//! (`codjiva_session::Session`): the folder that is open in it and
+//! everything that runs for that folder, such as the watcher of its files,
+//! its terminals, its commands, its language servers and its searches. A
+//! command of the interface works with the `WindowState` of
 //! the window it was called from (see `of`), and an event about a folder
 //! is sent only to the window that shows the folder (see `tell`). The
 //! settings, the syntaxes and the agents are shared by all windows and
@@ -34,14 +35,14 @@
 //! would each write `windows.json` and the settings without knowing of
 //! the other.
 
-use crate::{lsp, nav, AppState};
+use crate::remote::{self, RemoteFolder};
+use crate::AppState;
+use codjiva_core::address::Address;
 use codjiva_core::error::{AppError, Result};
-use codjiva_core::poll::FilePoll;
 use codjiva_core::settings::{self, Layout, SavedWindow, Settings};
-use codjiva_core::spool::Commands;
-use codjiva_core::terminal::Terminals;
-use codjiva_core::watch::DirWatcher;
 use codjiva_core::workspace::Workspace;
+use codjiva_remote::machine::Machine;
+use codjiva_session::{Event, Session};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -75,38 +76,24 @@ const SETTINGS_CHANGED: &str = "settings-changed";
 #[cfg(target_os = "macos")]
 const MENU_OPEN_FOLDER: &str = "menu-open-folder";
 
-/// What belongs to one window: the folder that is open in it, and what
-/// runs for that folder.
+/// The event that tells the interface of a window to show the dialog that
+/// opens a folder on a remote machine.
+#[cfg(target_os = "macos")]
+const MENU_OPEN_REMOTE: &str = "menu-open-remote";
+
+/// What belongs to one window.
 pub struct WindowState {
     /// The label Tauri knows the window by.
     pub label: String,
     /// A number that is greater for a window that was opened later. The
     /// windows are kept in `windows.json` in this order.
     order: u64,
-    /// The folder that is open in the window. `None` while the window
-    /// shows the welcome screen.
-    pub workspace: RwLock<Option<Arc<Workspace>>>,
-    pub watcher: Mutex<Option<DirWatcher>>,
-    /// The log files the source view follows, each by its path inside the
-    /// workspace with the thread that looks at it. It has two files while
-    /// both sides of a split editor area show a log (see `file_watch`).
-    pub followed: Mutex<Vec<(String, FilePoll)>>,
-    /// The commands whose output is written to a file for the log view
-    /// (see `logs::log_command_start`). They are stopped when another
-    /// folder is opened in the window, when the folder is closed, when the
-    /// window is closed and when the app ends.
-    pub commands: Arc<Commands>,
-    /// The shells of the terminal panel (see `terminal.rs`). They are
-    /// ended when the commands above are stopped.
-    pub terminals: Terminals,
-    pub nav: nav::NavState,
-    /// The language servers of the open folder (see `lsp.rs`). `None`
-    /// while no folder is open. They are ended when the commands above are
-    /// stopped.
-    pub lsp: Mutex<Option<codjiva_core::lsp::Lsp>>,
-    /// The formatter programs of the open folder (see `format.rs`).
-    /// `None` while no folder is open.
-    pub formatters: Mutex<Option<Arc<codjiva_core::format::Formatters>>>,
+    /// The folder that is open in the window, and what runs for that folder.
+    /// No folder is open while the window shows the welcome screen.
+    pub session: Arc<Session>,
+    /// The folder of a remote machine that the window shows. `session` has
+    /// no open folder then.
+    remote: Mutex<Option<RemoteFolder>>,
     /// True while the interface of the window holds changes of files that
     /// are not saved (see `unsaved_set`).
     unsaved: AtomicBool,
@@ -123,20 +110,15 @@ impl WindowState {
     fn new(
         label: String,
         order: u64,
+        session: Arc<Session>,
         start: Option<String>,
         layout: Layout,
     ) -> WindowState {
         WindowState {
             label,
             order,
-            workspace: RwLock::new(None),
-            watcher: Mutex::new(None),
-            followed: Mutex::new(Vec::new()),
-            commands: Arc::new(Commands::default()),
-            terminals: Terminals::default(),
-            nav: nav::NavState::default(),
-            lsp: Mutex::new(None),
-            formatters: Mutex::new(None),
+            session,
+            remote: Mutex::new(None),
             unsaved: AtomicBool::new(false),
             start: Mutex::new(start),
             layout: Mutex::new(layout),
@@ -146,17 +128,50 @@ impl WindowState {
     /// The folder that is open in the window, or the error the interface
     /// shows when a command needs one and none is open.
     pub fn workspace(&self) -> Result<Arc<Workspace>> {
-        self.open_workspace().ok_or_else(|| {
-            AppError::new("no_workspace", "Open a folder first.")
-        })
+        self.session.workspace()
     }
 
-    /// The folder that is open in the window, if one is.
-    fn open_workspace(&self) -> Option<Arc<Workspace>> {
-        self.workspace
-            .read()
-            .expect("the workspace lock is not poisoned")
-            .clone()
+    /// The remote machine whose folder the window shows, if it shows one.
+    pub fn machine(&self) -> Option<Arc<Machine>> {
+        let remote =
+            self.remote.lock().expect("the remote lock is not poisoned");
+        remote.as_ref().map(|folder| Arc::clone(&folder.machine))
+    }
+
+    /// Fails when the open folder is on a remote machine, for a command that
+    /// needs its files on this computer. `doing` completes the sentence
+    /// "Codjiva cannot …".
+    pub fn must_be_here(&self, doing: &str) -> Result<()> {
+        let Some(machine) = self.machine() else {
+            return Ok(());
+        };
+        Err(AppError::new(
+            "not_here",
+            format!("Codjiva cannot {doing} for a folder on {}.", machine.name),
+        ))
+    }
+
+    /// Makes `folder` the folder of a remote machine that the window shows,
+    /// and returns the one it showed before.
+    pub fn show_remote(
+        &self,
+        folder: Option<RemoteFolder>,
+    ) -> Option<RemoteFolder> {
+        let mut remote =
+            self.remote.lock().expect("the remote lock is not poisoned");
+        std::mem::replace(&mut *remote, folder)
+    }
+
+    /// The text that names the open folder in the lists the app keeps: its
+    /// path, or its address when it is on a remote machine.
+    pub fn folder(&self) -> Result<String> {
+        let remote =
+            self.remote.lock().expect("the remote lock is not poisoned");
+        if let Some(folder) = remote.as_ref() {
+            return Ok(folder.address.to_string());
+        }
+        drop(remote);
+        Ok(self.workspace()?.root().to_string_lossy().into_owned())
     }
 
     /// A copy of the layout of the window.
@@ -182,8 +197,8 @@ impl WindowState {
     /// loaded again. Without an open folder, it is the folder the window
     /// was opened for, if there is one.
     pub fn start_folder(&self) -> Option<String> {
-        if let Some(open) = self.open_workspace() {
-            return Some(open.root().to_string_lossy().into_owned());
+        if let Ok(open) = self.folder() {
+            return Some(open);
         }
         self.start
             .lock()
@@ -193,38 +208,9 @@ impl WindowState {
 
     /// Forgets the folder the window was opened for. It is called when the
     /// interface has opened or closed a folder, after which the folder of
-    /// the window is the one in `workspace`.
+    /// the window is the one in `session`.
     pub fn started(&self) {
         *self.start.lock().expect("the start lock is not poisoned") = None;
-    }
-
-    /// Ends what runs for the folder of the window: its commands, its
-    /// terminals and its language servers. This waits for programs to
-    /// end, so it must not be called on the thread of the interface while
-    /// the app keeps running.
-    pub fn end_programs(&self) {
-        self.commands.stop_all();
-        self.terminals.close_all();
-        lsp::end(self);
-    }
-
-    /// Ends what runs for the folder of the window, and lets go of the
-    /// folder, its watcher and the file that is followed.
-    fn end(&self) {
-        self.end_programs();
-        *self
-            .watcher
-            .lock()
-            .expect("the watcher lock is not poisoned") = None;
-        self.followed
-            .lock()
-            .expect("the followed file lock is not poisoned")
-            .clear();
-        *self.formatters.lock().expect("the lock is not poisoned") = None;
-        *self
-            .workspace
-            .write()
-            .expect("the workspace lock is not poisoned") = None;
     }
 
     /// What `windows.json` keeps of the window, or nothing for a window
@@ -299,8 +285,14 @@ impl Windows {
     }
 
     /// Adds the state of a new window, which opens `start` when its
-    /// interface starts, and returns it.
-    fn add(&self, start: Option<String>, layout: Layout) -> Arc<WindowState> {
+    /// interface starts, and returns it. `session` makes the session of the
+    /// window from the label of the window.
+    fn add(
+        &self,
+        start: Option<String>,
+        layout: Layout,
+        session: impl FnOnce(&str) -> Arc<Session>,
+    ) -> Arc<WindowState> {
         let mut opened =
             self.opened.lock().expect("the count lock is not poisoned");
         *opened += 1;
@@ -309,7 +301,9 @@ impl Windows {
         } else {
             format!("window-{}", *opened)
         };
-        let window = Arc::new(WindowState::new(label, *opened, start, layout));
+        let session = session(&label);
+        let window =
+            Arc::new(WindowState::new(label, *opened, session, start, layout));
         self.open
             .write()
             .expect("the windows lock is not poisoned")
@@ -361,7 +355,19 @@ pub fn open(
 ) -> Result<()> {
     let state = app.state::<AppState>();
     let front = front_window(app);
-    let window = state.windows.add(start, layout);
+    let window = state.windows.add(start, layout, |label| {
+        let validator = state.jobs.validator(app, label);
+        let teller = app.clone();
+        let label = label.to_string();
+        let tell_window = move |event: &Event| {
+            tell(&teller, &label, event.name(), event);
+        };
+        Session::new(
+            Arc::clone(&state.shared),
+            Arc::new(tell_window),
+            validator,
+        )
+    });
     let made = build(app, &window.label, front.as_ref());
     if let Err(error) = made {
         state.windows.remove(&window.label);
@@ -467,7 +473,15 @@ pub fn focus_folder(
     path: &Path,
     except: Option<&str>,
 ) -> bool {
-    let Ok(wanted) = std::fs::canonicalize(path) else {
+    // An address is compared as it is. Only the remote machine knows whether
+    // two paths lead to the same folder there.
+    let resolved = |folder: &str| {
+        if Address::parse(folder).is_some() {
+            return Some(PathBuf::from(folder));
+        }
+        std::fs::canonicalize(folder).ok()
+    };
+    let Some(wanted) = resolved(&path.to_string_lossy()) else {
         return false;
     };
     let state = app.state::<AppState>();
@@ -475,7 +489,7 @@ pub fn focus_folder(
         let other = except != Some(window.label.as_str());
         let same = window
             .start_folder()
-            .and_then(|folder| std::fs::canonicalize(folder).ok())
+            .and_then(|folder| resolved(&folder))
             .is_some_and(|folder| folder == wanted);
         other && same
     });
@@ -506,7 +520,8 @@ fn focus(window: &WebviewWindow) {
 pub fn open_saved(app: &AppHandle) -> Result<()> {
     let state = app.state::<AppState>();
     let layout = state.settings().layout;
-    let mut windows = settings::saved_windows(&state.config_dir, &layout);
+    let mut windows =
+        settings::saved_windows(&state.shared.config_dir, &layout);
     let here = std::env::current_dir().unwrap_or_default();
     if let Some(folder) = folder_argument(std::env::args().skip(1), &here) {
         let folder = folder.to_string_lossy().into_owned();
@@ -590,7 +605,7 @@ pub fn save_list(state: &AppState) {
         open.iter().filter_map(|window| window.saved()).collect();
     // The list is a convenience for the next start. Failing to write it
     // must not stop what the user is doing.
-    let _ = settings::remember_windows(&state.config_dir, &list);
+    let _ = settings::remember_windows(&state.shared.config_dir, &list);
 }
 
 /// The window `label` was closed. What runs for its folder is ended on a
@@ -613,11 +628,12 @@ pub fn closed(app: &AppHandle, label: &str) {
         .lock()
         .expect("the asks lock is not poisoned")
         .retain(|ask| ask.label != label);
-    state.jobs.cancel_window(label);
+    window.session.stop_agents();
+    remote::left(app, &window);
     let ending = state.windows.ending.load(Ordering::SeqCst);
     let saver = app.clone();
     let thread = std::thread::spawn(move || {
-        window.end();
+        window.session.close_folder();
         if others_open && !ending {
             save_list(&saver.state::<AppState>());
         }
@@ -637,8 +653,9 @@ pub fn closed(app: &AppHandle, label: &str) {
 pub fn end_all(app: &AppHandle) {
     let state = app.state::<AppState>();
     for window in state.windows.all() {
-        window.end_programs();
+        window.session.end_programs();
     }
+    remote::end_all(app);
     let closing = std::mem::take(
         &mut *state
             .windows
@@ -893,6 +910,7 @@ pub fn tell_settings(app: &AppHandle, from: &str) {
 mod item {
     pub const NEW_WINDOW: &str = "new-window";
     pub const OPEN_FOLDER: &str = "open-folder";
+    pub const OPEN_REMOTE: &str = "open-remote";
     pub const QUIT: &str = "quit";
 }
 
@@ -955,8 +973,20 @@ pub fn menu_bar(
             true,
             Some("CmdOrCtrl+O"),
         )?;
+        let open_remote = MenuItem::with_id(
+            handle,
+            item::OPEN_REMOTE,
+            "Open Remote Folder…",
+            true,
+            None::<&str>,
+        )?;
         let line = PredefinedMenuItem::separator(handle)?;
-        submenu.prepend_items(&[&new_window, &open_folder, &line])?;
+        submenu.prepend_items(&[
+            &new_window,
+            &open_folder,
+            &open_remote,
+            &line,
+        ])?;
     }
     Ok(menu)
 }
@@ -967,6 +997,7 @@ pub fn on_menu(app: &AppHandle, id: &str) {
     match id {
         item::NEW_WINDOW => open_empty(app),
         item::OPEN_FOLDER => open_folder_asked(app),
+        item::OPEN_REMOTE => open_remote_asked(app),
         item::QUIT => quit(app),
         _ => {}
     }
@@ -997,9 +1028,24 @@ fn open_folder_asked(app: &AppHandle) {
         });
 }
 
+/// The user chose "Open Remote Folder…" in the menu bar of macOS. The window
+/// in front shows the dialog for it. With no window open, a window with the
+/// welcome screen is opened, which has a button for that dialog.
+#[cfg(target_os = "macos")]
+fn open_remote_asked(app: &AppHandle) {
+    match front_window(app) {
+        Some(front) => {
+            focus(&front);
+            tell(app, front.label(), MENU_OPEN_REMOTE, ());
+        }
+        None => open_empty(app),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use codjiva_session::Shared;
 
     fn layout(sidebar_width: u32) -> Layout {
         Layout {
@@ -1008,11 +1054,37 @@ mod tests {
         }
     }
 
+    /// Fails every self-test, because the tests have no window to run it in.
+    struct NoWindow;
+
+    #[async_trait::async_trait]
+    impl codjiva_core::jobs::Validator for NoWindow {
+        async fn validate(&self, _: &str, _: u32) -> Result<serde_json::Value> {
+            Err(AppError::new("no_window", "There is no window."))
+        }
+    }
+
+    /// Adds a window whose session tells nobody anything.
+    fn add(
+        windows: &Windows,
+        start: Option<String>,
+        layout: Layout,
+    ) -> Arc<WindowState> {
+        windows.add(start, layout, |_| {
+            let shared = Shared::new(
+                PathBuf::new(),
+                Settings::default(),
+                Box::new(|_| Vec::new()),
+            );
+            Session::new(shared, Arc::new(|_| {}), Arc::new(NoWindow))
+        })
+    }
+
     #[test]
     fn windows_get_labels_in_the_order_they_are_opened() {
         let windows = Windows::default();
-        let first = windows.add(None, layout(280));
-        let second = windows.add(Some("/code/shop".into()), layout(300));
+        let first = add(&windows, None, layout(280));
+        let second = add(&windows, Some("/code/shop".into()), layout(300));
         assert_eq!(first.label, FIRST_LABEL);
         assert_eq!(second.label, "window-2");
         assert_eq!(windows.of("window-2").unwrap().layout(), layout(300));
@@ -1022,7 +1094,7 @@ mod tests {
         let (closed, others_open) = windows.remove(FIRST_LABEL).unwrap();
         assert_eq!(closed.label, FIRST_LABEL);
         assert!(others_open);
-        assert_eq!(windows.add(None, layout(280)).label, "window-3");
+        assert_eq!(add(&windows, None, layout(280)).label, "window-3");
 
         // Closing the last window says that no other window is open.
         windows.remove("window-3").unwrap();
@@ -1034,8 +1106,8 @@ mod tests {
     #[test]
     fn a_window_is_saved_with_the_folder_it_was_opened_for() {
         let windows = Windows::default();
-        let empty = windows.add(None, layout(280));
-        let shop = windows.add(Some("/code/shop".into()), layout(300));
+        let empty = add(&windows, None, layout(280));
+        let shop = add(&windows, Some("/code/shop".into()), layout(300));
         assert_eq!(empty.saved(), None);
         assert_eq!(
             shop.saved(),

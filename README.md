@@ -29,6 +29,7 @@ The **Source** view is the editor. Type in it and save with ⌘S (Ctrl+S).
 - **Git.** What changed in each file and on each line, the commits of the branch, and the diff between any
   two versions of a file.
 - **A terminal**, find in files, an outline of the file, and several windows with one folder each.
+- **Folders on remote machines** over ssh, with the agents, terminals and logs running there.
 
 More in the [guide](docs/GUIDE.md#editing-a-file).
 

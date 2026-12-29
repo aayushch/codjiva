@@ -39,6 +39,9 @@ import type {
   FileKind,
   FindSummary,
   FollowedLines,
+  RemoteQuestion,
+  RemoteStatus,
+  WorkspaceInfo,
   GitBranch,
   GitChange,
   GitChangedFile,
@@ -315,6 +318,7 @@ const DEFAULT_SETTINGS: Settings = {
   apiBaseUrls: {},
   agentPaths: {},
   maxFixIterations: 3,
+  remoteKeepHours: 3,
   agentCustomizations: false,
   filmLength: 'standard',
   soundOnByDefault: false,
@@ -1488,6 +1492,20 @@ function mockHunks(
   return hunks;
 }
 
+// The folders of the remote machine of the mock, by their paths.
+const MOCK_FOLDERS: Record<string, string[]> = {
+  '/': ['home', 'srv'],
+  '/home': ['ada'],
+  '/home/ada': ['notes', 'shop', '.config'],
+  '/home/ada/shop': ['cmd', 'internal'],
+  '/srv': Array.from({ length: 350 }, (_, n) => `site-${n}`),
+};
+// The handlers of the interface for what a connection says, and what waits
+// for the answer to the question on screen.
+let remoteStatus: (status: RemoteStatus) => void = () => {};
+let remoteAsked: (question: RemoteQuestion) => void = () => {};
+let mockAnswer: ((answer: string | null) => void) | null = null;
+
 export const mockApi: Api = {
   async appInfo() {
     return {
@@ -1504,14 +1522,98 @@ export const mockApi: Api = {
   async workspaceOpen(path) {
     opened = true;
     openedRoot = path;
-    return {
+    const info: WorkspaceInfo = {
       root: path,
       name: path.split('/').filter(Boolean).pop() ?? path,
       store,
     };
+    const there = /^ssh:\/\/([^/]+)(\/.*)$/.exec(path);
+    if (!there) return info;
+    const survives = !(window as any).__mockRemoteEnds;
+    return {
+      ...info,
+      root: there[2],
+      machine: decodeURIComponent(there[1]),
+      address: path,
+      status: { state: 'connected', survives },
+    };
   },
   async workspaceClose() {
     opened = false;
+  },
+  // The mock has two machines. `lab` cannot be reached. `build-server` asks
+  // for a password first when the end-to-end test has set
+  // `window.__mockRemoteAsks`, and accepts only "sesame". The folders there
+  // are the ones of MOCK_FOLDERS.
+  async remoteMachines() {
+    return ['build-server', 'lab'];
+  },
+  async remoteFolders(machine, path) {
+    const w = window as any;
+    if (machine === 'lab')
+      throw {
+        code: 'remote_unreachable',
+        message: 'Could not connect to the remote machine.',
+        detail: 'ssh: connect to host lab port 22: Operation timed out',
+      };
+    if (w.__mockRemoteAsks) {
+      const answer = await new Promise<string | null>((done) => {
+        mockAnswer = done;
+        remoteAsked({
+          token: 'q1',
+          text: "ada@build-server's password: ",
+          kind: '',
+        });
+      });
+      w.__mockRemoteAsks = false;
+      if (answer !== 'sesame')
+        throw {
+          code: 'remote_refused',
+          message: 'Could not connect to the remote machine.',
+          detail: 'ada@build-server: Permission denied (password).',
+        };
+    }
+    const wanted = path ?? '/home/ada';
+    const names = MOCK_FOLDERS[wanted];
+    if (!names) throw fail('not_found', 'Could not open that folder.');
+    const parent = wanted.slice(0, wanted.lastIndexOf('/')) || '/';
+    return {
+      path: wanted,
+      address: `ssh://${machine}${wanted}`,
+      parent: wanted === '/' ? null : parent,
+      names,
+    };
+  },
+  async remoteDismiss(machine) {
+    const w = window as any;
+    w.__mockDismissed = [...(w.__mockDismissed ?? []), machine];
+  },
+  async remoteReconnect() {
+    remoteStatus({ state: 'connected', survives: true });
+  },
+  async remoteAnswer(_token, answer) {
+    mockAnswer?.(answer);
+  },
+  // The end-to-end test changes the state of the connection with
+  // `window.__mockRemoteStatus`.
+  async onRemoteStatus(handler) {
+    remoteStatus = handler;
+    (window as any).__mockRemoteStatus = handler;
+    return () => {};
+  },
+  async onRemoteAsked(handler) {
+    remoteAsked = handler;
+    return () => {};
+  },
+  async onRemoteAskDropped() {
+    return () => {};
+  },
+  async onRemoteMissed(handler) {
+    (window as any).__mockRemoteMissed = handler;
+    return () => {};
+  },
+  async onMenuOpenRemote() {
+    return () => {};
   },
   // The browser has one window. The end-to-end test names a folder in
   // `window.__mockOtherWindow` to stand for a folder that another window

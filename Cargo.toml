@@ -3,12 +3,15 @@ resolver = "2"
 members = [
   "crates/codjiva-build",
   "crates/codjiva-core",
+  "crates/codjiva-helper",
   "crates/codjiva-nav",
+  "crates/codjiva-remote",
+  "crates/codjiva-session",
   "ui/src-tauri",
 ]
 
 [workspace.package]
-version = "6.4.3"
+version = "7.0.0"
 edition = "2021"
 license = "Apache-2.0"
 authors = ["Aayush Chawla"]
@@ -55,6 +58,8 @@ tree-sitter-python = "0.25"
 tree-sitter-rust = "0.24"
 tree-sitter-typescript = "0.23"
 codjiva-core = { path = "crates/codjiva-core" }
+codjiva-session = { path = "crates/codjiva-session" }
+codjiva-remote = { path = "crates/codjiva-remote" }
 
 # Stripping symbols breaks proc-macro loading with the linker shipped on macOS 27
 # for Rust toolchains before 1.98, so release builds keep their symbols.

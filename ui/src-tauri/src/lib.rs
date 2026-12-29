@@ -21,6 +21,7 @@ mod logs;
 mod lsp;
 mod nav;
 mod protocol;
+mod remote;
 mod selfcheck;
 mod terminal;
 #[cfg(target_os = "macos")]
@@ -28,26 +29,26 @@ mod terminate;
 mod threads;
 mod windows;
 
-use codjiva_core::edit::{self, LineBreak, Piece, Saved};
+pub use remote::answered_ssh;
+
+use codjiva_core::address::Address;
+use codjiva_core::edit::{LineBreak, Piece, Saved};
 use codjiva_core::error::{AppError, Result};
 use codjiva_core::lines::{ChunkMatches, FileChunk, FindSummary, LinesInfo};
-use codjiva_core::log_kept::LOGS_ON_SCREEN;
 use codjiva_core::names;
-use codjiva_core::poll::{FilePoll, Seen, POLL_EVERY};
-use codjiva_core::relocate::{self, Relocated};
 use codjiva_core::settings::{
     self, Bookmark, RecentWorkspace, Settings, WorkspaceSession,
 };
 use codjiva_core::store::{self, GitignoreChoice, StoreStatus};
-use codjiva_core::syntax::SyntaxStore;
 use codjiva_core::watch::DirWatcher;
 use codjiva_core::workspace::{
     FileContent, FileHit, FileInfo, FollowedLines, ImageContent, TreeEntry,
     Workspace,
 };
+use codjiva_session::{Moved, Opened, Shared};
 use serde::Serialize;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, RwLock};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Manager, State, WebviewWindow};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_opener::OpenerExt;
@@ -57,24 +58,22 @@ use windows::WindowState;
 /// as the folder that is open in it, is in the `WindowState` of that window
 /// (see `windows`).
 pub struct AppState {
-    config_dir: PathBuf,
+    /// The settings, the syntaxes and the environment of the user's shell,
+    /// which the sessions of all windows use.
+    shared: Arc<Shared>,
     /// The windows that are open, each with its folder.
     windows: windows::Windows,
-    settings: RwLock<Settings>,
-    /// The syntaxes that colour the lines of logs (see `logs.rs`).
-    syntaxes: SyntaxStore,
     /// Watches the folder of the syntax files (see `logs::watch_syntaxes`).
     syntax_watcher: Mutex<Option<DirWatcher>>,
     jobs: jobs::JobState,
+    /// The remote machines whose folders are open.
+    remotes: remote::Remotes,
 }
 
 impl AppState {
     /// A copy of the current settings.
     pub fn settings(&self) -> Settings {
-        self.settings
-            .read()
-            .expect("the settings lock is not poisoned")
-            .clone()
+        self.shared.settings()
     }
 }
 
@@ -89,14 +88,6 @@ struct AppInfo {
     platform: &'static str,
     runtime_version: &'static str,
     dot_dir: &'static str,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct WorkspaceInfo {
-    root: String,
-    name: String,
-    store: StoreStatus,
 }
 
 /// The title of a window in which the folder called `folder` is open.
@@ -127,98 +118,47 @@ fn app_info() -> AppInfo {
     }
 }
 
+/// What the interface learns of a folder that was opened. A folder on a remote
+/// machine has the name of the machine in it (see `remote::OpenedThere`).
+#[derive(Serialize)]
+#[serde(untagged)]
+enum OpenedHere {
+    Here(Opened),
+    There(remote::OpenedThere),
+}
+
 /// Opens the folder at `path` in the window that asks, in place of the
-/// folder that was open in it. What ran for that folder is ended. The
-/// title of the window becomes the name of the folder, which is how the
-/// user tells the windows apart in the lists of the operating system.
+/// folder that was open in it. What ran for that folder is ended. `path` can
+/// be the address of a folder on a remote machine (see
+/// `codjiva_core::address`). The title of the window becomes the name of the
+/// folder, which is how the user tells the windows apart in the lists of the
+/// operating system.
 #[tauri::command]
 async fn workspace_open(
     path: String,
     window: WebviewWindow,
-) -> Result<WorkspaceInfo> {
+) -> Result<OpenedHere> {
+    if let Some(address) = Address::parse(&path) {
+        let opened = remote::open(address, window).await?;
+        return Ok(OpenedHere::There(opened));
+    }
     let titled = window.clone();
     off_main(window, move |app, state, win| {
         let ws = Arc::new(Workspace::open(Path::new(&path))?);
-        ws.start_indexing();
-        win.commands.stop_all();
-        win.terminals.close_all();
-        lsp::begin(app, win, &ws);
-        format::begin(win, &ws);
         let root = ws.root().to_string_lossy().into_owned();
         // Recent workspaces are a convenience. Failing to record one must
         // not stop the folder opening.
-        let _ =
-            settings::remember_workspace(&state.config_dir, &root, ws.name());
-
-        let emitter = app.clone();
-        let label = win.label.clone();
-        let indexed = Arc::clone(&ws);
-        let servers = lsp::of(win)?;
-        let watcher = DirWatcher::new(ws.root(), move |changes| {
-            // A file the user treats as a log is written to many times a
-            // second. Its changes are left out here, so that they start
-            // none of the work below. The source view follows the log file
-            // it shows by itself (see `file_watch`).
-            let changes = changes.without(|path| indexed.is_log_file(path));
-            if changes.paths.is_empty() {
-                return;
-            }
-            // The quick-open list is read again when a file was added,
-            // removed or renamed. When only the content of files changed,
-            // the navigation index reads those files again. Both happen on
-            // background threads.
-            indexed.files_changed(&changes);
-            let git = codjiva_core::git_status::has_unignored(
-                &indexed,
-                &changes.paths,
-            );
-            let changed = FsChanged { changes, git };
-            windows::tell(&emitter, &label, "fs-changed", &changed);
-            servers.files_changed(&changed.changes);
-        })?;
-        // The watches of log files are looked at on a thread of their own,
-        // which tells the interface what they found.
-        let emitter = app.clone();
-        let label = win.label.clone();
-        let watched = Arc::downgrade(&ws);
-        ws.watches_start(move |found| {
-            // A folder that was closed, or that another folder took the
-            // place of, can still be in use by a running command for a
-            // moment. What its watches find is not told to the interface,
-            // which shows the other folder by then.
-            let open = emitter
-                .state::<AppState>()
-                .windows
-                .of(&label)
-                .and_then(|window| window.workspace())
-                .ok();
-            let same = open
-                .zip(watched.upgrade())
-                .is_some_and(|(open, mine)| Arc::ptr_eq(&open, &mine));
-            if same {
-                windows::tell(&emitter, &label, logs::WATCHES_CHANGED, found);
-            }
-        });
-        win.followed
-            .lock()
-            .expect("the followed files lock is not poisoned")
-            .clear();
-        *win.watcher
-            .lock()
-            .expect("the watcher lock is not poisoned") = Some(watcher);
-
-        let info = WorkspaceInfo {
-            root,
-            name: ws.name().to_string(),
-            store: store::status(&ws)?,
-        };
-        let _ = titled.set_title(&window_title(ws.name()));
-        *win.workspace
-            .write()
-            .expect("the workspace lock is not poisoned") = Some(ws);
+        let _ = settings::remember_workspace(
+            &state.shared.config_dir,
+            &root,
+            ws.name(),
+        );
+        let opened = win.session.open_folder(ws)?;
+        remote::left(app, win);
+        let _ = titled.set_title(&window_title(&opened.name));
         win.started();
         windows::save_list(state);
-        Ok(info)
+        Ok(OpenedHere::Here(opened))
     })
     .await
 }
@@ -229,18 +169,9 @@ async fn workspace_open(
 #[tauri::command]
 async fn workspace_close(window: WebviewWindow) -> Result<()> {
     let titled = window.clone();
-    off_main(window, move |_, state, win| {
-        win.end_programs();
-        *win.watcher
-            .lock()
-            .expect("the watcher lock is not poisoned") = None;
-        win.followed
-            .lock()
-            .expect("the followed files lock is not poisoned")
-            .clear();
-        *win.workspace
-            .write()
-            .expect("the workspace lock is not poisoned") = None;
+    off_main(window, move |app, state, win| {
+        win.session.close_folder();
+        remote::left(app, win);
         win.started();
         let _ = titled.set_title(names::APP_NAME);
         windows::save_list(state);
@@ -262,7 +193,7 @@ async fn workspace_recent(
     window: WebviewWindow,
 ) -> Result<Vec<RecentWorkspace>> {
     off_main(window, |_, state, _| {
-        Ok(settings::recent_workspaces(&state.config_dir))
+        Ok(settings::recent_workspaces(&state.shared.config_dir))
     })
     .await
 }
@@ -273,8 +204,11 @@ async fn workspace_session_get(
     window: WebviewWindow,
 ) -> Result<WorkspaceSession> {
     off_main(window, |_, state, win| {
-        let root = win.workspace()?.root().to_string_lossy().into_owned();
-        Ok(settings::workspace_session(&state.config_dir, &root))
+        let folder = win.folder()?;
+        Ok(settings::workspace_session(
+            &state.shared.config_dir,
+            &folder,
+        ))
     })
     .await
 }
@@ -287,8 +221,8 @@ async fn workspace_session_set(
     window: WebviewWindow,
 ) -> Result<()> {
     off_main(window, move |_, state, win| {
-        let root = win.workspace()?.root().to_string_lossy().into_owned();
-        settings::remember_session(&state.config_dir, &root, &session)
+        let folder = win.folder()?;
+        settings::remember_session(&state.shared.config_dir, &folder, &session)
     })
     .await
 }
@@ -338,11 +272,7 @@ async fn file_save(
     window: WebviewWindow,
 ) -> Result<Saved> {
     off_main(window, move |_, _, win| {
-        let saved =
-            win.workspace()?
-                .save_text(&rel_path, &text, base.as_deref())?;
-        tell_servers(win, &rel_path);
-        Ok(saved)
+        win.session.save_file(&rel_path, &text, base.as_deref())
     })
     .await
 }
@@ -363,24 +293,10 @@ async fn file_save_pieces(
     window: WebviewWindow,
 ) -> Result<LinesInfo> {
     off_main(window, move |_, _, win| {
-        let saved = win
-            .workspace()?
-            .save_pieces(&rel_path, &pieces, &stamp, bytes)?;
-        tell_servers(win, &rel_path);
-        Ok(saved)
+        win.session
+            .save_file_pieces(&rel_path, &pieces, &stamp, bytes)
     })
     .await
-}
-
-/// Tells the language servers of the window `win` that the file at
-/// `rel_path` was saved. A save is not told by the watcher of the folder
-/// when the folder of the file is not expanded in the file tree.
-fn tell_servers(win: &windows::WindowState, rel_path: &str) {
-    // The file is saved, so a folder that was closed meanwhile, which has
-    // no servers, is no error.
-    if let Ok(servers) = lsp::of(win) {
-        servers.file_written(rel_path);
-    }
 }
 
 /// The line break git is set up to put in the working tree for a file, or
@@ -391,9 +307,8 @@ async fn git_line_ending(
     rel_path: String,
     window: WebviewWindow,
 ) -> Result<Option<LineBreak>> {
-    off_thread(window, move |workspace| {
-        workspace.resolve(&rel_path)?;
-        Ok(edit::git_line_break(&workspace, &rel_path))
+    off_main(window, move |_, _, win| {
+        win.session.git_line_break(&rel_path)
     })
     .await
 }
@@ -452,66 +367,25 @@ async fn file_open(
 
 /// Makes `rel_paths` the files of the open workspace that the user treats
 /// as logs. The changes of such a file are left out of the event
-/// `fs-changed` (see `workspace_open`).
+/// `fs-changed` (see `Session::open_folder`).
 #[tauri::command]
 fn log_files_set(rel_paths: Vec<String>, window: WebviewWindow) -> Result<()> {
     windows::of(&window)?.workspace()?.set_log_files(rel_paths);
     Ok(())
 }
 
-/// What the event `file-changed` carries: the path of the followed file
-/// inside the workspace, and whether the file is gone.
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct FileChanged {
-    rel_path: String,
-    gone: bool,
-}
-
 /// With `on` true, starts to follow the log file at `rel_path`. With `on`
-/// false, stops following it, and does nothing when it is not followed.
-///
-/// At most `LOGS_ON_SCREEN` files are followed, one for each side of a split
-/// editor area. When another one is added, the file that was added first is
-/// no longer followed.
-///
-/// The app looks at the size of a followed file and at the time of its last
-/// change every `POLL_EVERY`, and sends the event `file-changed` when either
-/// is another one. The interface then asks `file_follow` what happened to the
-/// file.
+/// false, stops following it (see `Session::follow_file`). The event
+/// `file-changed` says that a followed file changed. The interface then asks
+/// `file_follow` what happened to the file.
 #[tauri::command]
 async fn file_watch(
     rel_path: String,
     on: bool,
     window: WebviewWindow,
 ) -> Result<()> {
-    off_main(window, move |app, _, win| {
-        let workspace = win.workspace()?;
-        let mut followed = win
-            .followed
-            .lock()
-            .expect("the followed files lock is not poisoned");
-        followed.retain(|(of, _)| *of != rel_path);
-        if on {
-            let path = workspace.resolve(&rel_path)?;
-            let named = rel_path.clone();
-            let emitter = app.clone();
-            let label = win.label.clone();
-            let poll = FilePoll::start(path, POLL_EVERY, move |seen| {
-                let changed = FileChanged {
-                    rel_path: named.clone(),
-                    gone: seen == Seen::Gone,
-                };
-                windows::tell(&emitter, &label, "file-changed", changed);
-            });
-            followed.push((rel_path, poll));
-            if followed.len() > LOGS_ON_SCREEN {
-                followed.remove(0);
-            }
-        }
-        let on_screen: Vec<&str> =
-            followed.iter().map(|(of, _)| of.as_str()).collect();
-        workspace.pin_lines(&on_screen)
+    off_main(window, move |_, _, win| {
+        win.session.follow_file(rel_path, on)
     })
     .await
 }
@@ -620,8 +494,13 @@ async fn file_copy(
     window: WebviewWindow,
 ) -> Result<u64> {
     let clipboard = app.clone();
-    off_thread(window, move |workspace| {
-        let text = workspace.read_whole_text(&rel_path)?;
+    let win = windows::of(&window)?;
+    let there = remote::file_text(&win, &rel_path).await?;
+    off_main(window, move |_, _, win| {
+        let text = match there {
+            Some(text) => text,
+            None => win.workspace()?.read_whole_text(&rel_path)?,
+        };
         let bytes = text.len() as u64;
         clipboard.clipboard().write_text(text).map_err(|error| {
             let megabytes = bytes as f64 / (1024.0 * 1024.0);
@@ -668,16 +547,6 @@ async fn files_named(
     off_thread(window, move |workspace| Ok(workspace.files_named(&names))).await
 }
 
-/// What the event `fs-changed` carries: one report of changes on disk, and
-/// whether one of the changed files is a file git does not ignore. The
-/// interface asks git for the changed files again only for such a report.
-#[derive(Clone, serde::Serialize)]
-struct FsChanged {
-    #[serde(flatten)]
-    changes: codjiva_core::watch::Changes,
-    git: bool,
-}
-
 /// Replaces the set of folders watched for changes. The interface sends the
 /// folders that are expanded in the file tree, and the folders of the
 /// source files of the artifacts on screen. `""` is the workspace root.
@@ -685,17 +554,7 @@ struct FsChanged {
 /// names in every added folder are read.
 #[tauri::command(async)]
 fn watch_dirs(dirs: Vec<String>, window: WebviewWindow) -> Result<()> {
-    let win = windows::of(&window)?;
-    win.workspace()?;
-    if let Some(watcher) = win
-        .watcher
-        .lock()
-        .expect("the watcher lock is not poisoned")
-        .as_mut()
-    {
-        watcher.set(&dirs);
-    }
-    Ok(())
+    windows::of(&window)?.session.watch_dirs(&dirs)
 }
 
 #[tauri::command]
@@ -744,11 +603,9 @@ async fn settings_set(
     window: WebviewWindow,
 ) -> Result<Settings> {
     off_main(window, move |app, state, win| {
-        settings.save(&state.config_dir)?;
-        *state
-            .settings
-            .write()
-            .expect("the settings lock is not poisoned") = settings.clone();
+        settings.save(&state.shared.config_dir)?;
+        state.shared.set_settings(settings.clone());
+        remote::settings_changed(app);
         // The layout is kept with the window in `windows.json`, so that
         // the next start gives each window its own layout again.
         if win.set_layout(&settings.layout) {
@@ -801,14 +658,10 @@ async fn open_external(
     window: WebviewWindow,
 ) -> Result<()> {
     off_main(window, move |_, state, win| {
+        win.must_be_here("open a file in another editor")?;
         let ws = win.workspace()?;
         let file = ws.resolve(&rel_path)?;
-        let template = state
-            .settings
-            .read()
-            .expect("the settings lock is not poisoned")
-            .external_editor_command
-            .clone();
+        let template = state.settings().external_editor_command;
         let parts: Vec<String> = split_command(&template)
             .into_iter()
             .map(|part| {
@@ -845,6 +698,7 @@ async fn open_external(
 #[tauri::command]
 async fn reveal(rel_path: String, window: WebviewWindow) -> Result<()> {
     off_main(window, move |app, _, win| {
+        win.must_be_here("show an item in the file manager")?;
         let path = win.workspace()?.resolve(&rel_path)?;
         app.opener().reveal_item_in_dir(path).map_err(|e| {
             AppError::new(
@@ -871,20 +725,6 @@ async fn file_create(
         .await
 }
 
-/// What `entry_move` answers with.
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Moved {
-    /// The path the file or folder has now.
-    path: String,
-    /// The artifacts and discussions that name that path now.
-    followed: Relocated,
-    /// Why the artifacts and discussions still name the old path, when
-    /// writing the new path into them failed. The file or folder itself
-    /// has moved in that case too.
-    problem: Option<String>,
-}
-
 /// Moves a file or folder of the workspace into another folder of the
 /// workspace, on a thread of its own. `to_dir` is empty for the workspace
 /// folder itself. Nothing is overwritten (see `Workspace::move_entry`).
@@ -896,18 +736,8 @@ async fn entry_move(
     to_dir: String,
     window: WebviewWindow,
 ) -> Result<Moved> {
-    off_thread(window, move |workspace| {
-        let path = workspace.move_entry(&rel_path, &to_dir)?;
-        let (followed, problem) =
-            match relocate::relocate(&workspace, &rel_path, &path) {
-                Ok(followed) => (followed, None),
-                Err(error) => (Relocated::default(), Some(error.message)),
-            };
-        Ok(Moved {
-            path,
-            followed,
-            problem,
-        })
+    off_main(window, move |_, _, win| {
+        win.session.move_entry(&rel_path, &to_dir)
     })
     .await
 }
@@ -917,48 +747,14 @@ async fn entry_move(
 /// it. The user can take it out of the trash again.
 #[tauri::command]
 async fn entry_trash(rel_path: String, window: WebviewWindow) -> Result<()> {
-    off_thread(window, move |workspace| {
-        to_trash(workspace.removable(&rel_path)?)
-    })
-    .await
-}
-
-/// Moves the file or folder at `path` to the trash of the operating system.
-///
-/// The work is done on a new thread, and this function waits for it. On
-/// Windows the trash is reached through COM, which a thread sets up once
-/// in one of two modes. A new thread has no mode yet, so the mode the
-/// `trash` crate asks for is always accepted.
-///
-/// On macOS the file manager of the system moves the item
-/// (`NSFileManager`), and the Finder is not asked. Asking the Finder would
-/// make macOS ask the user to let Codjiva control the Finder.
-fn to_trash(path: std::path::PathBuf) -> Result<()> {
-    let failed = |detail: String| {
-        AppError::new("trash_failed", "Could not move that to the Trash.")
-            .with_detail(detail)
-    };
-    let moved = std::thread::spawn(move || {
-        #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
-        let mut trash = trash::TrashContext::default();
-        #[cfg(target_os = "macos")]
-        {
-            use trash::macos::{DeleteMethod, TrashContextExtMacos};
-            trash.set_delete_method(DeleteMethod::NsFileManager);
-        }
-        trash.delete(&path)
-    })
-    .join();
-    match moved {
-        Ok(Ok(())) => Ok(()),
-        Ok(Err(error)) => Err(failed(error.to_string())),
-        Err(_) => Err(failed("The thread that moves it stopped.".into())),
-    }
+    off_main(window, move |_, _, win| win.session.trash(&rel_path)).await
 }
 
 pub fn run() {
     let config_dir = settings::config_dir();
     let loaded = Settings::load(&config_dir).unwrap_or_default();
+    let jobs = jobs::JobState::default();
+    let shared = Shared::new(config_dir, loaded, jobs.api_agents());
     let mut builder = tauri::Builder::default();
     // A second start of the app is passed on to the app that is running,
     // and its process ends. The plugin that does this is added before
@@ -1007,12 +803,11 @@ pub fn run() {
             _ => {}
         })
         .manage(AppState {
-            syntaxes: SyntaxStore::new(&config_dir),
+            shared,
             syntax_watcher: Mutex::new(None),
-            config_dir,
             windows: windows::Windows::default(),
-            settings: RwLock::new(loaded),
-            jobs: jobs::JobState::default(),
+            jobs,
+            remotes: remote::Remotes::default(),
         })
         .register_asynchronous_uri_scheme_protocol(
             names::SCHEME,
@@ -1149,6 +944,12 @@ pub fn run() {
             threads::thread_delete,
             threads::scope_for_selection,
             threads::artifact_rebuild,
+            remote::remote_machines,
+            remote::remote_folders,
+            remote::remote_dismiss,
+            remote::remote_reconnect,
+            remote::remote_answer,
+            remote::remote_call,
             logs::syntax_list,
             logs::syntax_text,
             logs::log_unpack,

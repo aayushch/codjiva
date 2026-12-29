@@ -2,9 +2,9 @@
   import { untrack } from 'svelte';
   import { agoOf, dateOf } from '$lib/blame';
   import { matchingCommits, shortHash } from '$lib/changes';
-  import Icon from './Icon.svelte';
   import { app, rowHeight } from '$lib/state/app.svelte';
   import { changes } from '$lib/state/changes.svelte';
+  import RowAbout from './RowAbout.svelte';
 
   // The list of the commits of the current branch, in the Commits tab of
   // the sidebar (see lib/state/changes.svelte.ts). App.svelte renders it
@@ -19,11 +19,7 @@
   //
   // While the pointer is over a row, a box beside the sidebar shows the
   // whole first line of the message, the author, the day and the time, and
-  // the full hash. It appears at once. The pointer can be moved from the
-  // row into the box: the box stays for `ABOUT_STAYS` milliseconds after
-  // the pointer left the row, and for as long as the pointer is over the
-  // box. In the box the text can be selected, and a button copies the
-  // hash.
+  // the full hash with a button that copies it (RowAbout.svelte).
   //
   // When the workspace is a folder inside the repository, git lists only
   // the commits that changed something in that folder.
@@ -75,6 +71,8 @@
   let height = $state(600);
   // The position in `rows` of the row the arrow keys move from.
   let cursor = $state(0);
+  // The box that describes the row the pointer is over.
+  let about: ReturnType<typeof RowAbout> | undefined = $state();
 
   // The rows of the list. A null stands for the row of the changes that
   // are not committed.
@@ -193,53 +191,24 @@
     reveal(next);
   }
 
-  // The row the pointer is over, and where the box about it is on screen,
-  // in pixels of the window. Null while the pointer is over no row. The box
-  // is placed by the window and not by the sidebar, because the sidebar
-  // cuts off what is wider than itself.
-  let about = $state<{ index: number; left: number; top: number } | null>(null);
-  // How long the box stays after the pointer left the row or the box, in
-  // milliseconds. It is the time the pointer has to cross from one to the
-  // other.
-  const ABOUT_STAYS = 200;
-  let aboutTimer: ReturnType<typeof setTimeout> | undefined;
-  // Removes the box after `ABOUT_STAYS` milliseconds, unless `keepAbout`
-  // or `showAbout` is called before that.
-  function hideAboutSoon() {
-    clearTimeout(aboutTimer);
-    aboutTimer = setTimeout(() => (about = null), ABOUT_STAYS);
-  }
-  const keepAbout = () => clearTimeout(aboutTimer);
-  // Removes the box at once.
-  function hideAbout() {
-    clearTimeout(aboutTimer);
-    about = null;
-  }
-  // True for a moment after the hash was copied, while its button shows a
-  // tick.
-  let copied = $state(false);
-  function copyHash(commit: string) {
-    navigator.clipboard
-      .writeText(commit)
-      .then(() => {
-        copied = true;
-        setTimeout(() => (copied = false), 1200);
-      })
-      .catch((error) => app.fail(error));
-  }
-  // Shows the box for the row at `index`, to the right of the element
-  // `row` and level with it. Near the bottom of the window the box is moved
-  // up, so that it stays inside the window.
-  function showAbout(index: number, row: HTMLElement) {
-    clearTimeout(aboutTimer);
-    const at = row.getBoundingClientRect();
-    about = {
-      index,
-      left: at.right + 6,
-      top: Math.max(8, Math.min(at.top, window.innerHeight - 120)),
+  // What the box beside the sidebar says about the row at `index`, or
+  // undefined when the list has no row there.
+  function describe(index: number) {
+    const row = rows[index];
+    if (row === undefined) return undefined;
+    if (row === null)
+      return {
+        title: 'Uncommitted changes',
+        notes: ['The files with changes that are not committed'],
+      };
+    const notes = [`${row.author} · ${dateOf(row.time)}`];
+    if (row.merge) notes.unshift('A merge commit');
+    return {
+      title: row.summary || shortHash(row.commit),
+      notes,
+      commit: row.commit,
     };
   }
-  const aboutRow = $derived(about ? rows[about.index] : undefined);
 
   const pending = $derived(app.gitEntries.length);
   const now = () => Math.floor(Date.now() / 1000);
@@ -254,7 +223,7 @@
   onscroll={() => {
     scrollTop = viewport!.scrollTop;
     changes.commitsTop = scrollTop;
-    hideAbout();
+    about?.hide();
   }}
   onkeydown={onKey}
 >
@@ -289,8 +258,8 @@
           aria-selected={selected}
           tabindex="-1"
           onclick={() => activate(index)}
-          onmouseenter={(event) => showAbout(index, event.currentTarget)}
-          onmouseleave={hideAboutSoon}
+          onmouseenter={(event) => about?.show(index, event.currentTarget)}
+          onmouseleave={() => about?.hideSoon()}
         >
           {#if row}
             <span class="log-title"
@@ -317,34 +286,4 @@
     </div>
   </div>
 </div>
-{#if about && aboutRow !== undefined}
-  <div
-    class="changes-whole reach"
-    role="tooltip"
-    style:left="{about.left}px"
-    style:top="{about.top}px"
-    style:max-width="460px"
-    onmouseenter={keepAbout}
-    onmouseleave={hideAboutSoon}
-  >
-    {#if aboutRow}
-      {@const commit = aboutRow.commit}
-      <b>{aboutRow.summary || shortHash(commit)}</b>
-      {#if aboutRow.merge}<p class="muted">A merge commit</p>{/if}
-      <p class="muted">{aboutRow.author} · {dateOf(aboutRow.time)}</p>
-      <p class="muted hash">
-        <code>{commit}</code>
-        <button
-          class="tb-btn"
-          aria-label="Copy the hash of the commit"
-          title={copied ? 'Copied' : 'Copy the hash'}
-          onclick={() => copyHash(commit)}
-          ><Icon name={copied ? 'check' : 'copy'} size={13} /></button
-        >
-      </p>
-    {:else}
-      <b>Uncommitted changes</b>
-      <p class="muted">The files with changes that are not committed</p>
-    {/if}
-  </div>
-{/if}
+<RowAbout bind:this={about} {describe} />

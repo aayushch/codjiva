@@ -1,6 +1,7 @@
 //! App-wide settings and the list of recently opened workspaces. Both are small
 //! JSON files in the operating system's configuration folder for the app.
 
+use crate::address::Address;
 use crate::error::Result;
 use crate::names::{APPLICATION, ORGANISATION, QUALIFIER};
 use crate::util;
@@ -289,6 +290,9 @@ pub struct Settings {
     /// reports has only build problems or exceptions, because such a report
     /// cannot list the layout problems yet.
     pub max_fix_iterations: u32,
+    /// How many hours terminals, commands and jobs go on on a remote machine
+    /// after the connection to it was lost. With 0 they end at once.
+    pub remote_keep_hours: u32,
     /// Whether a command-line agent may load the user's own setup for it:
     /// instruction files such as CLAUDE.md, skills, plugins and hooks. With
     /// false, which is the default, an agent whose definition has `plainArgs`
@@ -377,6 +381,7 @@ impl Default for Settings {
             api_base_urls: BTreeMap::new(),
             agent_paths: BTreeMap::new(),
             max_fix_iterations: 3,
+            remote_keep_hours: 3,
             agent_customizations: false,
             film_length: FilmLength::Standard,
             sound_on_by_default: false,
@@ -430,16 +435,20 @@ pub struct RecentWorkspace {
     pub opened_at: String,
 }
 
+/// False for a folder of the user's own disk that is gone. A folder on a
+/// remote machine is taken to be there, because only that machine knows.
+fn may_exist(folder: &str) -> bool {
+    Address::parse(folder).is_some() || Path::new(folder).is_dir()
+}
+
 /// The recently opened workspaces, most recent first. Folders that no longer
-/// exist are left out.
+/// exist are left out (see `may_exist`).
 pub fn recent_workspaces(dir: &Path) -> Vec<RecentWorkspace> {
     let list: Vec<RecentWorkspace> = util::read_json(&dir.join("recents.json"))
         .ok()
         .flatten()
         .unwrap_or_default();
-    list.into_iter()
-        .filter(|r| Path::new(&r.path).is_dir())
-        .collect()
+    list.into_iter().filter(|r| may_exist(&r.path)).collect()
 }
 
 /// Puts a workspace at the top of the recent list.
@@ -493,7 +502,7 @@ pub fn saved_windows(dir: &Path, layout: &Layout) -> Vec<SavedWindow> {
     let mut windows: Vec<SavedWindow> = Vec::new();
     for window in kept {
         let known = windows.iter().any(|w| w.folder == window.folder);
-        if !known && Path::new(&window.folder).is_dir() {
+        if !known && may_exist(&window.folder) {
             windows.push(window);
         }
     }
@@ -644,6 +653,24 @@ pub fn remember_session(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folder_on_a_remote_machine_stays_in_the_lists() {
+        let config = tempfile::tempdir().unwrap();
+        let there = "ssh://build/srv/shop";
+        remember_workspace(config.path(), there, "shop").unwrap();
+        remember_workspace(config.path(), "/no/such/folder", "gone").unwrap();
+        let recent = recent_workspaces(config.path());
+        assert_eq!(recent.len(), 1);
+        assert_eq!(recent[0].path, there);
+        let window = SavedWindow {
+            folder: there.into(),
+            layout: Layout::default(),
+        };
+        remember_windows(config.path(), std::slice::from_ref(&window)).unwrap();
+        let saved = saved_windows(config.path(), &Layout::default());
+        assert_eq!(saved, [window]);
+    }
 
     #[test]
     fn a_session_is_kept_per_workspace_and_dropped_with_its_recent_entry() {

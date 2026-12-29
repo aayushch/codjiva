@@ -6569,7 +6569,7 @@ check(
   (await page.locator('.dialog.settings [role=tab]').allTextContents()).join(
     ', ',
   ) ===
-    'Agent, API keys, Jobs, Films, Companion files, Source code, Language servers, Formatters, Log syntax, Appearance, Keyboard shortcuts, Experimental, Updates' &&
+    'Agent, API keys, Jobs, Films, Companion files, Source code, Language servers, Formatters, Log syntax, Appearance, Remote folders, Keyboard shortcuts, Experimental, Updates' &&
     (await page.locator('.pane h3').textContent()) === 'Agent',
   'Settings is divided into sections and opens on the first',
 );
@@ -6950,7 +6950,7 @@ await page.reload();
 check(
   (await page.locator('.welcome .actions .btn').allTextContents())
     .map((label) => label.trim())
-    .join(' | ') === 'Open folder…',
+    .join(' | ') === 'Open folder… | Open remote folder…',
   'the welcome screen offers to open a folder and no example',
   (await page.locator('.welcome .actions .btn').allTextContents()).join(' | '),
 );
@@ -12885,6 +12885,77 @@ check(
   );
   await shot('12w-branches-tab');
 
+  // While the pointer is over a branch, a box of the app describes it. The
+  // pointer can be moved into the box, where a button copies the hash.
+  await branchRow('fix/batch-limit').hover();
+  const branchAbout = page.locator('.changes-whole');
+  await branchAbout.waitFor();
+  const branchAboutText = await branchAbout.innerText();
+  const branchNativeTip =
+    await branchRow('fix/batch-limit').getAttribute('title');
+  await shot('12w-branch-about');
+  await branchAbout.locator('code').hover();
+  await page.waitForTimeout(400);
+  const branchAboutStays = (await branchAbout.count()) === 1;
+  await page.evaluate(() => {
+    navigator.clipboard.writeText = async (text) => {
+      window.__copied = text;
+    };
+  });
+  await branchAbout
+    .getByRole('button', { name: 'Copy the hash of the commit' })
+    .click();
+  const branchHash = await page.evaluate(() => window.__copied);
+  await page.mouse.move(700, 500);
+  await branchAbout.waitFor({ state: 'detached' });
+  check(
+    branchAboutText.startsWith('fix/batch-limit') &&
+      branchAboutText.includes('Limit the batch') &&
+      branchAboutText.includes('Ada Writer') &&
+      branchAboutText.includes('b2'.padEnd(40, '0')) &&
+      branchNativeTip === null &&
+      branchAboutStays &&
+      branchHash === 'b2'.padEnd(40, '0'),
+    'a box with everything about a branch is shown while the pointer is over its row, and a button in it copies the hash',
+    `${branchAboutText} / ${branchNativeTip} / ${branchAboutStays} / ${branchHash}`,
+  );
+
+  // The box is gone while the menu of a branch is open, also when the
+  // pointer moves to another row.
+  await branchRow('fix/batch-limit').hover();
+  await branchAbout.waitFor();
+  await branchRow('fix/batch-limit').click({ button: 'right' });
+  await page.locator('.menu').waitFor();
+  const aboutUnderMenu = await branchAbout.count();
+  await branchRow('main').hover();
+  const aboutOfOtherRow = await branchAbout.count();
+  await page.keyboard.press('Escape');
+  await page.locator('.menu').waitFor({ state: 'detached' });
+  check(
+    aboutUnderMenu === 0 && aboutOfOtherRow === 0,
+    'the box about a branch is not shown while the menu of a branch is open',
+    `${aboutUnderMenu} / ${aboutOfOtherRow}`,
+  );
+
+  // In a window that ends just below the last branch, the box about that
+  // branch is moved up until all of it is in the window.
+  const lastBranch = await branchRows.nth(4).boundingBox();
+  const windowSize = page.viewportSize();
+  const shortHeight = Math.ceil(lastBranch.y + lastBranch.height + 4);
+  await page.setViewportSize({ width: windowSize.width, height: shortHeight });
+  await page.mouse.move(700, 100);
+  await branchRows.nth(4).hover();
+  await branchAbout.waitFor();
+  const lowBox = await branchAbout.boundingBox();
+  await page.mouse.move(700, 100);
+  await branchAbout.waitFor({ state: 'detached' });
+  await page.setViewportSize(windowSize);
+  check(
+    lowBox.y >= 0 && lowBox.y + lowBox.height <= shortHeight,
+    'the box about a branch low in the window stays inside the window',
+    `${lowBox.y} + ${lowBox.height} of ${shortHeight}`,
+  );
+
   // The search box cuts the list down to the branches that hold the
   // words, in their name or in the name of the author of their newest
   // commit.
@@ -12968,9 +13039,36 @@ check(
   const rowWithWord = await branchRow('main').evaluate(
     (row) => row.getBoundingClientRect().height,
   );
-  await branchRow('main')
-    .getByRole('button', { name: 'Do not compare with this branch' })
-    .click();
+  const unpickButton = branchRow('main').getByRole('button', {
+    name: 'Do not compare with this branch',
+  });
+  // While the pointer is over the cross, the app's own label is above it,
+  // and the box about the row is not shown. The box is back when the
+  // pointer moves from the cross to the rest of the row.
+  await unpickButton.hover();
+  const unpickLabel = page.locator('.job-tip');
+  await unpickLabel.waitFor();
+  const labelBox = await unpickLabel.boundingBox();
+  const crossBox = await unpickButton.boundingBox();
+  const unpickTip = {
+    text: (await unpickLabel.innerText()).trim(),
+    above: labelBox.y + labelBox.height <= crossBox.y,
+    boxes: await branchAbout.count(),
+    title: await unpickButton.getAttribute('title'),
+  };
+  await branchRow('main').locator('.log-detail').hover();
+  await branchAbout.waitFor();
+  const labelsOnRow = await unpickLabel.count();
+  check(
+    unpickTip.text === 'Do not compare with this branch' &&
+      unpickTip.above &&
+      unpickTip.boxes === 0 &&
+      unpickTip.title === null &&
+      labelsOnRow === 0,
+    'the cross after the word "compare" shows the app\'s own label in place of the box about the branch',
+    `${JSON.stringify(unpickTip)} / ${labelsOnRow}`,
+  );
+  await unpickButton.click();
   await branchRow('main')
     .locator('.log-merge.picked')
     .waitFor({ state: 'detached' });
@@ -13066,6 +13164,28 @@ check(
       footOrder.requestBeforeCount,
     'the swap button is directly after the names of the two branches',
     JSON.stringify(footOrder),
+  );
+  // While the pointer is over the names, a box of the app above the foot has
+  // both names and says which commits are compared.
+  const footWhat = page.locator('.changes-foot .changes-what');
+  await footWhat.hover();
+  const footAbout = page.locator('.changes-whole');
+  await footAbout.waitFor();
+  const footAboutText = (await footAbout.innerText()).replace(/\s+/g, ' ');
+  const footAboutBox = await footAbout.boundingBox();
+  const footWhatBox = await footWhat.boundingBox();
+  const footNativeTip = await footWhat.getAttribute('title');
+  await shot('12x-compared-about');
+  await page.mouse.move(700, 400);
+  await footAbout.waitFor({ state: 'detached' });
+  check(
+    footAboutText.trim() ===
+      'main → fix/batch-limit main at b100000 compared with fix/batch-limit at b200000' &&
+      footAboutBox.y >= 0 &&
+      footAboutBox.y + footAboutBox.height <= footWhatBox.y &&
+      footNativeTip === null,
+    'a box above the foot of a comparison has the names of the two branches and the commits that are compared',
+    `${footAboutText} / ${JSON.stringify(footAboutBox)} / ${footNativeTip}`,
   );
   // The two buttons have the app's own label, which is drawn above the
   // button and inside the window, and not the tooltip of the system.
@@ -18152,6 +18272,146 @@ const words = async (locator) =>
   check(
     (await page.locator('.menu').count()) === 0,
     'a right-click on empty space of a log opens no menu',
+  );
+}
+
+// ---- folders on remote machines
+{
+  await page.evaluate(() => sessionStorage.removeItem('mockLastWorkspace'));
+  await page.goto(base);
+  const openRemote = page.getByRole('button', { name: 'Open remote folder…' });
+  await openRemote.click();
+  const dialog = page.locator('.dialog.remote');
+  const rows = dialog.locator('.remote-row .name');
+  await rows.nth(1).waitFor();
+  const machineNames = (await rows.allTextContents()).join('|');
+  await shot('20-remote-machines');
+  await dialog.getByLabel('Machine').fill('LAB');
+  const fitting = (await rows.allTextContents()).join('|');
+  await rows.first().click();
+  await dialog.locator('.warn-box').waitFor();
+  const refused = await dialog.locator('.warn-box').innerText();
+  check(
+    machineNames === 'build-server|lab' &&
+      fitting === 'lab' &&
+      refused.includes('Operation timed out') &&
+      (await dialog.getByLabel('Machine').count()) === 1,
+    'the dialog lists the machines of the ssh config, and says why one cannot be reached',
+    `${machineNames} / ${fitting} / ${refused}`,
+  );
+
+  // `ssh` asks for a password. A wrong one goes back to the machines.
+  const question = page.locator('.remote-question-scrim');
+  const connect = async (password) => {
+    await page.evaluate(() => (window.__mockRemoteAsks = true));
+    await dialog.getByLabel('Machine').fill('build-server');
+    await page.keyboard.press('Enter');
+    await question.waitFor();
+    await question.getByLabel('Answer').fill(password);
+    await page.keyboard.press('Enter');
+    await question.waitFor({ state: 'detached' });
+  };
+  await connect('wrong');
+  await dialog.getByText('Permission denied').waitFor();
+  await connect('sesame');
+  const path = dialog.getByLabel('Path');
+  await path.waitFor();
+  await shot('20-remote-folders');
+  const home = `${await path.inputValue()}: ${(await rows.allTextContents()).join('|')}`;
+  // A folder with many folders gets its rows in steps.
+  await path.fill('/srv');
+  await dialog.getByRole('button', { name: 'Go to this path' }).click();
+  await rows.filter({ hasText: 'site-0' }).first().waitFor();
+  const firstRows = await rows.count();
+  await dialog.locator('.remote-list').evaluate((list) => {
+    list.scrollTop = list.scrollHeight;
+  });
+  await page.waitForFunction(
+    (before) => document.querySelectorAll('.remote-row').length > before,
+    firstRows,
+  );
+  const moreRows = await rows.count();
+  await path.fill('/no/such');
+  await page.keyboard.press('Enter');
+  await dialog.getByText('Could not open that folder.').waitFor();
+  await path.fill('/home/ada');
+  await page.keyboard.press('Enter');
+  await rows.filter({ hasText: /^shop$/ }).click();
+  await rows.filter({ hasText: /^internal$/ }).waitFor();
+  check(
+    home === '/home/ada: ..|notes|shop|.config' &&
+      firstRows === 101 &&
+      moreRows > firstRows,
+    'a password is asked for, and folders of the remote machine are listed',
+    `${home} / ${firstRows}, ${moreRows}`,
+  );
+  await dialog.getByRole('button', { name: 'Open', exact: true }).click();
+  const machine = page.locator('.title-machine');
+  await machine.waitFor();
+  const bar = page.locator('.remote-bar');
+  check(
+    (await machine.innerText()).trim() === 'build-server' &&
+      (await page.locator('.titlebar .ws').innerText()) === 'shop' &&
+      (await bar.count()) === 0 &&
+      (await page.evaluate(() => window.__mockDismissed ?? [])).join() === '',
+    'a remote folder opens with the name of its machine in the title bar',
+    await machine.innerText(),
+  );
+
+  // The bar about the connection has a row of its own and covers nothing.
+  const status = (state) =>
+    page.evaluate((state) => window.__mockRemoteStatus(state), state);
+  const topOfTree = () =>
+    page
+      .locator('.sidebar')
+      .evaluate((side) => side.getBoundingClientRect().top);
+  const before = await topOfTree();
+  await status({ state: 'reconnecting' });
+  await bar.waitFor();
+  const waiting = await bar.innerText();
+  const barBox = await bar.boundingBox();
+  const pushed = (await topOfTree()) - before;
+  await shot('20-remote-reconnecting');
+  await status({ state: 'needsUser', why: 'Permission denied (publickey).' });
+  const needs = await bar.innerText();
+  await shot('20-remote-needs-user');
+  await bar.getByRole('button', { name: 'Connect' }).click();
+  await bar.waitFor({ state: 'detached' });
+  check(
+    waiting.includes('Reconnecting to build-server') &&
+      barBox.height === 28 &&
+      pushed === 28 &&
+      needs.includes('Permission denied') &&
+      (await topOfTree()) === before,
+    'a thin bar says what happens to the connection, and its button connects again',
+    `${waiting} / ${barBox.height}, ${pushed} / ${needs}`,
+  );
+  await status({ state: 'ended', why: 'It was started again.' });
+  await bar.getByRole('button', { name: 'Open the folder again' }).click();
+  await bar.waitFor({ state: 'detached' });
+  await status({ state: 'connected', survives: false });
+  const note = await bar.innerText();
+  await bar.getByRole('button', { name: 'Hide this note' }).click();
+  check(
+    note.includes('enable-linger') &&
+      (await bar.count()) === 0 &&
+      (await machine.count()) === 1,
+    'a folder whose machine lost everything is opened again, and a machine that keeps nothing is named',
+    note,
+  );
+
+  // Another program on this computer cannot open a file of that machine.
+  await page.locator('.tree .row', { hasText: 'go.mod' }).first().click();
+  await page.locator('.file-tab').first().click({ button: 'right' });
+  await page.locator('.menu').waitFor();
+  const fileMenu = await page.locator('.menu').innerText();
+  await page.keyboard.press('Escape');
+  check(
+    fileMenu.includes('Copy path') &&
+      !fileMenu.includes('Reveal') &&
+      !fileMenu.includes('external editor'),
+    'the menu of a remote file has no commands that need it on this computer',
+    fileMenu,
   );
 }
 

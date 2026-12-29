@@ -88,6 +88,7 @@ import { formats } from './format.svelte';
 import { lsp } from './lsp.svelte';
 import type { LargeEdit } from './large-edit.svelte';
 import { Pane, type Origin } from './pane.svelte';
+import { remote } from './remote.svelte';
 import { search } from './search.svelte';
 import { terminals } from './terminals.svelte';
 import { watches } from './watches.svelte';
@@ -143,6 +144,7 @@ export type Dialog =
   | 'outline'
   | 'compose'
   | 'newfile'
+  | 'remote'
   | 'prompt';
 // A question with a few answers, which PromptDialog.svelte shows (see
 // `AppState.choose`). `id` of the answer the user picked is what `choose`
@@ -1094,6 +1096,8 @@ class AppState {
         this.validateQueue.push(request);
       });
       await api.onMenuOpenFolder(() => this.pickAndOpen());
+      await api.onMenuOpenRemote(() => (this.dialog = 'remote'));
+      await remote.init();
       await api.onUnsavedAsked((ask) => void this.unsavedAsked(ask));
       await api.onSettingsChanged((next) => void this.settingsChanged(next));
       await api.onSyntaxChanged(() => void this.loadSyntaxes());
@@ -1129,6 +1133,47 @@ class AppState {
       this.fail(error);
     }
     this.agentsLoaded = true;
+  }
+
+  // Forgets the agents of the machine that had the folder before, and looks
+  // for the ones of the machine that has the folder now.
+  private lookForAgentsAnew(): Promise<void> {
+    this.agents = [];
+    this.agentsLoaded = false;
+    return this.loadAgents();
+  }
+
+  // Reads everything again that can have changed on a remote machine while
+  // there was no connection to it: the folders of the file tree, the files
+  // on screen, git, the artifacts and the watches of logs.
+  lookAgain() {
+    if (!this.workspace) return;
+    const paths = this.openFiles.map((file) => file.path);
+    for (const pane of this.panes) if (pane.selected) paths.push(pane.selected);
+    this.onFsChanged({
+      dirs: Object.keys(this.children),
+      paths,
+      entriesChanged: true,
+      git: true,
+    });
+    void this.reloadArtifacts();
+    void watches.load();
+  }
+
+  // Opens the folder of the remote machine again after what ran there is
+  // gone. The file tabs stay, and so do the changes that are not saved. The
+  // terminals are gone with the machine's side of them.
+  async openRemoteAgain() {
+    const address = this.workspace?.address;
+    if (!address) return;
+    this.workspace = await api.workspaceOpen(address);
+    remote.opened(this.workspace);
+    terminals.reset();
+    void lsp.reset(true);
+    void formats.reset(true);
+    await api.logFilesSet(Object.keys(this.logFiles)).catch(() => {});
+    await this.syncWatched();
+    this.lookAgain();
   }
 
   // The read of the artifacts that is under way, or null when none is.
@@ -2671,8 +2716,10 @@ class AppState {
   // The question offers every file that has the same name and content as
   // the file had when the artifact was made (`api.artifactFileCandidates`),
   // and a button that lets the user choose the file in a dialog of the
-  // operating system. The artifacts and the discussions of the old path
-  // then get the chosen path (`api.artifactLocate`).
+  // operating system. That dialog shows only this computer, so the button is
+  // left out for a folder on a remote machine. The artifacts and the
+  // discussions of the old path then get the chosen path
+  // (`api.artifactLocate`).
   async locateFileOf(artifact: ArtifactSummary) {
     const gone = artifact.scope?.path ?? artifact.subject[0];
     const isFolder = gone.endsWith('/');
@@ -2687,22 +2734,24 @@ class AppState {
     let text = `“${artifact.title}” was made of ${gone}. If that ${what} was moved or renamed, choose where it is now. Its blueprints, films and discussions then belong to the ${what} you choose.`;
     if (candidates.length)
       text += ' A file with the same name and content is offered below.';
+    const answers: Prompt['answers'] = [{ id: 'cancel', label: 'Cancel' }];
+    if (!this.workspace?.machine)
+      answers.push({
+        id: 'pick',
+        label: `Choose ${what}…`,
+        primary: candidates.length === 0,
+      });
+    candidates.forEach((path, index) =>
+      answers.push({
+        id: `use:${path}`,
+        label: `Use ${path}`,
+        primary: index === 0,
+      }),
+    );
     const answer = await this.choose({
       title: `${nameOf(gone)} is no longer there`,
       text,
-      answers: [
-        { id: 'cancel', label: 'Cancel' },
-        {
-          id: 'pick',
-          label: `Choose ${what}…`,
-          primary: candidates.length === 0,
-        },
-        ...candidates.map((path, index) => ({
-          id: `use:${path}`,
-          label: `Use ${path}`,
-          primary: index === 0,
-        })),
-      ],
+      answers,
     });
     if (answer === 'cancel') return;
     let to: string | null;
@@ -3914,7 +3963,12 @@ class AppState {
       if (await api.workspaceFocus(path)) return;
       if (!(await this.settleUnsaved([...edits.unsaved]))) return;
       edits.closeAll();
+      const machineBefore = this.workspace?.machine;
       const info = await api.workspaceOpen(path);
+      remote.opened(info);
+      // The agents are the ones of the machine that has the folder.
+      if (info.machine !== machineBefore && !this.starting)
+        void this.lookForAgentsAnew();
       void watches.load();
       this.children = {};
       this.expanded = {};
@@ -3975,7 +4029,10 @@ class AppState {
   async closeWorkspace() {
     if (!(await this.settleUnsaved([...edits.unsaved]))) return;
     edits.closeAll();
+    const wasRemote = this.workspace?.machine != null;
     await api.workspaceClose();
+    remote.closed();
+    if (wasRemote) void this.lookForAgentsAnew();
     watches.clear();
     terminals.reset();
     void lsp.reset(false);

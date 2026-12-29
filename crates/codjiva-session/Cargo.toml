@@ -1,0 +1,19 @@
+[package]
+name = "codjiva-session"
+description = "What runs for one open folder, for the app and for the program on a remote machine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+# Without `os-keys`, so that the program for remote machines can be built
+# without the library for the credential store. The app turns it on.
+codjiva-core = { path = "../codjiva-core", default-features = false }
+serde.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+trash = { version = "5.4", default-features = false, features = ["coinit_apartmentthreaded", "freedesktop"] }
+
+[dev-dependencies]
+tempfile.workspace = true

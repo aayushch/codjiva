@@ -52,11 +52,26 @@ a Svelte file may be wider than 80 columns; `scripts/line-width.mjs` lists the c
 | `crates/codjiva-build/` | Turns an agent's source files into one HTML page, after checking them. |
 | `crates/codjiva-core/` | Workspaces, agents, jobs, artifacts and the write guard. No user interface. |
 | `crates/codjiva-nav/` | Code navigation for the Source view: where a name is defined and where it is used. |
+| `crates/codjiva-session/` | One open folder with everything that runs for it. The app and the helper both use it. |
+| `crates/codjiva-remote/` | The connection to a remote machine: ssh, messages that survive a lost connection, what is sent first. |
+| `crates/codjiva-helper/` | The program the app starts on a remote machine. |
 | `ui/` | The Svelte interface and, in `ui/src-tauri/`, the Tauri shell. |
 | `resources/` | Prompts, schemas, agent definitions, the queries of code navigation, fonts and the theme. |
 | `fixtures/` | Small workspaces for testing, and sessions recorded from real agent runs. |
 | `scripts/` | Scripts for testing, for the landing page, and for formatting. |
 | `landing/` | The project's web page. `scripts/landing.sh` builds its live examples, and a workflow publishes it to GitHub Pages. |
+
+### Remote folders
+
+A window that shows a folder on a remote machine passes the commands of the interface on to the helper there
+(`invoke` in `ui/src/lib/ipc/tauri.ts`). A new command has to be added to `crates/codjiva-helper/src/commands.rs`
+as well, or to the list `HERE` in `tauri.ts` when it is about the user's own computer. A test fails when it is
+in neither.
+
+Only a release downloads the helper. For your own build, `scripts/build-helper.sh <target> <folder>` makes it.
+Put `codjiva-helper-<target>` into the folder `helpers` of the app's settings folder. A debug build also takes
+`target/debug/codjiva-helper` for a machine of the same kind as yours. On a Mac, a Linux helper can be built in
+Docker with an `ubuntu:22.04` image.
 
 More: [adding or changing an agent](AGENTS.md), and
 [adding a language to code navigation](../resources/nav/README.md).
@@ -66,8 +81,9 @@ More: [adding or changing an agent](AGENTS.md), and
 1. `scripts/set-version.sh 0.2.0`, then commit.
 2. `git tag v0.2.0 && git push --tags`.
 3. The `Release` workflow builds the installers for macOS (Apple silicon and Intel), Windows and Linux and
-   attaches them to a draft release named after the tag, with the updater bundles and `latest.json` next to
-   them. Publish the draft when the files look right.
+   attaches them to a draft release named after the tag, with the updater bundles, the helpers for remote
+   machines and `latest.json` next to them. An app from a draft cannot download its helpers before the draft
+   is published, so put them into the `helpers` folder by hand to try it. Publish the draft when the files look right.
 
 An installed copy of Codjiva reads that `latest.json` a few seconds after it starts and every two hours. When
 the release is newer, the title bar offers the update; the app downloads it, checks its signature, installs it
