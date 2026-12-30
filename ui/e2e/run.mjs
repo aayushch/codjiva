@@ -7597,6 +7597,114 @@ check(true, 'the highlight of that line goes away by itself');
   );
 }
 
+// "Go to definition" shows the definition also when the tab the user clicked
+// just before is still loading. The app then still has the scroll position of
+// that tab's file. The answer about a file is made late here, so that the tab
+// is loading when the name is clicked.
+{
+  await page.evaluate(() => {
+    const filler = (count) =>
+      Array.from({ length: count }, (_, i) => `// step ${i + 1}`);
+    window.__mockSetFile(
+      'nav/relay.go',
+      [
+        'package nav',
+        ...filler(28),
+        '\tRelayed()',
+        '\tTotal(nil)',
+        ...filler(170),
+        'func Relayed() {',
+        '}',
+        ...filler(100),
+        '',
+      ].join('\n'),
+    );
+  });
+  const crumb = (name) =>
+    page.locator('.toolbar .crumb', { hasText: name }).waitFor();
+  // The number of the first line in view, and whether `line` is in view.
+  const viewAt = (line) =>
+    page.evaluate((line) => {
+      const view = document.querySelector('.source');
+      const row = view.querySelector(`.source-line[data-line="${line}"]`);
+      const top = Math.floor(view.scrollTop / 20) + 1;
+      if (!row) return { top, shown: false };
+      const [outer, inner] = [view, row].map((el) =>
+        el.getBoundingClientRect(),
+      );
+      const shown = inner.top >= outer.top && inner.bottom <= outer.bottom;
+      return { top, shown };
+    }, line);
+  // Leaves relay.go scrolled to line 21, comes back to it with a click on its
+  // tab, and follows the name `word` on line `from` while the tab is loading.
+  // Waits until everything has loaded.
+  const LOADING_MS = 400;
+  const followWhileLoading = async (from, word) => {
+    await fileTab('relay.go').click();
+    await crumb('relay.go');
+    await page.locator('.source-line').first().waitFor();
+    await page.evaluate(
+      () => (document.querySelector('.source').scrollTop = 20 * 20),
+    );
+    await page.waitForTimeout(200);
+    await fileTab('meter.go').click();
+    await crumb('meter.go');
+    await page.waitForTimeout(200);
+    await page.evaluate((ms) => (window.__mockInfoDelay = ms), LOADING_MS);
+    await fileTab('relay.go').click();
+    await page
+      .locator(`.source-line[data-line="${from}"]`, { hasText: word })
+      .waitFor();
+    await followClick(await pointOf(from, word));
+    await page.waitForTimeout(2 * LOADING_MS + 200);
+    await page.evaluate(() => (window.__mockInfoDelay = 0));
+  };
+
+  await page.keyboard.press(`${mod}+KeyP`);
+  await page.locator('.dialog.quick .input').fill('nav/relay');
+  await page.locator('.quick-row').first().waitFor();
+  await page.keyboard.press('Enter');
+  await fileTab('relay.go').waitFor();
+
+  await followWhileLoading(30, 'Relayed');
+  const sameFile = await viewAt(202);
+  check(
+    sameFile.shown,
+    'a definition in the same file is shown when the tab of the file is still loading',
+    JSON.stringify(sameFile),
+  );
+
+  // The place the definition was shown at is the scroll position of the file
+  // from then on.
+  await fileTab('meter.go').click();
+  await crumb('meter.go');
+  await page.waitForTimeout(200);
+  await fileTab('relay.go').click();
+  await crumb('relay.go');
+  await page.waitForTimeout(200);
+  const cameBack = await viewAt(202);
+  check(
+    cameBack.shown && cameBack.top === sameFile.top,
+    'a file is scrolled to the definition when the user comes back to it',
+    `${JSON.stringify(sameFile)} then ${JSON.stringify(cameBack)}`,
+  );
+
+  await followWhileLoading(31, 'Total');
+  await crumb('total.go');
+  const otherFile = await viewAt(82);
+  check(
+    otherFile.shown,
+    'a definition in another open file is shown when the tab the name is in is still loading',
+    JSON.stringify(otherFile),
+  );
+
+  await fileTab('relay.go').locator('.file-tab-close').click();
+  await fileTab('relay.go').waitFor({ state: 'detached' });
+  await page.evaluate(() => window.__mockDeleteFile('nav/relay.go'));
+  await fileTab('meter.go').click();
+  await crumb('meter.go');
+}
+
 // A click on a reference in the panel shows that place.
 await page.locator('.symbol-panel .ref-row').nth(0).click();
 await page.locator('.source-line.ref[data-line="86"]').waitFor();

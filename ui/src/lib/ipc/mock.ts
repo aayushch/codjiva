@@ -1694,7 +1694,12 @@ export const mockApi: Api = {
         a.name.toLowerCase().localeCompare(b.name.toLowerCase()),
     );
   },
+  // The end-to-end test can make the answer late, so that a click on a file
+  // tab is still loading while the test does something else: with a number in
+  // `window.__mockInfoDelay`, the answer comes that many milliseconds later.
   async fileInfo(relPath): Promise<FileInfo> {
+    const delay = (window as any).__mockInfoDelay;
+    if (delay) await sleep(delay);
     const text = mockText(relPath);
     if (text == null) throw fail('not_found', 'Could not read that file.');
     const name = relPath.split('/').pop()!;

@@ -5034,7 +5034,14 @@ class AppState {
     via?: TrailVia,
   ) {
     if (relPath.endsWith('/')) return this.selectFolder(relPath);
-    await this.move(() => this.showFile(relPath, line, span), via);
+    await this.move(() => {
+      // When an earlier change of place is still loading, such as a click on
+      // a tab, `resumeSourceAt` can hold the scroll position it set. The
+      // source view would scroll there and not to `line`, so the position is
+      // removed when a line is asked for.
+      if (line != null) this.resumeSourceAt = null;
+      return this.showFile(relPath, line, span);
+    }, via);
   }
 
   // Selects a file the user was on before, through its file tab or with

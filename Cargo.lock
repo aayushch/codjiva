@@ -590,7 +590,7 @@ dependencies = [
 
 [[package]]
 name = "codjiva-app"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -626,7 +626,7 @@ dependencies = [
 
 [[package]]
 name = "codjiva-build"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "base64 0.22.1",
  "jsonschema",
@@ -637,7 +637,7 @@ dependencies = [
 
 [[package]]
 name = "codjiva-core"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -668,7 +668,7 @@ dependencies = [
 
 [[package]]
 name = "codjiva-helper"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -684,7 +684,7 @@ dependencies = [
 
 [[package]]
 name = "codjiva-nav"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "globset",
  "ignore",
@@ -707,7 +707,7 @@ dependencies = [
 
 [[package]]
 name = "codjiva-remote"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "flate2",
  "libc",
@@ -719,7 +719,7 @@ dependencies = [
 
 [[package]]
 name = "codjiva-session"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "codjiva-core",
  "serde",

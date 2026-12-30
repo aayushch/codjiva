@@ -201,7 +201,7 @@ impl Tally {
             missing: self.missing,
             distinct: self.values.as_ref().map(|values| values.len() as u64),
             top,
-            numbers: (self.numbers > 0).then(|| Range {
+            numbers: (self.numbers > 0).then_some(Range {
                 count: self.numbers,
                 min: self.min,
                 max: self.max,
