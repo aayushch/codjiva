@@ -17935,11 +17935,13 @@ const words = async (locator) =>
 // ---- Back to a diff, finding text in a diff, and conflict markers
 // Two files are added. `mend/work.go` has two changes that are not
 // committed, at line 10 and at line 250, with a call of `Mend` beside the
-// second one. `mend/tool.go` defines `Mend`.
+// second one. Line 280, which is the same in both versions, calls `Mend`
+// with `Part10`. `mend/tool.go` defines `Mend`.
 {
   await page.evaluate(() => {
     const before = ['package mend', ''];
     for (let i = 3; i <= 300; i++) before.push(`const Part${i} = ${i}`);
+    before[279] = 'var early = Mend(Part10)';
     const after = [...before];
     after[9] = 'const Part10 = 1000';
     after[249] = 'var mended = Mend(250)';
@@ -18033,6 +18035,119 @@ const words = async (locator) =>
       `${left} / ${back}`,
     );
   }
+
+  // The ticks for the uses of a selected name, in one column and in two.
+  // Clicks the first place of `word` in the row `row`.
+  const clickWord = async (row, word) => {
+    const at = await row.locator('.source-text').evaluate((holder, word) => {
+      const start = holder.textContent.indexOf(word);
+      const walker = document.createTreeWalker(holder, NodeFilter.SHOW_TEXT);
+      let before = 0;
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        if (start < before + node.data.length) {
+          const range = new Range();
+          range.setStart(node, start - before);
+          range.setEnd(node, start - before + 1);
+          const box = range.getBoundingClientRect();
+          return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+        }
+        before += node.data.length;
+      }
+      return null;
+    }, word);
+    await page.mouse.click(at.x, at.y);
+  };
+  const useTicks = page.locator('.diff-tick.use');
+  // The labels of the ticks, from the top down. The tick of the line the
+  // name was selected on has a `*` after its label.
+  const useLabels = () =>
+    useTicks.evaluateAll((ticks) =>
+      ticks
+        .map((one) => {
+          const label = one.getAttribute('aria-label');
+          return one.classList.contains('selected') ? `${label}*` : label;
+        })
+        .join(),
+    );
+  // How far the first tick is from the right edge of a column, in pixels.
+  const fromEdge = async (column) => {
+    const tick = await useTicks.first().boundingBox();
+    const pane = await page
+      .locator(`.diff-pane[data-column="${column}"]`)
+      .boundingBox();
+    return Math.round(pane.x + pane.width - tick.x - tick.width);
+  };
+  const cut = page.locator('.diff-line.removed', { hasText: 'const Part10 ' });
+  await page.getByRole('button', { name: 'Changes only' }).click();
+  await page.getByRole('button', { name: 'Single', exact: true }).click();
+  await page.getByRole('button', { name: 'Previous change' }).click();
+  await clickWord(mended, 'Mend');
+  await useTicks.first().waitFor();
+  const inOne = await useLabels();
+  const edgeInOne = await fromEdge('both');
+  check(
+    inOne === 'Go to the use on line 250*,Go to the use on line 280' &&
+      edgeInOne === 42,
+    'in one column each use of the selected name has a tick, also a use on a folded line',
+    `${inOne} / ${edgeInOne}`,
+  );
+  await clickWord(cut, 'Part10');
+  await page.waitForFunction(
+    () => document.querySelectorAll('.diff-tick.use').length === 1,
+  );
+  const removedInOne = await useLabels();
+  check(
+    removedInOne === 'Go to the use on line 10*',
+    'in one column a name of the old version has ticks only on removed lines, where it is marked',
+    removedInOne,
+  );
+
+  await page.getByRole('button', { name: 'Split', exact: true }).click();
+  await page.locator('.diff-pane[data-column="old"]').waitFor();
+  await clickWord(cut, 'Part10');
+  await useTicks.nth(1).waitFor();
+  const inOld = await useLabels();
+  const edgeInOld = await fromEdge('old');
+  check(
+    inOld === 'Go to the use on line 10*,Go to the use on line 280' &&
+      edgeInOld === 16,
+    'in two columns the ticks of a name of the old version are at the edge of the left column',
+    `${inOld} / ${edgeInOld}`,
+  );
+  await shot('12q-diff-use-ticks-old');
+  await clickWord(mended, 'Mend');
+  await page
+    .getByRole('button', { name: 'Go to the use on line 250' })
+    .waitFor();
+  const inNew = await useLabels();
+  const edgeInNew = await fromEdge('new');
+  check(
+    inNew === 'Go to the use on line 250*,Go to the use on line 280' &&
+      edgeInNew === 42,
+    'in two columns the ticks of a name of the new version are at the edge of the right column',
+    `${inNew} / ${edgeInNew}`,
+  );
+  await shot('12q-diff-use-ticks-new');
+  const early = page.locator('.diff-pane[data-column="new"] .diff-line', {
+    hasText: 'var early',
+  });
+  const wasFolded = (await early.count()) === 0;
+  await useTicks.last().click();
+  await early.waitFor();
+  check(
+    wasFolded &&
+      (await early.getAttribute('class')).includes('flash-') &&
+      (await early.locator('.diff-use').innerText()) === 'Mend' &&
+      (await useTicks.count()) === 2,
+    'a click on a tick opens the fold of its line, and the name stays selected',
+    `${wasFolded} / ${await early.getAttribute('class')}`,
+  );
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.querySelector('.diff-use'));
+  check(
+    (await useTicks.count()) === 0,
+    'Escape removes the ticks with the marks',
+  );
 
   // Finding text in the diff, in one column and in two.
   const box = page.getByLabel('Find in this diff');

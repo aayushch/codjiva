@@ -198,6 +198,50 @@ export function changeTicks(rows: DiffRow[], height: number): ChangeTick[] {
   return ticks;
 }
 
+// A tick at the right edge of a column of the diff view, for a line that
+// uses the selected name.
+//   - `line`: the number of the line, in the version the name was selected
+//     in. A click on the tick goes to that line.
+//   - `top`: where the tick is drawn, in pixels from the top of the view.
+//   - `selected`: true when the tick stands for the line the name was
+//     selected on.
+export type UseTick = { line: number; top: number; selected: boolean };
+
+// The ticks for `lines`, the lines that use the selected name, for a view
+// that is `height` pixels tall. The whole list of rows, which has `rowCount`
+// rows, is fitted into that height, as it is for the ticks of the changes.
+//   - `rowOf` gives the position in the list of rows of the row that shows a
+//     line, or null for a line that has no tick.
+//   - `selectedLine` is the line the name was selected on.
+// Lines whose ticks would be at the same height share one tick, which goes
+// to the first of them. So there are never more ticks than the view has
+// pixels of height.
+export function useTicks(
+  lines: Iterable<number>,
+  rowOf: (line: number) => number | null,
+  rowCount: number,
+  height: number,
+  selectedLine: number,
+): UseTick[] {
+  const ticks: UseTick[] = [];
+  const scale = height / Math.max(1, rowCount);
+  const inOrder = [...lines].sort((a, b) => a - b);
+  for (const line of inOrder) {
+    const at = rowOf(line);
+    if (at == null) continue;
+    const middle = Math.round((at + 0.5) * scale) - 1;
+    const top = Math.max(0, Math.min(middle, height - TICK_MIN));
+    const selected = line === selectedLine;
+    const last = ticks[ticks.length - 1];
+    if (last?.top === top) {
+      last.selected ||= selected;
+      continue;
+    }
+    ticks.push({ line, top, selected });
+  }
+  return ticks;
+}
+
 // How many lines the hunks add and remove in all.
 export function countsOf(hunks: GitHunk[]): {
   added: number;

@@ -11,6 +11,7 @@ import {
   linesOfRows,
   rowsOf,
   sidesOf,
+  useTicks,
   type DiffRow,
 } from './diff';
 import type { GitChange, GitHunk } from './ipc';
@@ -165,6 +166,35 @@ describe('changeStarts and countsOf', () => {
 
   it('counts the added and the removed lines', () => {
     expect(countsOf(HUNKS)).toEqual({ added: 2, removed: 3 });
+  });
+});
+
+describe('useTicks', () => {
+  const rowAbove = (line: number) => line - 1;
+
+  it('puts a tick as far down the view as its line is down the list', () => {
+    expect(useTicks([75, 25], rowAbove, 100, 1000, 75)).toEqual([
+      { line: 25, top: 244, selected: false },
+      { line: 75, top: 744, selected: true },
+    ]);
+  });
+
+  it('gives lines at the same height one tick, which goes to the first', () => {
+    // 1,000 rows in 100 pixels are ten rows to a pixel.
+    expect(useTicks([501, 502, 503], rowAbove, 1000, 100, 503)).toEqual([
+      { line: 501, top: 49, selected: true },
+    ]);
+  });
+
+  it('leaves out a line that has no row', () => {
+    const rowOf = (line: number) => (line === 2 ? null : line - 1);
+    const ticks = useTicks([1, 2, 3], rowOf, 3, 300, 2);
+    expect(ticks.map((tick) => tick.line)).toEqual([1, 3]);
+  });
+
+  it('keeps every tick inside the view', () => {
+    const ticks = useTicks([1, 1000], rowAbove, 1000, 100, 1);
+    expect(ticks.map((tick) => tick.top)).toEqual([0, 97]);
   });
 });
 

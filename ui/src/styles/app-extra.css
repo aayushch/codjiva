@@ -6289,6 +6289,40 @@ button.diff-hash:hover {
   border-radius: 1px;
   background: var(--accent);
 }
+/* The tick of a line that uses the selected name (`ticksOfUses` in
+   DiffView.svelte). These ticks have the colours of the same ticks in the
+   source view (`.source-tick.use`): one for a use, and another for the line
+   the name was selected on. They have a lane of their own, left of the
+   ticks of the search: 42 pixels in from the right edge of the view, which
+   leaves 4 pixels between the two lanes. */
+.diff-tick.use,
+.diff-tick.use:hover {
+  right: 42px;
+  width: 8px;
+  height: 3px;
+  border-radius: 1px;
+}
+.diff-tick.use {
+  background: var(--second);
+  opacity: 0.6;
+}
+.diff-tick.use.selected {
+  background: var(--main);
+  opacity: 0.9;
+}
+.diff-tick.use:hover {
+  opacity: 1;
+}
+/* The strip of these ticks while the name is selected in the left one of
+   two columns. The strip ends at the right edge of the left column, which
+   is the middle of the view. The left column has no other ticks, so these
+   are 16 pixels in from its edge. */
+.diff-ticks.left {
+  right: 50%;
+}
+.diff-ticks.left .diff-tick.use {
+  right: 16px;
+}
 /* The place of the search bar of the diff view (FindBar.svelte), over the
    code and the ticks. It takes no room and does not scroll with the code. */
 .diff-find-holder {

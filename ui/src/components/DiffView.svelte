@@ -11,6 +11,7 @@
     countsOf,
     linesOfRows,
     rowsOf,
+    useTicks,
     type DiffRow,
   } from '$lib/diff';
   import { findInDiff, partsFound, type DiffMatch } from '$lib/diff-find';
@@ -165,6 +166,14 @@
   // colour and half the other. A click on a tick goes to its change, as the
   // buttons for the next and the previous change do. In two columns the
   // strip is at the right edge of the right column.
+  //
+  // While a name is selected, each line that uses it in the version it was
+  // selected in has a tick too. A click on such a tick goes to its line. If
+  // the line is folded away, its fold is opened first.
+  //   - In two columns, these ticks are at the right edge of the column the
+  //     name was selected in. The other column has none.
+  //   - In one column, they are in a lane left of the ticks of the changes
+  //     and of the ticks of the search (see "Finding text").
   //
   // Finding text. Command with F (Control with F outside macOS) opens a bar
   // in the top right corner of the code (FindBar.svelte). While the Vim keys
@@ -746,14 +755,18 @@
     return findPattern(findQuery, findCase);
   });
 
+  // True while `rowsByLine` is needed: while the bar is open, and while a
+  // name of one of the two versions is selected.
+  const needsRowsByLine = $derived.by(() => finding || symbolSide !== null);
   // For each line of the two versions, the position in `rows` of the row that
   // shows it. The index in each list is the number of the line. A line that is
   // folded away has the position of the row of its fold. Both lists are empty
-  // while the bar is closed.
+  // while `needsRowsByLine` is false. They are worked out again when `rows`
+  // changes, and not when another name of these versions is selected.
   const rowsByLine = $derived.by(() => {
     const old: number[] = [];
     const next: number[] = [];
-    if (!finding) return { old, next };
+    if (!needsRowsByLine) return { old, next };
     rows.forEach((row, at) => {
       if (row.kind === 'line') {
         if (row.old != null) old[row.old] = at;
@@ -1109,6 +1122,35 @@
     if (symbolSide !== side) return undefined;
     return usesByLine.get(line);
   }
+  // The position in `rows` of the row for the tick of line `line`, a line
+  // of the version the name was selected in. For a line that is folded away
+  // it is the row of its fold. It is null for a line that has no tick.
+  function rowOfUse(line: number): number | null {
+    const inNew = symbolSide === 'new';
+    const at = (inNew ? rowsByLine.next : rowsByLine.old)[line];
+    if (at === undefined) return null;
+    if (inNew || app.diffSplit) return at;
+    // The name was selected in the old version, and one column shows both
+    // versions. That column shows an unchanged line as a line of the new
+    // version, where the uses are not marked (see `showsNew`). So only a
+    // removed line has a tick.
+    const row = rows[at];
+    const isRemoved = row?.kind === 'line' && row.next == null;
+    return isRemoved ? at : null;
+  }
+  // The ticks for the lines that use the selected name. There are none
+  // while no name of the two versions is selected.
+  const ticksOfUses = $derived.by(() => {
+    const symbol = app.symbol;
+    if (!symbol || !symbolSide) return [];
+    return useTicks(
+      usesByLine.keys(),
+      rowOfUse,
+      rows.length,
+      height,
+      symbol.lookup.line,
+    );
+  });
 
   // ---- Names in the code
 
@@ -1841,6 +1883,26 @@
                   event.preventDefault();
                 }}
                 onclick={() => showMatch(tick.index)}
+              ></button>
+            {/each}
+          </div>
+        {/if}
+        {#if ticksOfUses.length}
+          <!-- The ticks of the lines that use the selected name. With the
+               class `left`, the strip ends at the right edge of the left
+               column. -->
+          <div
+            class="diff-ticks"
+            class:left={app.diffSplit && symbolSide === 'old'}
+          >
+            {#each ticksOfUses as tick (tick.line)}
+              <button
+                class="diff-tick use"
+                class:selected={tick.selected}
+                style:top="{tick.top}px"
+                aria-label="Go to the use on line {tick.line}"
+                onmousedown={(event) => event.stopPropagation()}
+                onclick={() => showLine(symbolSide === 'new', tick.line)}
               ></button>
             {/each}
           </div>
