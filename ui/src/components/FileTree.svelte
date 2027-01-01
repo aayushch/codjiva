@@ -7,6 +7,7 @@
   import { isPicture, previewKindOf } from '$lib/preview';
   import { app, rowHeight, type MenuItem } from '$lib/state/app.svelte';
   import { discuss } from '$lib/state/discuss.svelte';
+  import { lsp } from '$lib/state/lsp.svelte';
   import { ancestorsOf, isAt, parentOf, type TreeRow } from '$lib/tree';
   import FileIcon from './FileIcon.svelte';
   import { watches } from '$lib/state/watches.svelte';
@@ -92,13 +93,19 @@
   }
 
   // The tooltip of a row: its path, then that an ignore file leaves it out
-  // when one does, then what git says about it, then how many files and
-  // folders inside it have a visual or a film. `inside` is that number.
+  // when one does, then what git says about it, then whether its language
+  // server found errors or warnings, then how many files and folders inside
+  // it have a visual or a film. `inside` is that number.
   function titleOf(row: TreeRow, inside: number) {
     const parts = [row.entry.relPath];
     if (row.entry.ignored) parts.push('ignored');
     const git = gitOf(row);
     if (git) parts.push(gitTitle(git, row.entry.kind === 'dir'));
+
+    const problem = lsp.problems.get(row.entry.relPath);
+    if (problem === 'error') parts.push('Has errors');
+    if (problem === 'warning') parts.push('Has warnings');
+
     if (inside)
       parts.push(
         `${inside} inside ${inside === 1 ? 'has' : 'have'} a blueprint or a film`,
@@ -589,6 +596,7 @@
           class:drop={drag?.into === row.entry.relPath}
           style:--depth={row.depth}
           data-git={git}
+          data-problem={lsp.problems.get(row.entry.relPath)}
           data-path={row.entry.relPath}
           data-kind={row.entry.kind}
           role="treeitem"

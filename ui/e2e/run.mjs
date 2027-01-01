@@ -11207,6 +11207,120 @@ check(
     'the server is told when the file is saved and when it is closed',
   );
 
+  // The names in the file tree of files with errors or warnings. The colours
+  // are read with what the row says about the file.
+  const treeRow = (name) =>
+    page.locator(`.tree .row[data-path="edit/${name}.go"]`);
+  const nameIn = (name) =>
+    treeRow(name).evaluate((element) => {
+      const colourOf = (variable) => {
+        const probe = document.createElement('span');
+        probe.style.color = `var(${variable})`;
+        document.body.append(probe);
+        const colour = getComputedStyle(probe).color;
+        probe.remove();
+        return colour;
+      };
+      const { problem, git } = element.dataset;
+      const colour = getComputedStyle(element.querySelector('.name')).color;
+      const letter = element.querySelector('.git-letter');
+      return {
+        problem: problem ?? null,
+        coloured: colour === colourOf(`--problem-${problem}`),
+        title: element.title,
+        letterOfGit:
+          !!letter &&
+          getComputedStyle(letter).color === colourOf(`--git-${git}`),
+      };
+    });
+  const problemIs = (name, problem) => {
+    let wanted = ':not([data-problem])';
+    if (problem) wanted = `[data-problem="${problem}"]`;
+    return page
+      .locator(`.tree .row[data-path="edit/${name}.go"]${wanted}`)
+      .waitFor();
+  };
+  // The tree learns of the two files as of any other, from a report of the
+  // folder they were added to.
+  const FAULTY = 'package edit\n\nvar a = nope\nvar unusedThing = 1\n';
+  const CAREFUL = 'package edit\n\nvar unusedThing = 1\n';
+  await page.evaluate((text) => {
+    window.__mockSetFile('edit/faulty.go', text);
+    window.__mockEditFile('go.mod');
+  }, FAULTY);
+  const editFolder = page.locator('.tree .row[data-path="edit"]');
+  await editFolder.waitFor();
+  if ((await editFolder.getAttribute('aria-expanded')) === 'false')
+    await editFolder.click();
+  await page.evaluate((text) => {
+    window.__mockSetFile('edit/careful.go', text);
+    window.__mockEditFile('edit/careful.go');
+  }, CAREFUL);
+  await treeRow('careful').waitFor();
+
+  await openMade('faulty', FAULTY);
+  await problemIs('faulty', 'error');
+  await openMade('careful', CAREFUL);
+  await problemIs('careful', 'warning');
+  const faulty = await nameIn('faulty');
+  const careful = await nameIn('careful');
+  check(
+    faulty.problem === 'error' &&
+      faulty.coloured &&
+      /Has errors/.test(faulty.title) &&
+      careful.coloured &&
+      /Has warnings/.test(careful.title),
+    'the file tree colours the name of a file with errors or warnings, also when another file is on screen',
+    JSON.stringify({ faulty, careful }),
+  );
+
+  // The name shows the error and the letter shows what git says.
+  await page.evaluate(() => {
+    window.__mockGitStatus = [{ path: 'edit/faulty.go', status: 'modified' }];
+    window.__mockEditFile('go.mod');
+  });
+  await treeRow('faulty').locator('.git-letter').waitFor();
+  const both = await nameIn('faulty');
+  await shot('12s-lsp-tree');
+  check(
+    both.problem === 'error' && both.coloured && both.letterOfGit,
+    'a changed file with errors has the colour of the errors, and its letter the colour of git',
+    JSON.stringify(both),
+  );
+  await page.evaluate(() => {
+    window.__mockGitStatus = [];
+    window.__mockEditFile('go.mod');
+  });
+  await treeRow('faulty').locator('.git-letter').waitFor({ state: 'detached' });
+
+  // A file that is not on screen keeps its colour until it is shown again.
+  await page.evaluate(() =>
+    window.__mockSetFile('edit/faulty.go', 'package edit\n\nvar a = 1\n'),
+  );
+  const stale = await nameIn('faulty');
+  await page.locator('.file-tab', { hasText: 'faulty.go' }).click();
+  await problemIs('faulty', null);
+  await page
+    .locator('.file-tab', { hasText: 'careful.go' })
+    .locator('.file-tab-close')
+    .click();
+  await problemIs('careful', null);
+  check(
+    stale.problem === 'error',
+    'the colour goes away when the file is shown again without errors, and when its tab is closed',
+    JSON.stringify(stale),
+  );
+  await closeMade('faulty');
+  await page.evaluate(() => {
+    window.__mockDeleteFile('edit/careful.go');
+    window.__mockEditFile('edit/careful.go');
+  });
+  await treeRow('careful').waitFor({ state: 'detached' });
+  await editFolder.click();
+  await page
+    .locator('.tree .row[data-path="edit"][aria-expanded="false"]')
+    .waitFor();
+
   await openLong();
 }
 

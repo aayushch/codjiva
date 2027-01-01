@@ -11,6 +11,7 @@
   import { remote } from '$lib/state/remote.svelte';
   import { search } from '$lib/state/search.svelte';
   import { discuss } from '$lib/state/discuss.svelte';
+  import { lsp } from '$lib/state/lsp.svelte';
   import { updater } from '$lib/state/updater.svelte';
   import type { Pane } from '$lib/state/pane.svelte';
   import { TAB_COLOURS, type Side } from '$lib/tabs';
@@ -80,6 +81,16 @@
       updater.stop();
       app.dispose();
     };
+  });
+
+  // The file tree colours the name of a file with errors or warnings only
+  // while the file has a tab.
+  $effect(() => {
+    const open = new Set(app.openFiles.map((file) => file.path));
+    untrack(() => {
+      for (const path of [...lsp.problems.keys()])
+        if (!open.has(path)) lsp.problems.delete(path);
+    });
   });
 
   // Keeps the window in the theme the settings ask for. With the `system`

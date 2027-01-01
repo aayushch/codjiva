@@ -40,6 +40,7 @@
 // another `generation` of the server (see `LspServer` in ipc/types.ts),
 // and every file of that server is then opened once more.
 
+import { SvelteMap } from 'svelte/reactivity';
 import { api } from '$lib/ipc';
 import type {
   LspCompletions,
@@ -376,6 +377,10 @@ class Lsp {
   // What is known about the server of every family of languages. Empty
   // while no folder is open.
   servers = $state.raw<LspServer[]>([]);
+  // The files with errors or warnings, by their paths, for the file tree. A
+  // file with both has `error`. A file that is no longer on screen keeps what
+  // was found last. App.svelte removes a file when its tab is closed.
+  readonly problems = new SvelteMap<string, 'error' | 'warning'>();
   // The files a server is or will be told about, by their paths.
   private docs = new Map<string, LspDoc>();
   // A number that changes when a file is added to `docs` or removed, so
@@ -402,6 +407,7 @@ class Lsp {
     for (const doc of this.docs.values()) doc.link = 'refused';
     this.docs.clear();
     this.screen.clear();
+    this.problems.clear();
     this.count++;
     this.servers = [];
     if (!open) return;
@@ -426,8 +432,17 @@ class Lsp {
   }
 
   private take(report: LspReport) {
-    for (const file of report.diagnostics)
-      this.docs.get(file.path)?.take(file.sent, file.asked);
+    for (const file of report.diagnostics) {
+      const doc = this.docs.get(file.path);
+      if (!doc) continue;
+      doc.take(file.sent, file.asked);
+
+      const found = new Set(doc.marks().map((mark) => mark.severity));
+      if (found.has('error')) this.problems.set(file.path, 'error');
+      else if (found.has('warning')) this.problems.set(file.path, 'warning');
+      else this.problems.delete(file.path);
+    }
+
     if (!report.servers) return;
     this.servers = report.servers;
     this.relink();

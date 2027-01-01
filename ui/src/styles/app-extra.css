@@ -3693,7 +3693,8 @@ button.log-command:hover {
    `data-git` with the status. The name of the row has the colour of the
    status, and so has the letter at the right end of the row of a file. The
    row keeps the colour when it is selected. The colours are the ones Visual
-   Studio Code uses for the same statuses, in the dark and the light theme. */
+   Studio Code uses for the same statuses. Its light theme has one red for a
+   conflict and for a deleted file, so a conflict is purple here. */
 :root {
   --git-modified: #e2c08d;
   --git-added: #81b88b;
@@ -3708,7 +3709,7 @@ button.log-command:hover {
   --git-untracked: #007100;
   --git-renamed: #007100;
   --git-deleted: #ad0707;
-  --git-conflicted: #ad0707;
+  --git-conflicted: #652d90;
 }
 .row[data-git='modified'] {
   --git: var(--git-modified);
@@ -3738,6 +3739,23 @@ button.log-command:hover {
   text-align: center;
   font-size: calc(11px * var(--ui-scale));
   font-weight: 700;
+}
+/* A file in which its language server found errors or warnings. Its name has
+   this colour also when git reports a change. The letter at the right end
+   keeps the colour of git. */
+:root {
+  --problem-error: #cf3f58;
+  --problem-warning: #c9c255;
+}
+:root[data-theme='light'] {
+  --problem-error: #c9304f;
+  --problem-warning: #776800;
+}
+.row[data-problem='error'] .name {
+  color: var(--problem-error);
+}
+.row[data-problem='warning'] .name {
+  color: var(--problem-warning);
 }
 /* A file or folder that an ignore file such as `.gitignore` leaves out. The
    tree lists it only while the eye button in the head of the Files tab is on.
