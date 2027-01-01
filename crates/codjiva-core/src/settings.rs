@@ -173,6 +173,60 @@ pub enum IndentWith {
     Tabs,
 }
 
+/// How a margin line is drawn from the top of the code to its end.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum MarginStyle {
+    /// One line without gaps.
+    #[default]
+    Solid,
+    /// Short strokes with gaps between them.
+    Broken,
+    /// Dots with gaps between them.
+    Dotted,
+}
+
+/// A thin vertical line that the source view and the diff view draw behind
+/// the code, to show where a column is.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Margin {
+    /// The line is drawn after this many characters of code, for example 80.
+    /// With 0, no line is drawn.
+    pub column: u32,
+    pub style: MarginStyle,
+    /// The name of the colour of the line, one of those a file tab can have.
+    /// Only the interface reads the name. `None` means the colour the app
+    /// draws its own borders in.
+    pub colour: Option<String>,
+}
+
+/// Reads the margins from a list of them, or from one number. The number is
+/// the column of a single margin with the default style and colour, and 0
+/// means that there is no margin. `Settings::margins` says which key of a
+/// settings file holds a number.
+fn margins_setting<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Vec<Margin>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Written {
+        Column(u32),
+        Margins(Vec<Margin>),
+    }
+
+    Ok(match Written::deserialize(deserializer)? {
+        Written::Column(0) => Vec::new(),
+        Written::Column(column) => vec![Margin {
+            column,
+            ..Margin::default()
+        }],
+        Written::Margins(margins) => margins,
+    })
+}
+
 /// Reads the effort setting. A settings file that holds `null` for it means
 /// "leave it to the agent".
 fn effort_setting<'de, D: serde::Deserializer<'de>>(
@@ -302,9 +356,6 @@ pub struct Settings {
     pub sound_on_by_default: bool,
     /// Animation seconds per real second in normal playback of new films.
     pub base_playback_speed: f64,
-    /// The command that opens a file at a line in the user's editor. `{file}`
-    /// and `{line}` are replaced.
-    pub external_editor_command: String,
     /// The most companion files a film job may be given.
     pub max_companion_files: u32,
     /// Patterns for files and folders that are never suggested as companions,
@@ -355,10 +406,12 @@ pub struct Settings {
     /// Whether a save in the source view first removes the spaces and tabs
     /// at the end of every line of the file. False is the default.
     pub trim_trailing_whitespace: bool,
-    /// The source view and the diff view draw a thin vertical line after
-    /// this many characters of code, to show where that column is, for
-    /// example 80. With 0, which is the default, no line is drawn.
-    pub margin_column: u32,
+    /// The margin lines of the source view and the diff view. The list is
+    /// empty by default. The interface offers up to three margins. A
+    /// settings file can also hold the key `marginColumn` with one number,
+    /// which is read as `margins_setting` describes.
+    #[serde(alias = "marginColumn", deserialize_with = "margins_setting")]
+    pub margins: Vec<Margin>,
     /// The families of languages whose files are formatted when the user
     /// saves one in the source view (see `format.rs`). A family is named
     /// as `lsp::Family` is written in JSON, such as `go` or `cpp`. The
@@ -386,7 +439,6 @@ impl Default for Settings {
             film_length: FilmLength::Standard,
             sound_on_by_default: false,
             base_playback_speed: 0.6,
-            external_editor_command: "code -g {file}:{line}".to_string(),
             max_companion_files: 12,
             // The usual folders for code that was copied in from other
             // projects.
@@ -409,7 +461,7 @@ impl Default for Settings {
             indent_with: IndentWith::Spaces,
             tab_size: 4,
             trim_trailing_whitespace: false,
-            margin_column: 0,
+            margins: Vec::new(),
             format_on_save: Vec::new(),
             formatters: BTreeMap::new(),
         }
@@ -842,7 +894,6 @@ mod tests {
         assert_eq!(settings.max_fix_iterations, 5);
         assert!(!settings.agent_customizations);
         assert_eq!(settings.film_length.seconds(), 300);
-        assert_eq!(settings.external_editor_command, "code -g {file}:{line}");
         assert_eq!(settings.effort, EffortSetting::Auto);
         assert_eq!(settings.theme, Theme::System);
         assert!(settings.companion_ignore.contains(&"vendor/".to_string()));
@@ -856,7 +907,7 @@ mod tests {
         assert_eq!(settings.indent_with, IndentWith::Spaces);
         assert_eq!(settings.tab_size, 4);
         assert!(!settings.trim_trailing_whitespace);
-        assert_eq!(settings.margin_column, 0);
+        assert_eq!(settings.margins, vec![]);
         std::fs::write(dir.path().join("settings.json"), r#"{"effort": null}"#)
             .unwrap();
         assert_eq!(
@@ -875,6 +926,35 @@ mod tests {
     }
 
     #[test]
+    fn margins_are_read_from_a_list_and_from_one_column() {
+        let read = |json: &str| {
+            serde_json::from_str::<Settings>(json).unwrap().margins
+        };
+        let solid = |column: u32| Margin {
+            column,
+            style: MarginStyle::Solid,
+            colour: None,
+        };
+
+        assert_eq!(read(r#"{"marginColumn": 80}"#), vec![solid(80)]);
+        assert_eq!(read(r#"{"marginColumn": 0}"#), vec![]);
+        assert_eq!(
+            read(
+                r#"{"margins": [{"column": 80}, {"column": 100,
+                    "style": "broken", "colour": "blue"}]}"#
+            ),
+            vec![
+                solid(80),
+                Margin {
+                    column: 100,
+                    style: MarginStyle::Broken,
+                    colour: Some("blue".into()),
+                }
+            ]
+        );
+    }
+
+    #[test]
     fn settings_round_trip() {
         let dir = tempfile::tempdir().unwrap();
         let mut settings = Settings {
@@ -886,6 +966,11 @@ mod tests {
             .insert("claude-code".into(), "sonnet".into());
         settings.companion_ignore = vec!["/gen/".into()];
         settings.theme = Theme::Light;
+        settings.margins = vec![Margin {
+            column: 80,
+            style: MarginStyle::Dotted,
+            colour: Some("red".into()),
+        }];
         settings.save(dir.path()).unwrap();
         assert_eq!(Settings::load(dir.path()).unwrap(), settings);
     }

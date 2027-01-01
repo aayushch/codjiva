@@ -47,7 +47,8 @@ fn bench(
 }
 
 /// Starts a server inside the test and an `Lsp` that is connected to it
-/// as the server for `family`.
+/// as the server for `family`. The server has the name `tsc` for
+/// TypeScript and JavaScript, and the name `gopls` for every other family.
 ///
 /// `can` is added to what the server says it can do. `behave` is called
 /// for every message after the first request, with the message and a
@@ -97,11 +98,15 @@ fn bench_for(
             let _ = report_sender.send(report);
         }),
     );
+    let name = match family {
+        Family::Script => "tsc",
+        _ => "gopls",
+    };
     lsp.connect_for_test(
         Found {
             family,
-            name: "gopls",
-            program: PathBuf::from("gopls"),
+            name,
+            program: PathBuf::from(name),
             args: Vec::new(),
             version: Some("test".to_string()),
         },
@@ -685,6 +690,17 @@ fn only_the_server_for_svelte_is_told_that_changed_files_are_reported() {
         let told = &capabilities(family)["workspace"]["didChangeWatchedFiles"];
         assert_eq!(told.is_object(), family == Family::Svelte, "{family:?}");
     }
+}
+
+#[test]
+fn only_tsc_is_allowed_to_run_the_programs_a_project_names() {
+    let tsc = bench_for(Family::Script, json!({}), |_, _| {});
+    let options = &tsc.got("initialize")["params"]["initializationOptions"];
+    assert_eq!(options, &json!({ "runExternalCode": true }));
+
+    let gopls = bench(json!({}), |_, _| {});
+    let params = &gopls.got("initialize")["params"];
+    assert!(params.get("initializationOptions").is_none(), "{params}");
 }
 
 /// The changes `paths`, `added` and `removed` as the watcher reports them.

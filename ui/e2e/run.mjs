@@ -4826,7 +4826,7 @@ check(
 await fileTab('handler.go').click({ button: 'right' });
 check(
   (await menuItems()).join('|') ===
-    'Close|Close the other tabs|Split right|Split down|Open in external editor|Reveal in file manager|Copy path|Copy relative path',
+    'Close|Close the other tabs|Split right|Split down|Reveal in file manager|Copy path|Copy relative path',
   'a right-click on a tab opens its menu',
   (await menuItems()).join('|'),
 );
@@ -17348,15 +17348,16 @@ const words = async (locator) =>
   await page.keyboard.press('Escape');
 }
 
-// ---- the margin line of the code views
-// The setting "Margin column" draws a line after that many characters of
-// code. go.mod is on screen in the source view.
+// ---- the margin lines of the code views
+// Each row of the setting "Margin columns" draws a line after that many
+// characters of code. go.mod is on screen in the source view.
 {
   // Where the line of the first view matching `sizer` is drawn, and where
-  // the character after `column` characters of a line begins.
-  const marginAt = (sizer, column) =>
+  // the character after `column` characters of a line begins. `at` says
+  // which of the lines is meant, counted from 0.
+  const marginAt = (sizer, column, at = 0) =>
     page.evaluate(
-      ([sizer, column]) => {
+      ([sizer, column, at]) => {
         const view = document.querySelector(sizer);
         const style = getComputedStyle(view);
         if (style.backgroundImage === 'none') return null;
@@ -17380,21 +17381,35 @@ const words = async (locator) =>
         return {
           line:
             view.getBoundingClientRect().left +
-            parseFloat(style.backgroundPositionX),
+            parseFloat(style.backgroundPositionX.split(',')[at]),
           character,
           elements: view.querySelectorAll('*').length,
+          period: style.backgroundSize.split(',')[at].trim().split(' ')[1],
         };
       },
-      [sizer, column],
+      [sizer, column, at],
     );
-  const setMargin = async (value) => {
+  const dialog = page.locator('.dialog.settings');
+  const openMargins = async () => {
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
-    const dialog = page.locator('.dialog.settings');
     await dialog.getByRole('tab', { name: 'Source code', exact: true }).click();
-    await dialog.locator('#set-margin').fill(value);
-    await dialog.locator('#set-margin').blur();
+  };
+  const closeSettings = async () => {
     await page.keyboard.press('Escape');
     await dialog.waitFor({ state: 'detached' });
+  };
+  // The row of a margin in the settings, counted from 1.
+  const marginRow = (number) =>
+    dialog.getByRole('group', { name: `Margin ${number}`, exact: true });
+  const fillColumn = async (number, value) => {
+    const column = marginRow(number).getByLabel('Column', { exact: true });
+    await column.fill(value);
+    await column.blur();
+  };
+  const setMargin = async (value) => {
+    await openMargins();
+    await fillColumn(1, value);
+    await closeSettings();
   };
   check(
     (await marginAt('.source .source-sizer', 10)) === null,
@@ -17419,6 +17434,82 @@ const words = async (locator) =>
   // The same button shows the text of the file again.
   await page.getByRole('button', { name: 'Changes', exact: true }).click();
   await page.locator('.source-line').first().waitFor();
+
+  // Two more margins, each with a style and a colour of its own.
+  await openMargins();
+  const add = dialog.getByRole('button', { name: 'Add another margin' });
+  check(
+    (await marginRow(1)
+      .getByRole('button', { name: /^Remove/ })
+      .count()) === 0,
+    'the only margin of the settings has no button that removes it',
+  );
+  await add.click();
+  await fillColumn(2, '14');
+  await marginRow(2).getByRole('button', { name: 'Broken' }).click();
+  await marginRow(2).getByRole('button', { name: 'Red' }).click();
+  await add.click();
+  await fillColumn(3, '18');
+  await marginRow(3).getByRole('button', { name: 'Dotted' }).click();
+  await marginRow(3).getByRole('button', { name: 'Blue' }).click();
+  await shot('settings-margins');
+  check(
+    await add.isDisabled(),
+    'no margin can be added when there are three of them',
+  );
+  const saved = await page.evaluate(() => window.__mockSettings().margins);
+  check(
+    JSON.stringify(saved) ===
+      JSON.stringify([
+        { column: 10, style: 'solid', colour: null },
+        { column: 14, style: 'broken', colour: 'red' },
+        { column: 18, style: 'dotted', colour: 'blue' },
+      ]),
+    'each margin is saved with its column, its style and its colour',
+    JSON.stringify(saved),
+  );
+  await closeSettings();
+  const three = [];
+  for (const [index, column] of [10, 14, 18].entries())
+    three.push(await marginAt('.source .source-sizer', column, index));
+  check(
+    three.every((one) => one && Math.abs(one.line - one.character) <= 1) &&
+      new Set(three.map((one) => one.period)).size === 3 &&
+      three[2].elements === before,
+    'three margin lines are drawn, each after its own number of characters and in its own style',
+    JSON.stringify(three),
+  );
+  const colours = await page.evaluate(() => {
+    const view = document.querySelector('.source .source-sizer');
+    const probe = document.createElement('i');
+    view.append(probe);
+    const drawn = getComputedStyle(view).backgroundImage;
+    const found = ['--shell-border', '--tab-red', '--tab-blue'].map((name) => {
+      probe.style.color = `var(${name})`;
+      return drawn.indexOf(getComputedStyle(probe).color);
+    });
+    probe.remove();
+    return found;
+  });
+  check(
+    colours[0] >= 0 && colours[0] < colours[1] && colours[1] < colours[2],
+    'each margin line has the colour that was chosen for it',
+    colours.join(),
+  );
+  await shot('margins');
+
+  // Removing the first margin leaves the other two as they were.
+  await openMargins();
+  await marginRow(1).getByRole('button', { name: 'Remove margin 1' }).click();
+  const left = await page.evaluate(() => window.__mockSettings().margins);
+  check(
+    left.map((margin) => margin.column).join() === '14,18' &&
+      (await add.isEnabled()),
+    'a margin can be removed, and another one added in its place',
+    JSON.stringify(left),
+  );
+  await marginRow(2).getByRole('button', { name: 'Remove margin 2' }).click();
+  await closeSettings();
   await setMargin('');
   check(
     (await marginAt('.source .source-sizer', 10)) === null,
@@ -18609,7 +18700,19 @@ const words = async (locator) =>
     'a thin bar says what happens to the connection, and its button connects again',
     `${waiting} / ${barBox.height}, ${pushed} / ${needs}`,
   );
-  await status({ state: 'ended', why: 'It was started again.' });
+  await status({ state: 'ended', why: 'frame 3 is missing' });
+  const gone = await bar.innerText();
+  await shot('20-remote-gone');
+  // Another window connects to the machine again. The folder of this window
+  // is still not open there.
+  await status({ state: 'connected', survives: true });
+  check(
+    gone.includes('The connection to build-server is gone') &&
+      !gone.includes('frame 3') &&
+      (await bar.innerText()) === gone,
+    'a connection that is gone is named without its technical reason, and the button stays until the folder is open',
+    gone,
+  );
   await bar.getByRole('button', { name: 'Open the folder again' }).click();
   await bar.waitFor({ state: 'detached' });
   await status({ state: 'connected', survives: false });
@@ -18623,19 +18726,83 @@ const words = async (locator) =>
     note,
   );
 
-  // Another program on this computer cannot open a file of that machine.
+  // The file manager of this computer cannot show a file of that machine.
   await page.locator('.tree .row', { hasText: 'go.mod' }).first().click();
   await page.locator('.file-tab').first().click({ button: 'right' });
   await page.locator('.menu').waitFor();
   const fileMenu = await page.locator('.menu').innerText();
   await page.keyboard.press('Escape');
   check(
-    fileMenu.includes('Copy path') &&
-      !fileMenu.includes('Reveal') &&
-      !fileMenu.includes('external editor'),
+    fileMenu.includes('Copy path') && !fileMenu.includes('Reveal'),
     'the menu of a remote file has no commands that need it on this computer',
     fileMenu,
   );
+}
+
+// ---- reloading the window
+{
+  await page.evaluate(() =>
+    sessionStorage.setItem('mockLastWorkspace', '/mock/shop'),
+  );
+  await page.goto(base);
+  await row('go.mod').click();
+  await page.getByRole('button', { name: 'Source', exact: true }).click();
+  await page.locator('.source-line').first().waitFor();
+  // A page that was loaded again does not have this mark.
+  const mark = () => page.evaluate(() => (window.__before = true));
+  const isSamePage = () => page.evaluate(() => window.__before === true);
+  const reloaded = () =>
+    page.waitForFunction(
+      () => !window.__before && document.querySelector('.tree .row'),
+    );
+  const prompt = page.locator('.dialog', { hasText: 'Reload this window?' });
+
+  await mark();
+  await page.keyboard.press('Control+Shift+R');
+  await reloaded();
+  check(
+    (await page.locator('.titlebar .ws').textContent()) === 'shop' &&
+      (await prompt.count()) === 0,
+    'with nothing to lose, the window reloads at once and opens its folder',
+  );
+
+  // An open terminal is named in a question, and Cancel changes nothing.
+  await mark();
+  await page.keyboard.press('Control+Backquote');
+  await page.locator('.term-holder').first().waitFor();
+  await page.keyboard.press('Control+Shift+R');
+  await prompt.waitFor();
+  const asked = await prompt.innerText();
+  await shot('reload-question');
+  await prompt.getByRole('button', { name: 'Cancel' }).click();
+  await prompt.waitFor({ state: 'detached' });
+  check(
+    asked.includes('The open terminal is closed.') && (await isSamePage()),
+    'a reload that would close a terminal asks first, also from inside the terminal',
+    asked,
+  );
+  await page.keyboard.press('Control+Shift+R');
+  await prompt.getByRole('button', { name: 'Reload' }).click();
+  await reloaded();
+
+  // Changes that are not saved are asked about, as everywhere else.
+  await row('go.mod').click();
+  await page.getByRole('button', { name: 'Source', exact: true }).click();
+  await page.locator('.source-line[data-line="1"] .source-text').click();
+  await page.keyboard.type('x');
+  await page.locator('.source-field').waitFor();
+  await mark();
+  await page.keyboard.press('Control+Shift+R');
+  const unsaved = page.locator('.dialog', { hasText: 'Save the changes to' });
+  await unsaved.waitFor();
+  await unsaved.getByRole('button', { name: 'Cancel' }).click();
+  await unsaved.waitFor({ state: 'detached' });
+  const kept = await isSamePage();
+  await page.keyboard.press('Control+Shift+R');
+  await unsaved.getByRole('button', { name: 'Do not save' }).click();
+  await reloaded();
+  check(kept, 'a reload asks about changes that are not saved');
+  await page.evaluate(() => sessionStorage.removeItem('mockLastWorkspace'));
 }
 
 check(errors.length === 0, 'the page logged no errors', errors.join(' | '));

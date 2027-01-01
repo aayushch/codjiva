@@ -78,6 +78,9 @@ pub struct OpenedThere {
     #[serde(flatten)]
     opened: Value,
     machine: String,
+    /// The text that opens the folder again, such as
+    /// `ssh://build-server/home/ada/shop`.
+    address: String,
     status: Status,
 }
 
@@ -487,9 +490,10 @@ pub async fn open(
             path: opened["root"].as_str().unwrap_or(&address.path).into(),
         };
         let folder = opened["name"].as_str().unwrap_or_default().to_string();
+        let address_text = address.to_string();
         let _ = settings::remember_workspace(
             &state.shared.config_dir,
-            &address.to_string(),
+            &address_text,
             &folder,
         );
         win.session.close_folder();
@@ -504,6 +508,7 @@ pub async fn open(
         Ok(OpenedThere {
             opened,
             machine: machine_name,
+            address: address_text,
             status,
         })
     })

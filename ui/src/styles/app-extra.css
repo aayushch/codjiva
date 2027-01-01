@@ -2497,6 +2497,21 @@ button.log-command:hover {
 .dialog.settings .input[type='number'] {
   width: 110px;
 }
+/* One margin line in the settings: its column, its style, its colour, and
+   the button that removes it at the right end. */
+.margin-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.margin-colours {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.margin-add {
+  align-self: flex-start;
+}
 
 /* ---------- quick open ---------- */
 .dialog.quick {
@@ -4223,7 +4238,8 @@ iframe {
 /* The row of colours under the commands of a menu (`swatches` in
    ContextMenu.svelte): a word, then one round button for each colour. The
    button of the colour that is set now has a ring around it. The button
-   that takes the colour away is empty and has a line through it. */
+   that takes the colour away is empty and has a line through it. The colours
+   of a margin line in Settings.svelte are the same round buttons. */
 .menu-swatches {
   display: flex;
   align-items: center;
@@ -7390,33 +7406,65 @@ span.trail-fold {
   font-variant-ligatures: none;
 }
 
-/* ---------- the margin line of the code views ---------- */
-/* A thin vertical line after a set number of characters of code, for
-   example after column 80 (the setting `marginColumn`). App.svelte gives the
-   app the class `with-margin` while the setting is above 0, and the number
-   as `--margin-column`.
+/* ---------- the margin lines of the code views ---------- */
+/* Thin vertical lines after a set number of characters of code, for example
+   after column 80 and after column 100 (the setting `margins`). App.svelte
+   gives the app the class `with-margin` while there is a line to draw, and
+   for each line four variables, here for the first line:
+     - `--margin-1-column` is the number of characters in front of the line.
+     - `--margin-1-colour` is its colour.
+     - `--margin-1-dash` is the height of one stroke or dot of the line.
+     - `--margin-1-period` is the height of one stroke or dot and the gap
+       below it. A solid line is one stroke as high as the element, without
+       a gap.
+   There are up to three lines. A line that the settings do not have has no
+   variables and is transparent.
 
-   The line is a background of the element that is as large as all the lines
+   The lines are backgrounds of the element that is as large as all the lines
    of the view: `.source-sizer` in the source view, `.diff-sizer` in each
-   column of the diff view. So it scrolls with the code, it is drawn behind
-   the code, and it adds no element to the page. A row with a background of
-   its own that is not see-through, such as the empty rows of a two-column
-   diff, covers it.
+   column of the diff view. So they scroll with the code, they are drawn
+   behind the code, and they add no element to the page. A row with a
+   background of its own that is not see-through, such as the empty rows of a
+   two-column diff, covers them. Where two lines have the same column, the
+   first one is drawn over the other.
 
    `--text-start` is the distance from the left edge of that element to the
    first character of the code. Each view sets it, because it depends on how
    many digits the line numbers have: SourceView.svelte,
    LargeSourceView.svelte and DiffView.svelte. One character is 1ch wide,
    because code is drawn in a font whose characters all have one width. */
+:root {
+  --margin-solid-dash: 100%;
+  --margin-solid-period: 100%;
+  --margin-broken-dash: 6px;
+  --margin-broken-period: 10px;
+  --margin-dotted-dash: 1px;
+  --margin-dotted-period: 4px;
+}
 .with-margin .source-sizer,
 .with-margin .diff-sizer {
-  background-image: linear-gradient(var(--shell-border), var(--shell-border));
-  background-repeat: no-repeat;
-  background-size: 1px 100%;
-  background-position: calc(
-      var(--text-start, 0px) + var(--margin-column, 0) * 1ch
-    )
-    0;
+  background-image:
+    linear-gradient(
+      var(--margin-1-colour, transparent) var(--margin-1-dash, 0),
+      transparent 0
+    ),
+    linear-gradient(
+      var(--margin-2-colour, transparent) var(--margin-2-dash, 0),
+      transparent 0
+    ),
+    linear-gradient(
+      var(--margin-3-colour, transparent) var(--margin-3-dash, 0),
+      transparent 0
+    );
+  background-repeat: repeat-y;
+  background-size:
+    1px var(--margin-1-period, 100%),
+    1px var(--margin-2-period, 100%),
+    1px var(--margin-3-period, 100%);
+  background-position:
+    calc(var(--text-start, 0px) + var(--margin-1-column, 0) * 1ch) 0,
+    calc(var(--text-start, 0px) + var(--margin-2-column, 0) * 1ch) 0,
+    calc(var(--text-start, 0px) + var(--margin-3-column, 0) * 1ch) 0;
 }
 
 /* ---------- folders on remote machines ----------

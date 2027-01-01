@@ -295,7 +295,7 @@
       {/if}
       <!-- The files outside the job's version folder that changed while the
            job ran. The app cannot tell who changed a file. It may have been
-           the agent, or the user in their editor. -->
+           the agent, or the user. -->
       {#if job.status !== 'running' && job.violations.length}
         <div class="outcome">
           <div>

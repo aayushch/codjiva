@@ -1,13 +1,15 @@
 <script lang="ts">
-  import { api, type IgnoreCheck, type Settings } from '$lib/ipc';
+  import { api, type IgnoreCheck, type Margin, type Settings } from '$lib/ipc';
   import { parsePatterns } from '$lib/ignore';
   import { SHORTCUT_GROUPS } from '$lib/shortcuts';
-  import { TAB_SIZES, tabSizeOf } from '$lib/whitespace';
+  import { TAB_COLOURS } from '$lib/tabs';
+  import { MOST_MARGINS, TAB_SIZES, tabSizeOf } from '$lib/whitespace';
   import { app, codeFontSize, TEXT_SIZES } from '$lib/state/app.svelte';
   import { formats } from '$lib/state/format.svelte';
   import { lsp } from '$lib/state/lsp.svelte';
   import { updater } from '$lib/state/updater.svelte';
   import ApiProviders from './ApiProviders.svelte';
+  import Icon from './Icon.svelte';
   import LogSyntaxSettings from './LogSyntaxSettings.svelte';
 
   // The Settings dialog. The list on the left names the sections, and the area
@@ -35,8 +37,7 @@
     [
       'editor',
       'Source code',
-      'How the source view writes the files you change, and how files ' +
-        'open in your own editor.',
+      'How the source view writes the files you change.',
     ],
     [
       'servers',
@@ -134,6 +135,39 @@
     ['spaces', 'Spaces'],
     ['tabs', 'Tabs'],
   ];
+  const marginStyles: [Margin['style'], string][] = [
+    ['solid', 'Solid'],
+    ['broken', 'Broken'],
+    ['dotted', 'Dotted'],
+  ];
+  // The colours a margin can have, each with the CSS variable its button is
+  // drawn in. The first one stands for no colour of its own.
+  const marginColours: [Margin['colour'], string, string][] = [
+    [null, 'Default colour', '--shell-border'],
+    ...TAB_COLOURS.map((colour): [string, string, string] => [
+      colour,
+      colour[0].toUpperCase() + colour.slice(1),
+      `--tab-${colour}`,
+    ]),
+  ];
+  // The margins as the Source code section lists them. Without a margin in
+  // the settings, the section shows one row with an empty column, so there
+  // is always a field to type a column into.
+  const NEW_MARGIN: Margin = { column: 0, style: 'solid', colour: null };
+  const marginRows = $derived.by(() => {
+    const margins = app.settings?.margins ?? [];
+    if (margins.length === 0) return [NEW_MARGIN];
+    return margins;
+  });
+  function changeMargin(at: number, change: Partial<Margin>) {
+    set(
+      'margins',
+      marginRows.map((margin, i) => {
+        if (i !== at) return margin;
+        return { ...margin, ...change };
+      }),
+    );
+  }
   // The families of `list` with the family `family` when `on` is true,
   // and without it when `on` is false. The Formatters section uses it for
   // the setting `formatOnSave`.
@@ -602,25 +636,68 @@
             </div>
           </div>
           <div class="field">
-            <label for="set-margin">Margin column</label>
-            <input
-              id="set-margin"
-              class="input"
-              type="number"
-              min="0"
-              step="1"
-              value={s.marginColumn || ''}
-              placeholder="none"
-              onchange={(e) =>
-                set(
-                  'marginColumn',
-                  Math.max(0, Math.round(Number(e.currentTarget.value)) || 0),
-                )}
-            />
+            <span class="label">Margin columns</span>
+            {#each marginRows as margin, i (i)}
+              <div class="margin-row" role="group" aria-label="Margin {i + 1}">
+                <input
+                  class="input"
+                  type="number"
+                  min="0"
+                  step="1"
+                  aria-label="Column"
+                  value={margin.column || ''}
+                  placeholder="none"
+                  onchange={(e) =>
+                    changeMargin(i, {
+                      column: Math.max(
+                        0,
+                        Math.round(Number(e.currentTarget.value)) || 0,
+                      ),
+                    })}
+                />
+                <div class="seg">
+                  {#each marginStyles as [value, label] (value)}<button
+                      class="btn"
+                      class:on={margin.style === value}
+                      aria-pressed={margin.style === value}
+                      onclick={() => changeMargin(i, { style: value })}
+                      >{label}</button
+                    >{/each}
+                </div>
+                <div class="margin-colours" role="group" aria-label="Colour">
+                  {#each marginColours as [value, label, variable] (label)}<button
+                      class="menu-swatch"
+                      class:chosen={margin.colour === value}
+                      aria-pressed={margin.colour === value}
+                      aria-label={label}
+                      title={label}
+                      style:--swatch="var({variable})"
+                      onclick={() => changeMargin(i, { colour: value })}
+                    ></button>{/each}
+                </div>
+                {#if marginRows.length > 1}<button
+                    class="tb-btn"
+                    aria-label="Remove margin {i + 1}"
+                    title="Remove"
+                    onclick={() =>
+                      set(
+                        'margins',
+                        marginRows.filter((_, other) => other !== i),
+                      )}><Icon name="close" /></button
+                  >{/if}
+              </div>
+            {/each}
+            <button
+              class="btn small margin-add"
+              disabled={marginRows.length >= MOST_MARGINS}
+              onclick={() => set('margins', [...marginRows, NEW_MARGIN])}
+              >Add another margin</button
+            >
             <div class="why">
               The source view and the changes of a file draw a thin line after
               this many characters, for example 80, to show where that column
-              is. Leave it empty for no line.
+              is. Leave the column empty for no line. There can be up to {MOST_MARGINS}
+              margins.
             </div>
           </div>
           <label class="check"
@@ -639,21 +716,6 @@
               </div></span
             ></label
           >
-          <div class="field">
-            <label for="set-editor">External editor command</label>
-            <input
-              id="set-editor"
-              class="input"
-              value={s.externalEditorCommand}
-              spellcheck="false"
-              onchange={(e) =>
-                set('externalEditorCommand', e.currentTarget.value)}
-            />
-            <div class="why">
-              <code>{'{file}'}</code> is replaced by the file's path and
-              <code>{'{line}'}</code> by the line number.
-            </div>
-          </div>
         {:else if section === 'servers'}
           <!-- One row for each family of languages: its name, the server
                that was found for it with its version, and how far that

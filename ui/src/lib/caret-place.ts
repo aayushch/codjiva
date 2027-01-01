@@ -59,9 +59,8 @@ export function utf8Bytes(text: string, from = 0, to = text.length): number {
 }
 
 // The column a caret in front of position `col` of the line `text` is
-// drawn in, counted from 1. It is the column the margin line counts
-// (`marginColumn` in the settings): a caret in column 81 is right behind
-// 80 characters.
+// drawn in, counted from 1. It is the column a margin line counts (`margins`
+// in the settings): a caret in column 81 is right behind 80 characters.
 //   - A tab reaches to the next tab stop. The tab stops are `tabSize`
 //     columns apart.
 //   - A character that a JavaScript string holds as two units, such as an

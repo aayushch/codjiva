@@ -2,7 +2,7 @@
   import { untrack } from 'svelte';
   import { inDesktopApp } from '$lib/ipc';
   import { applyTheme, onSystemThemeChange } from '$lib/theme';
-  import { marginColumnOf, tabSizeOf } from '$lib/whitespace';
+  import { MOST_MARGINS, tabSizeOf } from '$lib/whitespace';
   import { matchingBranches, matchingCommits } from '$lib/changes';
   import { searchSeed } from '$lib/search';
   import { branches } from '$lib/state/branches.svelte';
@@ -13,7 +13,7 @@
   import { discuss } from '$lib/state/discuss.svelte';
   import { updater } from '$lib/state/updater.svelte';
   import type { Pane } from '$lib/state/pane.svelte';
-  import type { Side } from '$lib/tabs';
+  import { TAB_COLOURS, type Side } from '$lib/tabs';
   import {
     app,
     DOCK_HEIGHT,
@@ -310,6 +310,34 @@
   // The pointer was released within this many pixels of where it went down,
   // which makes the press a click and not a drag.
   const CLICK_SLACK = 3;
+  // The CSS variables for the margin lines of the code views, as the text of
+  // a `style` attribute. It is empty when no margin has a column. The first
+  // line has the variables `--margin-1-column`, `--margin-1-colour`,
+  // `--margin-1-dash` and `--margin-1-period`, the second line has the same
+  // ones with a 2, and so on. The rule for `.with-margin` in app-extra.css
+  // draws the lines from them.
+  const marginVariables = $derived.by(() => {
+    const margins = app.settings?.margins ?? [];
+    const drawn = margins.filter((margin) => margin.column > 0);
+    const variables: string[] = [];
+
+    for (const [at, margin] of drawn.slice(0, MOST_MARGINS).entries()) {
+      // The name comes from the settings file, so only a name that the
+      // style sheet has a colour for is used.
+      const known = TAB_COLOURS.find((colour) => colour === margin.colour);
+      const colour = known ? `--tab-${known}` : '--shell-border';
+
+      const name = `--margin-${at + 1}`;
+      variables.push(
+        `${name}-column: ${margin.column}`,
+        `${name}-colour: var(${colour})`,
+        `${name}-dash: var(--margin-${margin.style}-dash)`,
+        `${name}-period: var(--margin-${margin.style}-period)`,
+      );
+    }
+
+    return variables.join('; ');
+  });
   // The toolbar is a row of its own across the editor area and the inspector,
   // so that it keeps its width when the inspector appears or goes away. The
   // welcome screen has none.
@@ -543,6 +571,14 @@
       void app.newWindow();
       return;
     }
+    // The key with Shift and R reloads the window. On macOS the menu bar has
+    // an item for that, with Command and R.
+    const reloadKey = key === 'r' && event.shiftKey && !event.altKey;
+    if (reloadKey && app.info?.platform !== 'macos') {
+      event.preventDefault();
+      void app.reloadWindow();
+      return;
+    }
     // The key with Shift and F finds text in the files. It opens the
     // sidebar on its Search tab and puts the keyboard focus in the box. Text
     // that is selected in the window, when it is a part of one line, is
@@ -683,7 +719,8 @@
 <div
   class="app"
   class:theater={app.theater}
-  class:with-margin={marginColumnOf(app.settings?.marginColumn) > 0}
+  class:with-margin={marginVariables !== ''}
+  style={marginVariables}
   style:--sidebar-w="{showSidebar ? app.sidebarWidth : 0}px"
   style:--remote-h="{showRemoteBar ? REMOTE_BAR_HEIGHT : 0}px"
   style:--tabs-h="{showFileTabs ? FILE_TABS_HEIGHT : 0}px"
@@ -692,7 +729,6 @@
   style:--dock-h="{showDock ? dockHeight : 0}px"
   style:--panel-scale={textScale(app.settings?.codeFontSize)}
   style:--tab-size={tabSizeOf(app.settings?.tabSize)}
-  style:--margin-column={marginColumnOf(app.settings?.marginColumn)}
 >
   {#if !app.theater}<TitleBar />{/if}
   {#if showRemoteBar}<RemoteBar />{/if}

@@ -59,7 +59,6 @@ const IN_ORDER = new Set([
   'gitignore_stop_asking',
   'guard_revert',
   'nav_symbols',
-  'open_external',
   'reveal',
   'settings_set',
   'store_ensure',
@@ -102,7 +101,6 @@ const HERE = new Set([
   'clipboard_text',
   'feedback_capture',
   'file_copy',
-  'open_external',
   'remote_answer',
   'remote_dismiss',
   'remote_folders',
@@ -360,7 +358,6 @@ export const tauriApi: Api = {
   gitignoreStopAsking: () => invoke('gitignore_stop_asking'),
   settingsGet: () => invoke('settings_get'),
   settingsSet: (settings) => invoke('settings_set', { settings }),
-  openExternal: (relPath, line) => invoke('open_external', { relPath, line }),
   reveal: (relPath) => invoke('reveal', { relPath }),
   fileCreate: (dir, name) => invoke('file_create', { dir, name }),
   entryMove: (relPath, toDir) => invoke('entry_move', { relPath, toDir }),
@@ -533,6 +530,9 @@ export const tauriApi: Api = {
   },
   async onMenuOpenFolder(handler) {
     return listen('menu-open-folder', () => handler());
+  },
+  async onMenuReload(handler) {
+    return listen('menu-reload', () => handler());
   },
   // On Windows a custom scheme is reached through an http address on a reserved
   // host name; on macOS and Linux the scheme is used directly.

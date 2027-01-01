@@ -63,6 +63,9 @@ class Remote {
 
   private changed(status: RemoteStatus) {
     if (!this.machine) return;
+    // Another window can connect to the machine again. The folder of this
+    // window is not open there until this window opens it (see `opened`).
+    if (this.status?.state === 'ended') return;
     this.status = status;
     this.problem = '';
   }

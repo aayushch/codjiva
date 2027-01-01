@@ -41,10 +41,7 @@
           {/each}
         </div>
       {/if}
-      <div class="hint">
-        Codjiva reads your code and draws how it works. It never edits or runs
-        your code.
-      </div>
+      <div class="hint">Codjiva reads your code and draws how it works.</div>
     </div>
   </div>
 </div>

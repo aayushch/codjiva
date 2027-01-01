@@ -70,6 +70,11 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
       },
       command('Find in files', '⇧F'),
       command('Open a folder', 'O'),
+      {
+        does: 'Reload the window',
+        mac: ['⌘R'],
+        other: ['Ctrl+Shift+R'],
+      },
       command('Settings', ','),
     ],
   },

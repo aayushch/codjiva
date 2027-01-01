@@ -323,7 +323,6 @@ const DEFAULT_SETTINGS: Settings = {
   filmLength: 'standard',
   soundOnByDefault: false,
   basePlaybackSpeed: 0.6,
-  externalEditorCommand: 'code -g {file}:{line}',
   maxCompanionFiles: 12,
   companionIgnore: ['vendor/', 'third_party/', 'node_modules/'],
   theme: 'system',
@@ -360,7 +359,7 @@ const DEFAULT_SETTINGS: Settings = {
   indentWith: 'spaces',
   tabSize: 4,
   trimTrailingWhitespace: false,
-  marginColumn: 0,
+  margins: [],
   formatOnSave: [],
   formatters: {},
 };
@@ -2746,7 +2745,6 @@ export const mockApi: Api = {
     };
     return () => {};
   },
-  async openExternal() {},
   async reveal() {},
   // As the app does, the mock makes an empty file and overwrites nothing.
   async fileCreate(dir, name) {
@@ -3683,8 +3681,11 @@ export const mockApi: Api = {
     w.__mockOthersAsked = [...(w.__mockOthersAsked ?? []), lost];
     return w.__mockOthersKeep !== true;
   },
-  // The browser has no menu bar, so the handler is never called.
+  // The browser has no menu bar, so the handlers are never called.
   async onMenuOpenFolder() {
+    return () => {};
+  },
+  async onMenuReload() {
     return () => {};
   },
   // The end-to-end test server serves the built reference pages under this

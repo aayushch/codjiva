@@ -323,7 +323,7 @@ agents then run on that machine, next to the code.
   you saved meanwhile is sent then. Terminals, commands and jobs go on for three hours without you, or as long
   as you set under **Settings › Remote folders**. Some machines end everything when you are logged out, and
   Codjiva tells you when that is so.
-- **What is different.** A file cannot be opened in another editor or shown in the file manager.
+- **What is different.** A file cannot be shown in the file manager.
 
 On a Mac, turn on **Remote Login** in the sharing settings, and full disk access for remote users if the folder
 is in Documents, Desktop or Downloads. Claude Code keeps its sign-in in the Keychain, which can be locked over

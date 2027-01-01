@@ -11,17 +11,16 @@
   //     be read and changed meanwhile, and a save waits.
   //   - A new connection needs the user. The button connects, and `ssh` then
   //     asks for what it needs (RemoteQuestion.svelte).
-  //   - What ran on the machine is gone. The button opens the folder there
-  //     again.
+  //   - The connection is gone, with what ran on the machine. The button
+  //     opens the folder there again. A reason is shown only when that
+  //     fails.
   //   - The machine ends everything that runs there when the connection is
   //     lost. The user can close this note.
   const name = $derived(remote.machine ?? '');
   const state = $derived(remote.status?.state);
   const why = $derived.by(() => {
     if (remote.problem) return remote.problem;
-    const status = remote.status;
-    if (status?.state === 'needsUser') return status.why;
-    if (status?.state === 'ended') return status.why;
+    if (remote.status?.state === 'needsUser') return remote.status.why;
     return '';
   });
   const button = $derived.by(() => {

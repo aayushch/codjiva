@@ -1097,6 +1097,7 @@ class AppState {
       });
       await api.onMenuOpenFolder(() => this.pickAndOpen());
       await api.onMenuOpenRemote(() => (this.dialog = 'remote'));
+      await api.onMenuReload(() => void this.reloadWindow());
       await remote.init();
       await api.onUnsavedAsked((ask) => void this.unsavedAsked(ask));
       await api.onSettingsChanged((next) => void this.settingsChanged(next));
@@ -3954,6 +3955,44 @@ class AppState {
     }
   }
 
+  // Loads the interface of this window again. The window then opens its
+  // folder anew, with the same tabs. Opening a folder ends its terminals, and
+  // a job could not be seen or stopped any more, so the user is asked first
+  // when there are any.
+  async reloadWindow() {
+    const shells = terminals.list.length;
+    const running = this.jobs.filter((job) => job.status === 'running');
+    const ends: string[] = [];
+
+    if (shells === 1) ends.push('The open terminal is closed.');
+    if (shells > 1) ends.push(`The ${shells} open terminals are closed.`);
+    if (running.length === 1) ends.push('The running job is stopped.');
+    if (running.length > 1)
+      ends.push(`The ${running.length} running jobs are stopped.`);
+
+    if (ends.length) {
+      const answer = await this.choose({
+        title: 'Reload this window?',
+        text: ends.join(' '),
+        answers: [
+          { id: 'cancel', label: 'Cancel' },
+          { id: 'reload', label: 'Reload', primary: true },
+        ],
+      });
+      if (answer !== 'reload') return;
+    }
+
+    if (!(await this.settleUnsaved([...edits.unsaved]))) return;
+
+    // The answers are not waited for. A remote machine gives none while the
+    // connection to it is lost.
+    for (const job of running)
+      if (job.jobId) void api.jobCancel(job.jobId).catch(() => {});
+
+    await api.unsavedSet(false).catch(() => {});
+    location.reload();
+  }
+
   // Opens the folder at `path` in this window, in place of the folder that
   // is open. A folder is open in one window at a time: when another window
   // has the folder, that window is brought to the front and this window
@@ -4831,8 +4870,8 @@ class AppState {
 
   // Asks the user what to do with the changes of the files `paths` that
   // are not saved, before something that would lose them: closing a tab,
-  // closing the folder, opening another folder, ending the app, or
-  // restarting it for an update.
+  // closing the folder, opening another folder, reloading the window,
+  // ending the app, or restarting it for an update.
   // Returns true when that may go on. `lost` is the sentence of the
   // question that says what happens to the changes.
   //   - With no such changes, nothing is asked.

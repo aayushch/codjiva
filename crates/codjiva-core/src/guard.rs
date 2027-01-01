@@ -140,7 +140,7 @@ fn git(ws: &Workspace, args: &[&str]) -> Option<String> {
 /// Compares the workspace with a snapshot from [`snapshot`] and returns every
 /// file that was created, changed or deleted since, by path relative to the
 /// workspace root. The comparison cannot tell who changed a file. It may have
-/// been the agent, the user in their editor, or another program.
+/// been the agent, the user, or another program.
 pub fn changes(ws: &Workspace, before: &Snapshot) -> BTreeMap<String, Change> {
     compare(&before.files, &snapshot(ws).files)
 }

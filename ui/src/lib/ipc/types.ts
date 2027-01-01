@@ -910,6 +910,20 @@ export type PaintedChunk = {
   spans: [number, number, number, number][];
 };
 
+// A thin vertical line that the source view and the diff view draw behind
+// the code, to show where a column is.
+//   - `column` is the number of characters of code the line is drawn after,
+//     for example 80. With 0, no line is drawn.
+//   - `style` is how the line is drawn: without gaps, as short strokes, or as
+//     dots.
+//   - `colour` is one of TAB_COLOURS in lib/tabs.ts. With null, the line has
+//     the colour of the app's own borders.
+export type Margin = {
+  column: number;
+  style: 'solid' | 'broken' | 'dotted';
+  colour: string | null;
+};
+
 export type Settings = {
   agent: string | null;
   models: Record<string, string>;
@@ -932,7 +946,6 @@ export type Settings = {
   filmLength: 'short' | 'standard' | 'deep';
   soundOnByDefault: boolean;
   basePlaybackSpeed: number;
-  externalEditorCommand: string;
   maxCompanionFiles: number;
   // Patterns for files and folders that are never suggested as companions,
   // written like the lines of a `.gitignore` file.
@@ -982,9 +995,9 @@ export type Settings = {
   // Whether a save in the source view first removes the spaces and tabs
   // at the end of every line of the file.
   trimTrailingWhitespace: boolean;
-  // The source view and the diff view draw a thin vertical line after
-  // this many characters of code. With 0, no line is drawn.
-  marginColumn: number;
+  // The margin lines of the source view and the diff view. Settings offers
+  // up to MOST_MARGINS of them (lib/whitespace.ts).
+  margins: Margin[];
   // The families of languages whose files are formatted by their
   // formatter program when the user saves one in the source view with
   // Command or Control and S (see `FormatterFamily`). Empty until the
@@ -2600,7 +2613,6 @@ export interface Api {
   settingsGet(): Promise<Settings>;
   settingsSet(settings: Settings): Promise<Settings>;
   onSettingsChanged(handler: (settings: Settings) => void): Promise<() => void>;
-  openExternal(relPath: string, line?: number): Promise<void>;
   reveal(relPath: string): Promise<void>;
   // Makes an empty file called `name` in the folder `dir` of the workspace,
   // and answers with its path. `dir` is empty for the workspace folder
@@ -2730,6 +2742,8 @@ export interface Api {
   // the menu bar, which only macOS has, while this window is in front.
   // Returns a function that stops it.
   onMenuOpenFolder(handler: () => void): Promise<() => void>;
+  // The same for "Reload Window" in the View menu.
+  onMenuReload(handler: () => void): Promise<() => void>;
   // The address the sandboxed frame loads for a path served by the app, such as
   // `artifact/<id>/<version>`.
   artifactUrl(path: string): string;

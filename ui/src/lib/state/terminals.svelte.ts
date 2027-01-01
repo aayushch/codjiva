@@ -483,7 +483,8 @@ class Terminals {
   //   - On macOS, every key with Command. They are the shortcuts of the
   //     app, and copy and paste, which the webview does itself.
   //   - Control with the key `: it shows and hides the terminal.
-  //   - Outside macOS, Control+Shift+Y, which shows and hides the panel,
+  //   - Outside macOS, Control+Shift+R, which reloads the window,
+  //     Control+Shift+Y, which shows and hides the panel,
   //     Control+Shift+C, which copies the selection, and Control+Shift+V
   //     and Shift+Insert, which paste.
   //   - On Windows also Control+C while text is selected, which copies it
@@ -506,7 +507,7 @@ class Terminals {
     const key = event.key.toLowerCase();
     const windows = app.info?.platform === 'windows';
     if (event.ctrlKey && event.shiftKey && !event.altKey) {
-      if (key === 'y') return false;
+      if (key === 'r' || key === 'y') return false;
       if (key === 'c') return act(() => this.copy(view));
       if (key === 'v') return act(() => void this.paste(view));
     }

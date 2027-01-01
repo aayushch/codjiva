@@ -617,83 +617,6 @@ async fn settings_set(
     .await
 }
 
-/// Splits a command line into its program and arguments. Double quotes group
-/// words that contain spaces. No shell is involved, so nothing else is special.
-fn split_command(command: &str) -> Vec<String> {
-    let mut parts = Vec::new();
-    let mut current = String::new();
-    let mut quoted = false;
-    let mut started = false;
-    for c in command.chars() {
-        match c {
-            '"' => {
-                quoted = !quoted;
-                started = true;
-            }
-            c if c.is_whitespace() && !quoted => {
-                if started {
-                    parts.push(std::mem::take(&mut current));
-                    started = false;
-                }
-            }
-            c => {
-                current.push(c);
-                started = true;
-            }
-        }
-    }
-    if started {
-        parts.push(current);
-    }
-    parts
-}
-
-/// Opens a workspace file at a line in the user's own editor, using the command
-/// template from Settings. `{file}` is replaced by the file's absolute path and
-/// `{line}` by the line number.
-#[tauri::command]
-async fn open_external(
-    rel_path: String,
-    line: Option<u32>,
-    window: WebviewWindow,
-) -> Result<()> {
-    off_main(window, move |_, state, win| {
-        win.must_be_here("open a file in another editor")?;
-        let ws = win.workspace()?;
-        let file = ws.resolve(&rel_path)?;
-        let template = state.settings().external_editor_command;
-        let parts: Vec<String> = split_command(&template)
-            .into_iter()
-            .map(|part| {
-                part.replace("{file}", &file.to_string_lossy())
-                    .replace("{line}", &line.unwrap_or(1).to_string())
-            })
-            .collect();
-        let Some((program, args)) = parts.split_first() else {
-            return Err(AppError::new(
-                "no_editor_command",
-                "No external editor command is set. Add one in Settings.",
-            ));
-        };
-        std::process::Command::new(program)
-            .args(args)
-            .current_dir(ws.root())
-            .spawn()
-            .map(|_| ())
-            .map_err(|e| {
-                AppError::new(
-                    "editor_failed",
-                    format!(
-                        "Could not start \"{program}\". Check the external \
-                         editor command in Settings."
-                    ),
-                )
-                .with_detail(e)
-            })
-    })
-    .await
-}
-
 /// Shows a workspace file or folder in the operating system's file manager.
 #[tauri::command]
 async fn reveal(rel_path: String, window: WebviewWindow) -> Result<()> {
@@ -873,7 +796,6 @@ pub fn run() {
             gitignore_stop_asking,
             settings_get,
             settings_set,
-            open_external,
             reveal,
             file_create,
             entry_move,
@@ -1041,29 +963,4 @@ pub fn run() {
             }
             _ => {}
         });
-}
-
-#[cfg(test)]
-mod tests {
-    use super::split_command;
-
-    #[test]
-    fn splits_a_command_template_and_keeps_quoted_words_together() {
-        assert_eq!(
-            split_command("code -g {file}:{line}"),
-            vec!["code", "-g", "{file}:{line}"]
-        );
-        assert_eq!(
-            split_command(
-                "\"/Applications/My Editor/bin/edit\"  --line {line} {file}"
-            ),
-            vec![
-                "/Applications/My Editor/bin/edit",
-                "--line",
-                "{line}",
-                "{file}"
-            ]
-        );
-        assert!(split_command("   ").is_empty());
-    }
 }

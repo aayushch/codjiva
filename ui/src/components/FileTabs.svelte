@@ -46,9 +46,7 @@
   // Closing the tab that is on screen shows the tab next to it.
   //
   // The context menu of the tab of a file or a folder can also copy its path
-  // and show it in the file manager. The tab of a file can open the file in
-  // the external editor that is set in Settings. For the file on screen the
-  // editor is given the line the source view was last sent to.
+  // and show it in the file manager.
   //
   // Every tab has the same width. The tabs share the width of the row, and
   // the stylesheet gives the width of a tab a lower and an upper limit. When
@@ -535,20 +533,9 @@
       return items;
     }
     items.push('separator');
-    // Another program on this computer cannot open a file of a remote
+    // The file manager of this computer cannot show a file of a remote
     // machine.
     const isHere = !app.workspace?.machine;
-    if (isHere && !path.endsWith('/'))
-      items.push({
-        label: 'Open in external editor',
-        action: () =>
-          api
-            .openExternal(
-              path,
-              path === app.selected ? (app.sourceLine ?? undefined) : undefined,
-            )
-            .catch((error) => app.fail(error)),
-      });
     if (isHere)
       items.push(
         {

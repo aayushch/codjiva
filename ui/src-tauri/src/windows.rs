@@ -81,6 +81,10 @@ const MENU_OPEN_FOLDER: &str = "menu-open-folder";
 #[cfg(target_os = "macos")]
 const MENU_OPEN_REMOTE: &str = "menu-open-remote";
 
+/// The event that tells the interface of a window to load itself again.
+#[cfg(target_os = "macos")]
+const MENU_RELOAD: &str = "menu-reload";
+
 /// What belongs to one window.
 pub struct WindowState {
     /// The label Tauri knows the window by.
@@ -911,20 +915,23 @@ mod item {
     pub const NEW_WINDOW: &str = "new-window";
     pub const OPEN_FOLDER: &str = "open-folder";
     pub const OPEN_REMOTE: &str = "open-remote";
+    pub const RELOAD: &str = "reload";
     pub const QUIT: &str = "quit";
 }
 
-/// The menu bar on macOS: the menu Tauri makes by default, with three
+/// The menu bar on macOS: the menu Tauri makes by default, with these
 /// changes.
 ///   - "New Window" and "Open Folder…" are the first items of its File
 ///     menu.
+///   - "Reload Window" is the first item of its View menu.
 ///   - "Quit" of the menu with the name of the app is an item of this
 ///     file. The item Tauri makes ends the app at once, so the windows
 ///     could not ask about changes that are not saved (see `quit`).
 ///
 /// Windows and Linux have no menu bar. A new window is opened there with
 /// the button in the title bar or with Ctrl+Shift+N, and a folder with
-/// the button in the title bar or with Ctrl+O.
+/// the button in the title bar or with Ctrl+O. Ctrl+Shift+R reloads the
+/// window.
 #[cfg(target_os = "macos")]
 pub fn menu_bar(
     handle: &AppHandle,
@@ -956,6 +963,18 @@ pub fn menu_bar(
         app_menu.append(&quit)?;
     }
     for submenu in &submenus {
+        if submenu.text()? == "View" {
+            let reload = MenuItem::with_id(
+                handle,
+                item::RELOAD,
+                "Reload Window",
+                true,
+                Some("CmdOrCtrl+R"),
+            )?;
+            let line = PredefinedMenuItem::separator(handle)?;
+            submenu.prepend_items(&[&reload, &line])?;
+        }
+
         if submenu.text()? != "File" {
             continue;
         }
@@ -998,6 +1017,11 @@ pub fn on_menu(app: &AppHandle, id: &str) {
         item::NEW_WINDOW => open_empty(app),
         item::OPEN_FOLDER => open_folder_asked(app),
         item::OPEN_REMOTE => open_remote_asked(app),
+        item::RELOAD => {
+            if let Some(front) = front_window(app) {
+                tell(app, front.label(), MENU_RELOAD, ());
+            }
+        }
         item::QUIT => quit(app),
         _ => {}
     }

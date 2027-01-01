@@ -3960,8 +3960,7 @@
         {/if}
         {#if truncated}
           <div class="source-cut" style:top="{lineCount * lineHeight}px">
-            This file is longer than the viewer shows. Open it in your editor to
-            see the rest.
+            This file is longer than the viewer shows.
           </div>
         {/if}
       </div>

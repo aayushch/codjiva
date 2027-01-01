@@ -1129,17 +1129,27 @@ impl Lsp {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let answer = client.request(
-            "initialize",
-            json!({
-                "processId": std::process::id(),
-                "clientInfo": { "name": "Codjiva" },
-                "rootUri": root_uri,
-                "workspaceFolders": [{ "uri": root_uri, "name": name }],
-                "capabilities": capabilities(found.family),
-            }),
-            REQUEST_LIMIT,
-        );
+        let mut params = json!({
+            "processId": std::process::id(),
+            "clientInfo": { "name": "Codjiva" },
+            "rootUri": root_uri,
+            "workspaceFolders": [{ "uri": root_uri, "name": name }],
+            "capabilities": capabilities(found.family),
+        });
+
+        // `tsc` cannot read files such as `.svelte` files by itself. From
+        // version 7.1 on, a project can name a program in its
+        // `tsconfig.json` that turns such files into TypeScript
+        // (`contentMappers`). `tsc` starts that program only when the
+        // editor allows it with this option. Without the option, it reports
+        // every import from such a file as an error. Version 7.0 ignores
+        // the option.
+        if found.name == "tsc" {
+            params["initializationOptions"] =
+                json!({ "runExternalCode": true });
+        }
+
+        let answer = client.request("initialize", params, REQUEST_LIMIT);
         match answer {
             Ok(result) => {
                 client.notify("initialized", json!({}));
